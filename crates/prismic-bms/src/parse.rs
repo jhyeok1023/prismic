@@ -129,10 +129,10 @@ pub(crate) enum OutOfScope {
 impl std::fmt::Display for OutOfScope {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Header(name) => write!(f, "지원하지 않는 커맨드 #{name}"),
+            Self::Header(name) => write!(f, "unsupported command #{name}"),
             Self::Channel([high, low]) => write!(
                 f,
-                "지원하지 않는 채널 {}{}",
+                "unsupported channel {}{}",
                 char::from(*high),
                 char::from(*low)
             ),
@@ -181,7 +181,7 @@ pub(crate) fn parse(lines: &[Line<'_>]) -> RawChart {
         });
     }
     for (item, count) in &parser.out_of_scope {
-        log::warn!("{item} ({count}회), 무시한다");
+        log::warn!("{item} (seen {count} times); ignoring");
     }
     merge_same_slot(&mut parser.chart.objects);
     parser.chart
@@ -229,7 +229,7 @@ impl Parser {
             "PLAYER" => {
                 if args != SUPPORTED_PLAYER {
                     log::warn!(
-                        "{line_no}행: #PLAYER {args}는 지원하지 않는다. 1P 7K 레인만 읽는다"
+                        "line {line_no}: #PLAYER {args} is not supported; reading only 1P 7K lanes"
                     );
                 }
             }
@@ -249,12 +249,14 @@ impl Parser {
             "LNTYPE" => {
                 self.ln_type_supported = args == SUPPORTED_LN_TYPE;
                 if !self.ln_type_supported {
-                    log::warn!("{line_no}행: #LNTYPE {args}는 지원하지 않는다. LN 채널을 무시한다");
+                    log::warn!(
+                        "line {line_no}: #LNTYPE {args} is not supported; ignoring long note channels"
+                    );
                 }
             }
             "LNOBJ" => match ObjId::parse(args) {
                 Some(id) => chart.lnobj_ids.push(id),
-                None => log::warn!("{line_no}행: #LNOBJ {args:?}는 올바른 ID가 아니다"),
+                None => log::warn!("line {line_no}: invalid #LNOBJ id {args:?}"),
             },
             _ if IGNORED_METADATA_HEADERS.contains(&name) => {}
             _ => {
@@ -284,7 +286,7 @@ impl Parser {
                 Ok(units) if units.is_finite() && units >= 0.0 => {
                     chart.stop_defs[id.index()] = Some(units);
                 }
-                _ => log::warn!("{line_no}행: #{name} {args:?}는 올바른 STOP 값이 아니다"),
+                _ => log::warn!("line {line_no}: #{name} {args:?} is not a non-negative number"),
             },
             _ => return false,
         }
@@ -298,7 +300,7 @@ impl Parser {
                 Ok(length) if length.is_finite() && length > 0.0 => {
                     self.chart.measure_lengths.insert(measure, length);
                 }
-                _ => log::warn!("{line_no}행: 마디 길이 {data:?}가 올바르지 않다"),
+                _ => log::warn!("line {line_no}: invalid measure length {data:?}"),
             }
             return;
         }
@@ -310,16 +312,20 @@ impl Parser {
         let compact;
         let mut data = data;
         if data.contains(char::is_whitespace) {
-            log::warn!("{line_no}행: 데이터 안의 공백을 지웠다");
+            log::warn!("line {line_no}: removed whitespace inside channel data");
             compact = data.split_whitespace().collect::<String>();
             data = &compact;
         }
         if !data.is_ascii() {
-            log::warn!("{line_no}행: 데이터에 ASCII가 아닌 글자가 있어서 줄을 무시한다");
+            log::warn!(
+                "line {line_no}: channel data contains non-ASCII characters; ignoring the line"
+            );
             return;
         }
         if !data.len().is_multiple_of(OBJ_PAIR_LEN) {
-            log::warn!("{line_no}행: 데이터 길이가 홀수라서 마지막 글자를 버렸다");
+            log::warn!(
+                "line {line_no}: channel data has odd length; dropping the trailing character"
+            );
         }
         let count = (data.len() / OBJ_PAIR_LEN) as u32;
         for (index, pair) in data
@@ -338,7 +344,7 @@ impl Parser {
                 _ => ObjId::parse(text).map(ObjId::value),
             };
             let Some(value) = value else {
-                log::warn!("{line_no}행: {text:?}는 올바른 값이 아니다");
+                log::warn!("line {line_no}: invalid object value {text:?}; skipping");
                 continue;
             };
             self.chart.objects.push(RawObject {
@@ -396,7 +402,7 @@ fn classify_channel(channel: [u8; 2]) -> Option<RawChannel> {
 fn parse_or_warn<T: std::str::FromStr>(line_no: usize, name: &str, args: &str) -> Option<T> {
     let value = args.parse().ok();
     if value.is_none() {
-        log::warn!("{line_no}행: #{name} {args:?}를 읽지 못했다");
+        log::warn!("line {line_no}: could not parse #{name} {args:?}");
     }
     value
 }
@@ -405,7 +411,7 @@ fn parse_positive(line_no: usize, name: &str, args: &str) -> Option<f64> {
     match args.parse::<f64>() {
         Ok(value) if value.is_finite() && value > 0.0 => Some(value),
         _ => {
-            log::warn!("{line_no}행: #{name} {args:?}는 양수가 아니다");
+            log::warn!("line {line_no}: #{name} {args:?} is not a positive number");
             None
         }
     }

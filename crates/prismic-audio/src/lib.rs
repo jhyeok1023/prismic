@@ -97,10 +97,10 @@ pub enum KeysoundLoadError {
 impl std::fmt::Display for KeysoundLoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotFound => write!(f, "파일이 없다"),
-            Self::Io(error) => write!(f, "파일을 읽지 못했다: {error}"),
-            Self::Decode(message) => write!(f, "디코딩하지 못했다: {message}"),
-            Self::Resample(message) => write!(f, "리샘플링하지 못했다: {message}"),
+            Self::NotFound => write!(f, "file not found"),
+            Self::Io(error) => write!(f, "failed to read file: {error}"),
+            Self::Decode(message) => write!(f, "failed to decode: {message}"),
+            Self::Resample(message) => write!(f, "failed to resample: {message}"),
         }
     }
 }
@@ -144,7 +144,7 @@ pub fn load_keysounds(paths: &[PathBuf]) -> KeysoundLoadResult {
         match result {
             Ok(sound) => sounds.push(sound),
             Err(error) => {
-                log::warn!("키음 {}: {error}", path.display());
+                log::warn!("keysound {}: {error}; using silence", path.display());
                 sounds.push(Keysound::silent());
                 failures.push(KeysoundLoadFailure {
                     index: u16::try_from(index).expect("위에서 개수를 확인했다"),
@@ -230,7 +230,7 @@ fn load_file(path: &Path, resamplers: &mut ResamplerCache) -> Result<Keysound, K
     let decoded = decode::decode(bytes, extension).map_err(KeysoundLoadError::Decode)?;
     if decoded.skipped_packet_count > 0 {
         log::warn!(
-            "키음 {}: 깨진 패킷 {}개를 건너뛰었다",
+            "keysound {}: skipped {} corrupt packets while decoding",
             path.display(),
             decoded.skipped_packet_count
         );
@@ -240,7 +240,7 @@ fn load_file(path: &Path, resamplers: &mut ResamplerCache) -> Result<Keysound, K
         .map_err(KeysoundLoadError::Decode)?;
     if source_channel_count > channels.count() {
         log::warn!(
-            "키음 {}: {source_channel_count}채널을 스테레오로 다운믹스했다",
+            "keysound {}: downmixed {source_channel_count} channels to stereo",
             path.display()
         );
     }

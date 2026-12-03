@@ -25,7 +25,7 @@ const DEFAULT_BPM: f64 = 130.0;
 
 pub(crate) fn convert(raw: &RawChart, random_seed: u64) -> Result<Chart, LoadError> {
     let initial_bpm = raw.bpm.unwrap_or_else(|| {
-        log::warn!("#BPM이 없어서 {DEFAULT_BPM}으로 본다");
+        log::warn!("#BPM is missing; using default {DEFAULT_BPM}");
         DEFAULT_BPM
     });
     let last_measure = raw
@@ -106,7 +106,7 @@ pub(crate) fn convert(raw: &RawChart, random_seed: u64) -> Result<Chart, LoadErr
             match pending.take() {
                 Some(start) => notes.push(long_note(&timing, lane, start, (pos, id), keysound_of)),
                 None => log::warn!(
-                    "{lane:?} 레인의 #LNOBJ 끝 노트({pos}) 앞에 시작 노트가 없어서 버렸다"
+                    "{lane:?}: #LNOBJ end note at {pos} has no preceding start note; dropping it"
                 ),
             }
         }
@@ -123,7 +123,7 @@ pub(crate) fn convert(raw: &RawChart, random_seed: u64) -> Result<Chart, LoadErr
             notes.push(long_note(&timing, lane, start, end, keysound_of));
         }
         if let [(start, _)] = unpaired {
-            log::warn!("{lane:?} 레인의 롱노트({start})에 끝이 없어서 버렸다");
+            log::warn!("{lane:?}: long note starting at {start} has no end; dropping it");
         }
     }
 

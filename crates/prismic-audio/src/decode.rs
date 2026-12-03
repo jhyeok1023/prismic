@@ -36,13 +36,13 @@ pub(crate) fn decode(bytes: Vec<u8>, extension: Option<&str>) -> Result<DecodedA
         .map_err(|error| error.to_string())?;
     let track = format
         .default_track(TrackType::Audio)
-        .ok_or("오디오 트랙이 없다")?;
+        .ok_or("no audio track")?;
     let track_id = track.id;
     let codec_params = track
         .codec_params
         .as_ref()
         .and_then(CodecParameters::audio)
-        .ok_or("오디오 코덱 정보가 없다")?;
+        .ok_or("audio track has no codec parameters")?;
     let mut decoder = get_codecs()
         .make_audio_decoder(codec_params, &AudioDecoderOptions::default())
         .map_err(|error| error.to_string())?;
@@ -72,7 +72,7 @@ pub(crate) fn decode(bytes: Vec<u8>, extension: Option<&str>) -> Result<DecodedA
         match &spec {
             None => spec = Some(buffer.spec().clone()),
             Some(first) if first != buffer.spec() => {
-                return Err("스트림 중간에 샘플레이트나 채널 구성이 바뀐다".into());
+                return Err("sample rate or channel layout changes mid-stream".into());
             }
             Some(_) => {}
         }
@@ -81,7 +81,7 @@ pub(crate) fn decode(bytes: Vec<u8>, extension: Option<&str>) -> Result<DecodedA
         buffer.copy_to_slice_interleaved(&mut samples[start..]);
     }
 
-    let spec = spec.ok_or("디코딩된 오디오가 없다")?;
+    let spec = spec.ok_or("no audio frames decoded")?;
     Ok(DecodedAudio {
         sample_rate_hz: spec.rate(),
         channels: spec.channels().clone(),

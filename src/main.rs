@@ -14,7 +14,7 @@ fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
     let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) else {
-        eprintln!("사용법: prismic <차트 경로>");
+        eprintln!("usage: prismic <chart path>");
         return ExitCode::FAILURE;
     };
     let chart = match load_chart_file(&path) {
@@ -37,14 +37,14 @@ fn main() -> ExitCode {
         .count();
     let last_note_ns = chart.notes.last().map_or(0, |note| note.time_ns);
 
-    println!("제목: {}", chart.meta.title.as_deref().unwrap_or("(없음)"));
+    println!("title: {}", chart.meta.title.as_deref().unwrap_or("(none)"));
     println!("BPM: {}", chart.meta.initial_bpm);
     println!(
-        "노트: {} (롱노트 {long_count}, 지뢰 {mine_count})",
+        "notes: {} (long {long_count}, mine {mine_count})",
         chart.notes.len()
     );
     println!(
-        "마지막 노트: {}.{:09}초",
+        "last note: {}.{:09} s",
         last_note_ns / NANOS_PER_SECOND,
         last_note_ns % NANOS_PER_SECOND
     );
@@ -59,7 +59,7 @@ fn main() -> ExitCode {
         .map(|sound| std::mem::size_of_val(&*sound.samples))
         .sum();
     println!(
-        "키음: {}개 (실패 {}), {:.1} MiB, {:.2}초",
+        "keysounds: {} (failed {}), {:.1} MiB, {:.2} s",
         keysounds.bank.sounds().len(),
         keysounds.failures.len(),
         sample_bytes as f64 / BYTES_PER_MIB,
@@ -123,7 +123,9 @@ mod playback {
                 break clock;
             }
             if waiting_since.elapsed() > FIRST_CYCLE_TIMEOUT {
-                log::error!("PipeWire가 첫 사이클을 처리하지 않는다");
+                log::error!(
+                    "PipeWire did not process its first cycle within {FIRST_CYCLE_TIMEOUT:?}"
+                );
                 return ExitCode::FAILURE;
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -137,7 +139,7 @@ mod playback {
             let cycle_frames = control.counters().last_cycle_frames;
             if !warned_cycle && cycle_frames > REQUESTED_QUANTUM_FRAMES {
                 log::warn!(
-                    "실제 사이클이 {cycle_frames}프레임으로 요청한 {REQUESTED_QUANTUM_FRAMES}프레임보다 길다. 입력 예약 지연이 부족할 수 있다"
+                    "actual cycle is {cycle_frames} frames, longer than the requested {REQUESTED_QUANTUM_FRAMES}; input schedule delay may be too short"
                 );
                 warned_cycle = true;
             }
@@ -146,7 +148,7 @@ mod playback {
         let counters = control.counters();
         drop(stream);
         println!(
-            "재생 끝: 보이스 교체 {}, 버린 명령 {}, 늦은 재생 {}, 마지막 사이클 {}프레임",
+            "playback finished: stolen voices {}, dropped commands {}, late plays {}, last cycle {} frames",
             counters.stolen_voices,
             counters.dropped_commands,
             counters.late_plays,
@@ -163,7 +165,7 @@ mod playback {
     use prismic_audio::{KeysoundBank, TimelineEvent};
 
     pub(crate) fn play(_bank: KeysoundBank, _timeline: Vec<TimelineEvent>) -> ExitCode {
-        println!("이 플랫폼의 오디오 출력은 아직 없다");
+        println!("audio output is not available on this platform yet");
         ExitCode::SUCCESS
     }
 }

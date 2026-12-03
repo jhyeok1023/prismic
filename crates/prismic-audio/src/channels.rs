@@ -37,7 +37,7 @@ pub(crate) fn to_mono_or_stereo(
     samples: Vec<f32>,
 ) -> Result<(KeysoundChannels, Vec<f32>), String> {
     match layout.count() {
-        0 => Err("채널이 없다".into()),
+        0 => Err("audio has no channels".into()),
         1 => Ok((KeysoundChannels::Mono, samples)),
         2 => Ok((KeysoundChannels::Stereo, samples)),
         channel_count => {

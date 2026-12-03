@@ -26,8 +26,8 @@ pub enum LoadError {
 impl std::fmt::Display for LoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Io(error) => write!(f, "차트 파일을 읽지 못했다: {error}"),
-            Self::NoPlayableNotes => write!(f, "7K SP로 칠 수 있는 노트가 없다"),
+            Self::Io(error) => write!(f, "failed to read chart file: {error}"),
+            Self::NoPlayableNotes => write!(f, "chart has no playable 7K SP notes"),
         }
     }
 }

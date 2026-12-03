@@ -25,7 +25,7 @@ pub struct OutputError(pw::Error);
 
 impl std::fmt::Display for OutputError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "PipeWire 출력을 열지 못했다: {}", self.0)
+        write!(f, "failed to open PipeWire output: {}", self.0)
     }
 }
 
@@ -87,7 +87,7 @@ impl PlaybackStream {
             .add_local_listener_with_user_data(state)
             .state_changed(|_, _, _, new_state| {
                 if let StreamState::Error(message) = new_state {
-                    log::error!("PipeWire 스트림 오류: {message}");
+                    log::error!("PipeWire stream error: {message}");
                 }
             })
             .process(process)
@@ -119,7 +119,7 @@ impl Drop for PlaybackStream {
         if let Some(stream) = &self.stream
             && let Err(error) = stream.disconnect()
         {
-            log::warn!("PipeWire 스트림을 끊지 못했다: {error}");
+            log::warn!("failed to disconnect PipeWire stream: {error}");
         }
         // 리스너를 스트림보다 먼저 해제해야 한다(PipeWire 1.6.12 src/pipewire/stream.c).
         // - 리스너 hook을 제거하면 hook_removed가 pw_loop_locked(data_loop, ...)로 data loop 락을 잡고

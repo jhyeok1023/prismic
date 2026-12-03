@@ -5,7 +5,7 @@ pub(crate) fn decode_chart_text(bytes: &[u8]) -> String {
     let (text, actual_encoding, had_errors) = encoding.decode(bytes);
     if had_errors {
         log::warn!(
-            "차트 텍스트를 {}로 디코딩하는 중 잘못된 바이트를 대체 문자로 바꿨다",
+            "invalid bytes in chart text replaced with U+FFFD while decoding as {}",
             actual_encoding.name()
         );
     }

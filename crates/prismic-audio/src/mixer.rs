@@ -39,7 +39,7 @@ impl MixerConfig {
             return Self { voice_count };
         }
         log::warn!(
-            "보이스 수 {voice_count}는 {MIN_VOICE_COUNT}~{MAX_VOICE_COUNT} 밖이라 {DEFAULT_VOICE_COUNT}를 쓴다"
+            "voice count {voice_count} is outside {MIN_VOICE_COUNT}..={MAX_VOICE_COUNT}; using default {DEFAULT_VOICE_COUNT}"
         );
         Self::default()
     }

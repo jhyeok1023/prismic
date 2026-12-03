@@ -68,14 +68,22 @@ impl TimingMap {
                 RawChannel::BpmRef => match chart.bpm_defs[obj.id().index()] {
                     Some(bpm) => TimingChange::Bpm(bpm),
                     None => {
-                        log::warn!("{}: 정의되지 않은 #BPM{}를 무시한다", obj.pos, obj.id());
+                        log::warn!(
+                            "{}: #BPM{} is not defined; ignoring this BPM change",
+                            obj.pos,
+                            obj.id()
+                        );
                         return None;
                     }
                 },
                 RawChannel::Stop => match chart.stop_defs[obj.id().index()] {
                     Some(units) => TimingChange::Stop { units },
                     None => {
-                        log::warn!("{}: 정의되지 않은 #STOP{}를 무시한다", obj.pos, obj.id());
+                        log::warn!(
+                            "{}: #STOP{} is not defined; ignoring this stop",
+                            obj.pos,
+                            obj.id()
+                        );
                         return None;
                     }
                 },

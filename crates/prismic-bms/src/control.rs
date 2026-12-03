@@ -45,7 +45,9 @@ pub(crate) fn evaluate<'a>(lines: Vec<Line<'a>>, rng: &mut SplitMix64) -> Vec<Li
         match name.as_str() {
             "SWITCH" | "SETSWITCH" => {
                 if switch_depth == 0 {
-                    log::warn!("{line_no}행: #SWITCH는 지원하지 않는다. #ENDSW까지 무시한다");
+                    log::warn!(
+                        "line {line_no}: #SWITCH is not supported; ignoring everything until #ENDSW"
+                    );
                 }
                 switch_depth += 1;
             }
@@ -88,7 +90,7 @@ pub(crate) fn evaluate<'a>(lines: Vec<Line<'a>>, rng: &mut SplitMix64) -> Vec<Li
                     _ => {
                         // https://hitkey.bms.ms/cmds.htm#IF : #RANDOM 밖의 #IF는 정해진 규칙이 없다.
                         // LR2처럼 내용을 무시한다.
-                        log::warn!("{line_no}행: #RANDOM 밖의 #IF는 내용을 무시한다");
+                        log::warn!("line {line_no}: #IF outside #RANDOM; ignoring its body");
                         frames.push(Frame {
                             value: 0,
                             branch: Branch::Skipping { matched: true },
@@ -124,18 +126,18 @@ pub(crate) fn evaluate<'a>(lines: Vec<Line<'a>>, rng: &mut SplitMix64) -> Vec<Li
                     frames.pop();
                 }
                 Some(frame) => frame.branch = Branch::OutsideIf,
-                None => log::warn!("{line_no}행: 짝이 없는 #ENDIF"),
+                None => log::warn!("line {line_no}: #ENDIF without matching #IF"),
             },
             "ENDRANDOM" => {
                 while frames.last().is_some_and(|frame| frame.orphan_if) {
                     frames.pop();
                 }
                 if frames.pop().is_none() {
-                    log::warn!("{line_no}행: 짝이 없는 #ENDRANDOM");
+                    log::warn!("line {line_no}: #ENDRANDOM without matching #RANDOM");
                 }
             }
             "CASE" | "SKIP" | "DEF" => {
-                log::warn!("{line_no}행: #SWITCH 밖의 #{name}는 무시한다");
+                log::warn!("line {line_no}: #{name} outside #SWITCH; ignoring");
             }
             _ => {
                 if is_active(&frames) {
@@ -157,7 +159,7 @@ fn parse_random_max(args: &str, line_no: usize) -> u64 {
     match args.parse::<u64>() {
         Ok(max) if max > 0 => max,
         _ => {
-            log::warn!("{line_no}행: #RANDOM 값 {args:?}가 올바르지 않아 1로 본다");
+            log::warn!("line {line_no}: invalid #RANDOM value {args:?}; using 1");
             1
         }
     }
@@ -166,7 +168,7 @@ fn parse_random_max(args: &str, line_no: usize) -> u64 {
 fn parse_label(args: &str, line_no: usize) -> Option<u64> {
     let label = args.parse().ok();
     if label.is_none() {
-        log::warn!("{line_no}행: #IF 값 {args:?}가 올바르지 않다");
+        log::warn!("line {line_no}: invalid #IF value {args:?}");
     }
     label
 }
