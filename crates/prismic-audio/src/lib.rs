@@ -1,0 +1,240 @@
+mod channels;
+mod decode;
+mod resample;
+mod resolve;
+
+use std::num::NonZero;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use resample::ResamplerCache;
+use resolve::DirectoryIndex;
+
+/// 믹서 출력 샘플레이트. 모든 `Keysound`는 이 레이트로 변환돼 있다.
+pub const MIXER_SAMPLE_RATE_HZ: u32 = 48_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeysoundChannels {
+    Mono,
+    Stereo,
+}
+
+impl KeysoundChannels {
+    pub fn count(self) -> usize {
+        match self {
+            Self::Mono => 1,
+            Self::Stereo => 2,
+        }
+    }
+}
+
+/// 디코딩이 끝난 키음. `samples`는 `MIXER_SAMPLE_RATE_HZ`, f32, 채널 인터리브다.
+/// 로드에 실패한 키음은 `samples`가 비어 있다.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Keysound {
+    pub channels: KeysoundChannels,
+    pub samples: Box<[f32]>,
+}
+
+impl Keysound {
+    fn silent() -> Self {
+        Self {
+            channels: KeysoundChannels::Mono,
+            samples: Box::default(),
+        }
+    }
+
+    pub fn frame_count(&self) -> usize {
+        self.samples.len() / self.channels.count()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeysoundBank {
+    sounds: Vec<Keysound>,
+}
+
+impl KeysoundBank {
+    /// `index`는 `load_keysounds`에 넘긴 경로의 인덱스(`KeysoundId.0`)다.
+    ///
+    /// # Panics
+    ///
+    /// `index`가 넘긴 경로 수 이상이면 패닉한다.
+    pub fn get(&self, index: u16) -> &Keysound {
+        &self.sounds[usize::from(index)]
+    }
+
+    pub fn sounds(&self) -> &[Keysound] {
+        &self.sounds
+    }
+}
+
+#[derive(Debug)]
+pub enum KeysoundLoadError {
+    NotFound,
+    Io(std::io::Error),
+    Decode(String),
+    Resample(String),
+}
+
+impl std::fmt::Display for KeysoundLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => write!(f, "파일이 없다"),
+            Self::Io(error) => write!(f, "파일을 읽지 못했다: {error}"),
+            Self::Decode(message) => write!(f, "디코딩하지 못했다: {message}"),
+            Self::Resample(message) => write!(f, "리샘플링하지 못했다: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for KeysoundLoadError {}
+
+#[derive(Debug)]
+pub struct KeysoundLoadFailure {
+    pub index: u16,
+    pub path: PathBuf,
+    pub error: KeysoundLoadError,
+}
+
+#[derive(Debug)]
+pub struct KeysoundLoadResult {
+    pub bank: KeysoundBank,
+    /// 인덱스 오름차순이다.
+    pub failures: Vec<KeysoundLoadFailure>,
+}
+
+/// 키음 파일을 모두 읽어 디코딩하고 `MIXER_SAMPLE_RATE_HZ`로 변환한다. 플레이 전에 한 번 호출한다.
+///
+/// `paths[i]`의 결과가 `bank.get(i)`다. 적힌 파일이 없으면 대소문자를 무시하고 찾은 뒤
+/// 같은 이름의 다른 확장자를 찾는다. 찾지 못하거나 디코딩에 실패한 키음은 빈 샘플로 두고
+/// `log::warn!`과 `failures`에 남긴다. 결과는 스레드 수나 실행 순서와 관계없이 같다.
+///
+/// # Panics
+///
+/// `paths`가 `u16`으로 셀 수 있는 개수(65536)를 넘으면 패닉한다.
+pub fn load_keysounds(paths: &[PathBuf]) -> KeysoundLoadResult {
+    assert!(
+        paths.len() <= usize::from(u16::MAX) + 1,
+        "키음 인덱스는 u16 범위여야 한다"
+    );
+    let directories = DirectoryIndex::build(paths);
+    let results = load_in_parallel(paths, &directories);
+
+    let mut sounds = Vec::with_capacity(paths.len());
+    let mut failures = Vec::new();
+    for (index, (path, result)) in paths.iter().zip(results).enumerate() {
+        match result {
+            Ok(sound) => sounds.push(sound),
+            Err(error) => {
+                log::warn!("키음 {}: {error}", path.display());
+                sounds.push(Keysound::silent());
+                failures.push(KeysoundLoadFailure {
+                    index: u16::try_from(index).expect("위에서 개수를 확인했다"),
+                    path: path.clone(),
+                    error,
+                });
+            }
+        }
+    }
+    KeysoundLoadResult {
+        bank: KeysoundBank { sounds },
+        failures,
+    }
+}
+
+fn load_in_parallel(
+    paths: &[PathBuf],
+    directories: &DirectoryIndex,
+) -> Vec<Result<Keysound, KeysoundLoadError>> {
+    let worker_count = std::thread::available_parallelism()
+        .map_or(1, NonZero::get)
+        .min(paths.len())
+        .max(1);
+    let next_index = AtomicUsize::new(0);
+    let mut slots: Vec<Option<Result<Keysound, KeysoundLoadError>>> =
+        paths.iter().map(|_| None).collect();
+
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..worker_count)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut resamplers = ResamplerCache::default();
+                    let mut finished = Vec::new();
+                    loop {
+                        let index = next_index.fetch_add(1, Ordering::Relaxed);
+                        let Some(path) = paths.get(index) else {
+                            break;
+                        };
+                        finished.push((index, load_one(path, directories, &mut resamplers)));
+                    }
+                    finished
+                })
+            })
+            .collect();
+        for worker in workers {
+            let finished = worker
+                .join()
+                .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+            for (index, result) in finished {
+                slots[index] = Some(result);
+            }
+        }
+    });
+
+    slots
+        .into_iter()
+        .map(|slot| slot.expect("모든 인덱스를 워커가 처리했다"))
+        .collect()
+}
+
+// beatoraja와 같이 후보 하나가 디코딩에 실패하면 다음 후보를 시도한다.
+// https://github.com/exch-bms2/beatoraja/blob/cdd5ffaaef52ca228b01f1b7af2adbf7c4a4a66a/src/bms/player/beatoraja/audio/AudioDriver.java
+fn load_one(
+    path: &Path,
+    directories: &DirectoryIndex,
+    resamplers: &mut ResamplerCache,
+) -> Result<Keysound, KeysoundLoadError> {
+    let mut first_error = None;
+    for candidate in directories.candidates(path) {
+        match load_file(&candidate, resamplers) {
+            Ok(sound) => return Ok(sound),
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    Err(first_error.unwrap_or(KeysoundLoadError::NotFound))
+}
+
+fn load_file(path: &Path, resamplers: &mut ResamplerCache) -> Result<Keysound, KeysoundLoadError> {
+    let bytes = std::fs::read(path).map_err(KeysoundLoadError::Io)?;
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    let decoded = decode::decode(bytes, extension).map_err(KeysoundLoadError::Decode)?;
+    if decoded.skipped_packet_count > 0 {
+        log::warn!(
+            "키음 {}: 깨진 패킷 {}개를 건너뛰었다",
+            path.display(),
+            decoded.skipped_packet_count
+        );
+    }
+    let source_channel_count = decoded.channels.count();
+    let (channels, samples) = channels::to_mono_or_stereo(&decoded.channels, decoded.samples)
+        .map_err(KeysoundLoadError::Decode)?;
+    if source_channel_count > channels.count() {
+        log::warn!(
+            "키음 {}: {source_channel_count}채널을 스테레오로 다운믹스했다",
+            path.display()
+        );
+    }
+    let samples = resamplers
+        .resample_to_mixer_rate(decoded.sample_rate_hz, channels.count(), samples)
+        .map_err(KeysoundLoadError::Resample)?;
+    Ok(Keysound {
+        channels,
+        samples: samples.into_boxed_slice(),
+    })
+}
+
+#[cfg(test)]
+mod tests;

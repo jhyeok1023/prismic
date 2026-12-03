@@ -1,9 +1,12 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Instant;
 
+use prismic_audio::load_keysounds;
 use prismic_bms::{NoteKind, load_chart_file};
 
 const NANOS_PER_SECOND: i64 = 1_000_000_000;
+const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
 
 fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
@@ -42,6 +45,23 @@ fn main() -> ExitCode {
         "마지막 노트: {}.{:09}초",
         last_note_ns / NANOS_PER_SECOND,
         last_note_ns % NANOS_PER_SECOND
+    );
+
+    let load_started = Instant::now();
+    let keysounds = load_keysounds(&chart.keysound_paths);
+    let load_elapsed = load_started.elapsed();
+    let sample_bytes: usize = keysounds
+        .bank
+        .sounds()
+        .iter()
+        .map(|sound| std::mem::size_of_val(&*sound.samples))
+        .sum();
+    println!(
+        "키음: {}개 (실패 {}), {:.1} MiB, {:.2}초",
+        keysounds.bank.sounds().len(),
+        keysounds.failures.len(),
+        sample_bytes as f64 / BYTES_PER_MIB,
+        load_elapsed.as_secs_f64()
     );
     ExitCode::SUCCESS
 }
