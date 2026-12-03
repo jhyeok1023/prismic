@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 mod chart;
 mod control;
 mod convert;

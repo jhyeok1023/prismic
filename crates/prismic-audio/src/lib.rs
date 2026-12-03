@@ -1,7 +1,13 @@
+#![forbid(unsafe_code)]
+
 mod channels;
+mod clock;
+mod command;
 mod decode;
+mod mixer;
 mod resample;
 mod resolve;
+mod tuning;
 
 use std::num::NonZero;
 use std::path::{Path, PathBuf};
@@ -9,6 +15,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use resample::ResamplerCache;
 use resolve::DirectoryIndex;
+
+pub use clock::ClockSnapshot;
+pub use command::MixerCommand;
+pub use mixer::{
+    MixerConfig, MixerControl, MixerCounters, MixerRender, TimelineEvent, create_mixer,
+    frame_from_chart_ns,
+};
+pub use tuning::{
+    DEFAULT_VOICE_COUNT, INPUT_SCHEDULE_DELAY_NS, MAX_VOICE_COUNT, MIN_VOICE_COUNT,
+    REQUESTED_QUANTUM_FRAMES,
+};
 
 /// 믹서 출력 샘플레이트. 모든 `Keysound`는 이 레이트로 변환돼 있다.
 pub const MIXER_SAMPLE_RATE_HZ: u32 = 48_000;
@@ -236,5 +253,7 @@ fn load_file(path: &Path, resamplers: &mut ResamplerCache) -> Result<Keysound, K
     })
 }
 
+#[cfg(test)]
+mod mixer_tests;
 #[cfg(test)]
 mod tests;

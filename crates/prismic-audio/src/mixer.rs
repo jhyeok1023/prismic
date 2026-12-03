@@ -1,0 +1,459 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+
+use crate::clock::{AudioClock, ClockSnapshot};
+use crate::tuning::{
+    COMMAND_QUEUE_CAPACITY, DEFAULT_VOICE_COUNT, INPUT_SCHEDULE_DELAY_NS, MAX_VOICE_COUNT,
+    MIN_VOICE_COUNT, PENDING_PLAY_CAPACITY,
+};
+use crate::{KeysoundBank, KeysoundChannels, MIXER_SAMPLE_RATE_HZ, MixerCommand};
+
+const NANOS_PER_SECOND: i128 = 1_000_000_000;
+const OUTPUT_CHANNEL_COUNT: usize = 2;
+
+/// 차트 시각(ns)을 차트 0 기준 믹서 프레임으로 바꾼다. 반올림하고, 음수 시각은 0으로 둔다.
+pub fn frame_from_chart_ns(time_ns: i64) -> u64 {
+    if time_ns <= 0 {
+        return 0;
+    }
+    let scaled = i128::from(time_ns) * i128::from(MIXER_SAMPLE_RATE_HZ) + NANOS_PER_SECOND / 2;
+    u64::try_from(scaled / NANOS_PER_SECOND).unwrap_or(u64::MAX)
+}
+
+/// 미리 정해진 재생. `frame`은 차트 0 기준 프레임이다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimelineEvent {
+    pub frame: u64,
+    pub keysound: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MixerConfig {
+    voice_count: usize,
+}
+
+impl MixerConfig {
+    /// `voice_count`가 `MIN_VOICE_COUNT..=MAX_VOICE_COUNT` 밖이면 경고하고 `DEFAULT_VOICE_COUNT`를 쓴다.
+    pub fn new(voice_count: usize) -> Self {
+        if (MIN_VOICE_COUNT..=MAX_VOICE_COUNT).contains(&voice_count) {
+            return Self { voice_count };
+        }
+        log::warn!(
+            "보이스 수 {voice_count}는 {MIN_VOICE_COUNT}~{MAX_VOICE_COUNT} 밖이라 {DEFAULT_VOICE_COUNT}를 쓴다"
+        );
+        Self::default()
+    }
+
+    pub fn voice_count(&self) -> usize {
+        self.voice_count
+    }
+}
+
+impl Default for MixerConfig {
+    fn default() -> Self {
+        Self {
+            voice_count: DEFAULT_VOICE_COUNT,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MixerCounters {
+    /// 보이스가 모자라 가장 오래된 보이스를 교체한 횟수.
+    pub stolen_voices: u64,
+    /// 명령 큐가 가득 차서 버린 명령 수.
+    pub dropped_commands: u64,
+    /// 시작 프레임이 이미 지나서(또는 예약 자리가 없어서) 사이클 맨 앞에서 시작한 재생 수.
+    pub late_plays: u64,
+    /// 가장 최근 사이클의 길이(프레임). 백엔드가 기록하기 전에는 0이다.
+    pub last_cycle_frames: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum TimelineState {
+    Stopped,
+    Running,
+    Finished,
+}
+
+#[derive(Default)]
+struct SharedState {
+    clock: AudioClock,
+    stolen_voices: AtomicU64,
+    dropped_commands: AtomicU64,
+    late_plays: AtomicU64,
+    last_cycle_frames: AtomicU32,
+    timeline_state: AtomicU8,
+    busy_voices: AtomicU32,
+}
+
+impl SharedState {
+    fn timeline_state(&self) -> TimelineState {
+        match self.timeline_state.load(Ordering::Acquire) {
+            1 => TimelineState::Running,
+            2 => TimelineState::Finished,
+            _ => TimelineState::Stopped,
+        }
+    }
+
+    fn set_timeline_state(&self, state: TimelineState) {
+        self.timeline_state.store(state as u8, Ordering::Release);
+    }
+}
+
+/// 게임 스레드용 `MixerControl`과 출력 콜백용 `MixerRender`를 만든다. 필요한 버퍼는 여기서 모두 할당한다.
+///
+/// `timeline`은 `frame` 오름차순이어야 한다. `keysound`가 `bank` 범위 밖인 이벤트와 명령은 무시한다.
+pub fn create_mixer(
+    config: MixerConfig,
+    bank: Arc<KeysoundBank>,
+    timeline: Vec<TimelineEvent>,
+) -> (MixerControl, MixerRender) {
+    debug_assert!(timeline.is_sorted_by_key(|event| event.frame));
+    let (producer, consumer) = rtrb::RingBuffer::new(COMMAND_QUEUE_CAPACITY);
+    let shared = Arc::new(SharedState::default());
+    let keysound_count = bank.sounds().len();
+    let render = MixerRender {
+        commands: consumer,
+        shared: Arc::clone(&shared),
+        bank,
+        timeline,
+        timeline_cursor: 0,
+        timeline_zero_frame: 0,
+        voices: vec![Voice::IDLE; config.voice_count()],
+        voice_of_keysound: vec![None; keysound_count],
+        pending_plays: Vec::with_capacity(PENDING_PLAY_CAPACITY),
+        rendered_frames: 0,
+        next_voice_serial: 0,
+    };
+    let control = MixerControl {
+        commands: producer,
+        shared,
+    };
+    (control, render)
+}
+
+/// 게임 스레드에서 믹서를 조작하는 핸들.
+pub struct MixerControl {
+    commands: rtrb::Producer<MixerCommand>,
+    shared: Arc<SharedState>,
+}
+
+impl MixerControl {
+    /// 큐가 가득 차면 명령을 버리고 `false`를 돌려준다(`dropped_commands` 증가).
+    pub fn send(&mut self, command: MixerCommand) -> bool {
+        if self.commands.push(command).is_ok() {
+            return true;
+        }
+        self.shared.dropped_commands.fetch_add(1, Ordering::Relaxed);
+        false
+    }
+
+    /// CLOCK_MONOTONIC `input_ns`에 들어온 입력의 키음을 `INPUT_SCHEDULE_DELAY_NS` 뒤 프레임에 예약한다.
+    /// 출력이 아직 시계를 게시하지 않았으면 바로 재생한다.
+    pub fn play_for_input(&mut self, keysound: u16, input_ns: i64) -> bool {
+        let frame = self.clock().map_or(0, |clock| {
+            clock.frame_at(input_ns.saturating_add(INPUT_SCHEDULE_DELAY_NS))
+        });
+        self.send(MixerCommand::PlayAt { keysound, frame })
+    }
+
+    /// 출력이 첫 사이클을 처리하기 전에는 `None`이다.
+    pub fn clock(&self) -> Option<ClockSnapshot> {
+        self.shared.clock.read()
+    }
+
+    pub fn counters(&self) -> MixerCounters {
+        MixerCounters {
+            stolen_voices: self.shared.stolen_voices.load(Ordering::Relaxed),
+            dropped_commands: self.shared.dropped_commands.load(Ordering::Relaxed),
+            late_plays: self.shared.late_plays.load(Ordering::Relaxed),
+            last_cycle_frames: self.shared.last_cycle_frames.load(Ordering::Relaxed),
+        }
+    }
+
+    /// 타임라인을 끝까지 재생했고 울리거나 예약된 보이스가 없으면 `true`.
+    pub fn is_finished(&self) -> bool {
+        self.shared.timeline_state() == TimelineState::Finished
+            && self.shared.busy_voices.load(Ordering::Acquire) == 0
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Voice {
+    active: bool,
+    keysound: u16,
+    start_frame: u64,
+    stop_frame: u64,
+    serial: u64,
+}
+
+impl Voice {
+    const IDLE: Self = Self {
+        active: false,
+        keysound: 0,
+        start_frame: 0,
+        stop_frame: u64::MAX,
+        serial: 0,
+    };
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PendingPlay {
+    keysound: u16,
+    frame: u64,
+}
+
+/// 출력 콜백에서 쓰는 믹서. `render`는 할당·락·해제를 하지 않는다.
+/// 타임라인과 키음 뱅크 참조를 갖고 있으므로 콜백이 아닌 스레드에서 drop해야 한다.
+pub struct MixerRender {
+    commands: rtrb::Consumer<MixerCommand>,
+    shared: Arc<SharedState>,
+    bank: Arc<KeysoundBank>,
+    timeline: Vec<TimelineEvent>,
+    timeline_cursor: usize,
+    timeline_zero_frame: u64,
+    voices: Vec<Voice>,
+    voice_of_keysound: Vec<Option<u16>>,
+    pending_plays: Vec<PendingPlay>,
+    rendered_frames: u64,
+    next_voice_serial: u64,
+}
+
+impl MixerRender {
+    /// 다음 `render`가 채울 첫 프레임.
+    pub fn rendered_frames(&self) -> u64 {
+        self.rendered_frames
+    }
+
+    /// 백엔드가 매 사이클 "프레임 `frame`이 CLOCK_MONOTONIC `heard_ns`에 들린다"를 게시한다.
+    pub fn publish_clock(&self, frame: u64, heard_ns: i64) {
+        self.shared.clock.write(ClockSnapshot { frame, heard_ns });
+    }
+
+    pub fn record_cycle_frames(&self, frames: u32) {
+        self.shared
+            .last_cycle_frames
+            .store(frames, Ordering::Relaxed);
+    }
+
+    /// `out`을 스테레오 인터리브 f32로 채운다. 프레임 수는 `out.len() / 2`다.
+    ///
+    /// # Panics
+    ///
+    /// `out.len()`이 홀수면 패닉한다.
+    pub fn render(&mut self, out: &mut [f32]) {
+        assert!(
+            out.len().is_multiple_of(OUTPUT_CHANNEL_COUNT),
+            "출력 버퍼는 스테레오 인터리브여야 한다"
+        );
+        let cycle_start = self.rendered_frames;
+        let cycle_end = cycle_start + (out.len() / OUTPUT_CHANNEL_COUNT) as u64;
+
+        while let Ok(command) = self.commands.pop() {
+            self.apply(command, cycle_start);
+        }
+        self.start_due_voices(cycle_start, cycle_end);
+
+        out.fill(0.0);
+        for voice_index in 0..self.voices.len() {
+            self.mix_voice(voice_index, cycle_start, cycle_end, out);
+        }
+        for sample in out.iter_mut() {
+            *sample = sample.clamp(-1.0, 1.0);
+        }
+
+        self.rendered_frames = cycle_end;
+        let busy_voices =
+            self.voices.iter().filter(|voice| voice.active).count() + self.pending_plays.len();
+        self.shared
+            .busy_voices
+            .store(busy_voices as u32, Ordering::Release);
+    }
+
+    fn apply(&mut self, command: MixerCommand, cycle_start: u64) {
+        match command {
+            MixerCommand::PlayAt { keysound, frame } => {
+                if frame < cycle_start || self.pending_plays.len() == PENDING_PLAY_CAPACITY {
+                    self.shared.late_plays.fetch_add(1, Ordering::Relaxed);
+                    self.start_voice(keysound, cycle_start, cycle_start);
+                } else {
+                    self.pending_plays.push(PendingPlay { keysound, frame });
+                }
+            }
+            MixerCommand::StartTimeline { chart_zero_frame } => {
+                self.timeline_zero_frame = chart_zero_frame;
+                let first_unplayed_chart_frame = cycle_start.saturating_sub(chart_zero_frame);
+                self.timeline_cursor = self.timeline_cursor.max(
+                    self.timeline
+                        .partition_point(|event| event.frame < first_unplayed_chart_frame),
+                );
+                self.shared.set_timeline_state(TimelineState::Running);
+            }
+            MixerCommand::StopTimeline => {
+                self.shared.set_timeline_state(TimelineState::Stopped);
+            }
+            MixerCommand::SeekTimeline { chart_frame } => {
+                self.timeline_cursor = self
+                    .timeline
+                    .partition_point(|event| event.frame < chart_frame);
+                if self.shared.timeline_state() == TimelineState::Finished {
+                    self.shared.set_timeline_state(TimelineState::Stopped);
+                }
+            }
+            MixerCommand::StopAllVoices => {
+                self.voices.fill(Voice::IDLE);
+                self.voice_of_keysound.fill(None);
+                self.pending_plays.clear();
+            }
+        }
+    }
+
+    /// 타임라인과 예약 재생 중 이번 사이클에 시작할 것을 프레임순으로 시작한다.
+    /// 같은 키음 재트리거가 정확한 프레임에서 이전 보이스를 끊으려면 순서가 맞아야 한다.
+    fn start_due_voices(&mut self, cycle_start: u64, cycle_end: u64) {
+        loop {
+            let timeline_next = self.next_timeline_start();
+            let pending_next = self
+                .pending_plays
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, play)| play.frame)
+                .map(|(index, play)| (index, play.frame));
+
+            let take_timeline = match (timeline_next, pending_next) {
+                (Some(timeline_frame), Some((_, pending_frame))) => timeline_frame <= pending_frame,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => break,
+            };
+            if take_timeline {
+                let frame = timeline_next.expect("위에서 확인했다");
+                if frame >= cycle_end {
+                    break;
+                }
+                let keysound = self.timeline[self.timeline_cursor].keysound;
+                self.timeline_cursor += 1;
+                // 실행 중에 커서를 뒤로 옮기면 이미 지난 이벤트가 생긴다. 한꺼번에 울리지 않게 건너뛴다.
+                if frame >= cycle_start {
+                    self.start_voice(keysound, frame, cycle_start);
+                }
+            } else {
+                let (index, frame) = pending_next.expect("위에서 확인했다");
+                if frame >= cycle_end {
+                    break;
+                }
+                let play = self.pending_plays.swap_remove(index);
+                self.start_voice(play.keysound, frame, cycle_start);
+            }
+        }
+
+        if self.shared.timeline_state() == TimelineState::Running
+            && self.timeline_cursor == self.timeline.len()
+        {
+            self.shared.set_timeline_state(TimelineState::Finished);
+        }
+    }
+
+    fn next_timeline_start(&self) -> Option<u64> {
+        if self.shared.timeline_state() != TimelineState::Running {
+            return None;
+        }
+        let event = self.timeline.get(self.timeline_cursor)?;
+        Some(self.timeline_zero_frame.saturating_add(event.frame))
+    }
+
+    fn start_voice(&mut self, keysound: u16, start_frame: u64, cycle_start: u64) {
+        let keysound_index = usize::from(keysound);
+        let Some(sound) = self.bank.sounds().get(keysound_index) else {
+            return;
+        };
+        if sound.samples.is_empty() {
+            return;
+        }
+
+        // 같은 키음이 다시 시작되면 이전 보이스를 그 프레임에서 끊는다. IIDX 동작 자료는 찾지 못했고,
+        // BGM과 건반을 구분하지 않는 beatoraja 관례를 따른다.
+        // https://github.com/exch-bms2/beatoraja/blob/cdd5ffaaef52ca228b01f1b7af2adbf7c4a4a66a/src/bms/player/beatoraja/audio/AbstractAudioDriver.java
+        if let Some(previous) = self.voice_of_keysound[keysound_index] {
+            let voice = &mut self.voices[usize::from(previous)];
+            voice.stop_frame = voice.stop_frame.min(start_frame);
+        }
+
+        let slot = match self.voices.iter().position(|voice| !voice.active) {
+            Some(slot) => slot,
+            None => {
+                self.shared.stolen_voices.fetch_add(1, Ordering::Relaxed);
+                let oldest = self.oldest_voice();
+                let stolen_keysound = usize::from(self.voices[oldest].keysound);
+                if self.voice_of_keysound[stolen_keysound] == Some(oldest as u16) {
+                    self.voice_of_keysound[stolen_keysound] = None;
+                }
+                oldest
+            }
+        };
+        self.voices[slot] = Voice {
+            active: true,
+            keysound,
+            start_frame: start_frame.max(cycle_start),
+            stop_frame: u64::MAX,
+            serial: self.next_voice_serial,
+        };
+        self.next_voice_serial += 1;
+        self.voice_of_keysound[keysound_index] = Some(slot as u16);
+    }
+
+    fn oldest_voice(&self) -> usize {
+        self.voices
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, voice)| voice.serial)
+            .map_or(0, |(index, _)| index)
+    }
+
+    fn mix_voice(&mut self, voice_index: usize, cycle_start: u64, cycle_end: u64, out: &mut [f32]) {
+        let voice = self.voices[voice_index];
+        if !voice.active {
+            return;
+        }
+        let sound = self.bank.get(voice.keysound);
+        let natural_end = voice.start_frame + sound.frame_count() as u64;
+        let voice_end = natural_end.min(voice.stop_frame);
+        let from = voice.start_frame.max(cycle_start);
+        let to = voice_end.min(cycle_end);
+
+        if from < to {
+            let out_offset = (from - cycle_start) as usize;
+            let source_offset = (from - voice.start_frame) as usize;
+            let frame_count = (to - from) as usize;
+            let out_frames = &mut out[out_offset * OUTPUT_CHANNEL_COUNT
+                ..(out_offset + frame_count) * OUTPUT_CHANNEL_COUNT];
+            match sound.channels {
+                KeysoundChannels::Mono => {
+                    let source = &sound.samples[source_offset..source_offset + frame_count];
+                    let (out_frames, _) = out_frames.as_chunks_mut::<OUTPUT_CHANNEL_COUNT>();
+                    for (frame, &sample) in out_frames.iter_mut().zip(source) {
+                        frame[0] += sample;
+                        frame[1] += sample;
+                    }
+                }
+                KeysoundChannels::Stereo => {
+                    let source = &sound.samples[source_offset * OUTPUT_CHANNEL_COUNT
+                        ..(source_offset + frame_count) * OUTPUT_CHANNEL_COUNT];
+                    for (out_sample, &sample) in out_frames.iter_mut().zip(source) {
+                        *out_sample += sample;
+                    }
+                }
+            }
+        }
+
+        if voice_end <= cycle_end {
+            self.voices[voice_index].active = false;
+            let keysound_index = usize::from(voice.keysound);
+            if self.voice_of_keysound[keysound_index] == Some(voice_index as u16) {
+                self.voice_of_keysound[keysound_index] = None;
+            }
+        }
+    }
+}

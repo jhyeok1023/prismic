@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/prismic-audio", "crates/prismic-bms"]
+members = ["crates/prismic-audio", "crates/prismic-bms", "crates/prismic-pipewire"]
 
 [package]
 name = "prismic"
@@ -11,3 +11,6 @@ prismic-audio = { path = "crates/prismic-audio" }
 prismic-bms = { path = "crates/prismic-bms" }
 env_logger = "0.11"
 log = "0.4"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+prismic-pipewire = { path = "crates/prismic-pipewire" }

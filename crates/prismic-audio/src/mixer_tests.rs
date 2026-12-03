@@ -1,0 +1,264 @@
+use std::sync::Arc;
+
+use super::*;
+
+fn mono(samples: &[f32]) -> Keysound {
+    Keysound {
+        channels: KeysoundChannels::Mono,
+        samples: samples.into(),
+    }
+}
+
+fn stereo(samples: &[f32]) -> Keysound {
+    Keysound {
+        channels: KeysoundChannels::Stereo,
+        samples: samples.into(),
+    }
+}
+
+fn bank(sounds: Vec<Keysound>) -> Arc<KeysoundBank> {
+    Arc::new(KeysoundBank { sounds })
+}
+
+fn render_frames(render: &mut MixerRender, frames: usize) -> Vec<f32> {
+    let mut out = vec![0.0; frames * 2];
+    render.render(&mut out);
+    out
+}
+
+fn left(out: &[f32]) -> Vec<f32> {
+    out.iter().step_by(2).copied().collect()
+}
+
+const ONE: [f32; 4] = [0.25; 4];
+
+#[test]
+fn timeline_event_starts_at_exact_frame() {
+    let timeline = vec![TimelineEvent {
+        frame: 3,
+        keysound: 0,
+    }];
+    let (mut control, mut render) =
+        create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), timeline);
+    control.send(MixerCommand::StartTimeline {
+        chart_zero_frame: 2,
+    });
+    let out = render_frames(&mut render, 8);
+    assert_eq!(left(&out), vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.25]);
+    let out = render_frames(&mut render, 4);
+    assert_eq!(left(&out), vec![0.25, 0.0, 0.0, 0.0]);
+    assert!(control.is_finished());
+}
+
+#[test]
+fn mono_goes_to_both_channels_and_stereo_keeps_sides() {
+    let sounds = vec![mono(&[0.5]), stereo(&[0.125, -0.125])];
+    let (mut control, mut render) = create_mixer(MixerConfig::default(), bank(sounds), Vec::new());
+    control.send(MixerCommand::PlayAt {
+        keysound: 0,
+        frame: 0,
+    });
+    control.send(MixerCommand::PlayAt {
+        keysound: 1,
+        frame: 0,
+    });
+    let out = render_frames(&mut render, 1);
+    assert_eq!(out, vec![0.625, 0.375]);
+}
+
+#[test]
+fn output_is_clamped() {
+    let sounds = vec![mono(&[0.75]), mono(&[0.75])];
+    let (mut control, mut render) = create_mixer(MixerConfig::default(), bank(sounds), Vec::new());
+    for keysound in 0..2 {
+        control.send(MixerCommand::PlayAt { keysound, frame: 0 });
+    }
+    assert_eq!(render_frames(&mut render, 1), vec![1.0, 1.0]);
+}
+
+#[test]
+fn retrigger_cuts_previous_voice_at_new_start_frame() {
+    let timeline = vec![
+        TimelineEvent {
+            frame: 0,
+            keysound: 0,
+        },
+        TimelineEvent {
+            frame: 2,
+            keysound: 0,
+        },
+    ];
+    let (mut control, mut render) =
+        create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), timeline);
+    control.send(MixerCommand::StartTimeline {
+        chart_zero_frame: 0,
+    });
+    let out = render_frames(&mut render, 8);
+    // 겹쳤다면 2~3 프레임이 0.5가 된다.
+    assert_eq!(
+        left(&out),
+        vec![0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.0, 0.0]
+    );
+}
+
+#[test]
+fn different_keysounds_overlap() {
+    let (mut control, mut render) = create_mixer(
+        MixerConfig::default(),
+        bank(vec![mono(&ONE), mono(&ONE)]),
+        Vec::new(),
+    );
+    control.send(MixerCommand::PlayAt {
+        keysound: 0,
+        frame: 0,
+    });
+    control.send(MixerCommand::PlayAt {
+        keysound: 1,
+        frame: 2,
+    });
+    let out = render_frames(&mut render, 4);
+    assert_eq!(left(&out), vec![0.25, 0.25, 0.5, 0.5]);
+}
+
+#[test]
+fn oldest_voice_is_stolen_when_pool_is_full() {
+    let long = vec![0.0; 100];
+    let mut sounds: Vec<Keysound> = (0..MIN_VOICE_COUNT).map(|_| mono(&long)).collect();
+    sounds.push(mono(&[0.5; 100]));
+    let (mut control, mut render) =
+        create_mixer(MixerConfig::new(MIN_VOICE_COUNT), bank(sounds), Vec::new());
+    for keysound in 0..=MIN_VOICE_COUNT as u16 {
+        control.send(MixerCommand::PlayAt { keysound, frame: 0 });
+    }
+    let out = render_frames(&mut render, 1);
+    assert_eq!(out, vec![0.5, 0.5]);
+    assert_eq!(control.counters().stolen_voices, 1);
+}
+
+#[test]
+fn invalid_voice_count_falls_back_to_default() {
+    assert_eq!(MixerConfig::new(8).voice_count(), DEFAULT_VOICE_COUNT);
+    assert_eq!(MixerConfig::new(4096).voice_count(), DEFAULT_VOICE_COUNT);
+    assert_eq!(MixerConfig::new(64).voice_count(), 64);
+}
+
+#[test]
+fn full_queue_drops_and_counts() {
+    let (mut control, _render) =
+        create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), Vec::new());
+    let mut accepted = 0;
+    for _ in 0..2000 {
+        if control.send(MixerCommand::StopAllVoices) {
+            accepted += 1;
+        }
+    }
+    assert_eq!(accepted, 1024);
+    assert_eq!(control.counters().dropped_commands, 2000 - 1024);
+}
+
+#[test]
+fn late_play_starts_at_cycle_start_and_is_counted() {
+    let (mut control, mut render) =
+        create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), Vec::new());
+    render_frames(&mut render, 8);
+    control.send(MixerCommand::PlayAt {
+        keysound: 0,
+        frame: 3,
+    });
+    let out = render_frames(&mut render, 4);
+    assert_eq!(left(&out), vec![0.25; 4]);
+    assert_eq!(control.counters().late_plays, 1);
+}
+
+#[test]
+fn future_play_waits_for_its_frame() {
+    let (mut control, mut render) =
+        create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), Vec::new());
+    control.send(MixerCommand::PlayAt {
+        keysound: 0,
+        frame: 6,
+    });
+    let out = render_frames(&mut render, 4);
+    assert_eq!(left(&out), vec![0.0; 4]);
+    assert!(!control.is_finished());
+    let out = render_frames(&mut render, 4);
+    assert_eq!(left(&out), vec![0.0, 0.0, 0.25, 0.25]);
+    assert_eq!(control.counters().late_plays, 0);
+}
+
+#[test]
+fn start_skips_events_already_past_and_seek_moves_cursor() {
+    let timeline: Vec<TimelineEvent> = (0..4)
+        .map(|i| TimelineEvent {
+            frame: i * 10,
+            keysound: 0,
+        })
+        .collect();
+    let (mut control, mut render) =
+        create_mixer(MixerConfig::default(), bank(vec![mono(&[0.5])]), timeline);
+    render_frames(&mut render, 15);
+    // 차트 0이 프레임 0이었다고 하면 0, 10은 이미 지났다.
+    control.send(MixerCommand::StartTimeline {
+        chart_zero_frame: 0,
+    });
+    let out = render_frames(&mut render, 10);
+    assert_eq!(left(&out).iter().filter(|&&s| s != 0.0).count(), 1);
+    assert_eq!(left(&out)[5], 0.5);
+
+    control.send(MixerCommand::SeekTimeline { chart_frame: 31 });
+    render_frames(&mut render, 100);
+    assert!(control.is_finished());
+}
+
+#[test]
+fn stop_timeline_halts_events() {
+    let timeline = vec![TimelineEvent {
+        frame: 5,
+        keysound: 0,
+    }];
+    let (mut control, mut render) =
+        create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), timeline);
+    control.send(MixerCommand::StartTimeline {
+        chart_zero_frame: 0,
+    });
+    control.send(MixerCommand::StopTimeline);
+    let out = render_frames(&mut render, 10);
+    assert!(out.iter().all(|&s| s == 0.0));
+    assert!(!control.is_finished());
+}
+
+#[test]
+fn chart_ns_to_frame_rounds_and_clamps() {
+    assert_eq!(frame_from_chart_ns(-5), 0);
+    assert_eq!(frame_from_chart_ns(1_000_000_000), 48_000);
+    // 1프레임 = 20833.33ns
+    assert_eq!(frame_from_chart_ns(10_416), 0);
+    assert_eq!(frame_from_chart_ns(10_417), 1);
+}
+
+#[test]
+fn clock_snapshot_round_trips_and_extrapolates() {
+    let (mut control, render) =
+        create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), Vec::new());
+    assert_eq!(control.clock(), None);
+    render.publish_clock(48_000, 2_000_000_000);
+    let clock = control.clock().expect("게시했다");
+    assert_eq!(
+        clock,
+        ClockSnapshot {
+            frame: 48_000,
+            heard_ns: 2_000_000_000
+        }
+    );
+    assert_eq!(clock.frame_at(3_000_000_000), 96_000);
+    assert_eq!(clock.frame_at(0), 0);
+
+    control.play_for_input(0, 2_000_000_000);
+    let expected_frame = clock.frame_at(2_000_000_000 + INPUT_SCHEDULE_DELAY_NS);
+    assert_eq!(expected_frame, 48_000 + 528);
+}
+
+#[test]
+fn input_schedule_delay_is_quantum_plus_one_frame_at_120hz() {
+    assert_eq!(INPUT_SCHEDULE_DELAY_NS, 2_666_666 + 8_333_333);
+}
