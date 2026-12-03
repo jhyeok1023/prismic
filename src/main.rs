@@ -7,6 +7,8 @@ use std::time::Instant;
 use prismic_audio::{TimelineEvent, frame_from_chart_ns, load_keysounds};
 use prismic_bms::{Chart, NoteKind, load_chart_file};
 
+mod window;
+
 const NANOS_PER_SECOND: i64 = 1_000_000_000;
 const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
 
@@ -105,7 +107,6 @@ mod playback {
 
     const START_LEAD_NS: i64 = 500_000_000;
     const FIRST_CYCLE_TIMEOUT: Duration = Duration::from_secs(2);
-    const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
     pub(crate) fn play(bank: KeysoundBank, timeline: Vec<TimelineEvent>) -> ExitCode {
         let (mut control, render) = create_mixer(MixerConfig::default(), Arc::new(bank), timeline);
@@ -134,8 +135,7 @@ mod playback {
         control.send(MixerCommand::StartTimeline { chart_zero_frame });
 
         let mut warned_cycle = false;
-        while !control.is_finished() {
-            std::thread::sleep(POLL_INTERVAL);
+        let window_result = crate::window::run(|| {
             let cycle_frames = control.counters().last_cycle_frames;
             if !warned_cycle && cycle_frames > REQUESTED_QUANTUM_FRAMES {
                 log::warn!(
@@ -143,6 +143,11 @@ mod playback {
                 );
                 warned_cycle = true;
             }
+            !control.is_finished()
+        });
+        if let Err(error) = window_result {
+            log::error!("window: {error}");
+            return ExitCode::FAILURE;
         }
 
         let counters = control.counters();
@@ -166,6 +171,10 @@ mod playback {
 
     pub(crate) fn play(_bank: KeysoundBank, _timeline: Vec<TimelineEvent>) -> ExitCode {
         println!("audio output is not available on this platform yet");
+        if let Err(error) = crate::window::run(|| true) {
+            log::error!("window: {error}");
+            return ExitCode::FAILURE;
+        }
         ExitCode::SUCCESS
     }
 }

@@ -9,6 +9,7 @@ edition = "2024"
 [dependencies]
 prismic-audio = { path = "crates/prismic-audio" }
 prismic-bms = { path = "crates/prismic-bms" }
+sdl3 = { version = "0.23", features = ["use-pkg-config"] }
 env_logger = "0.11"
 log = "0.4"
 
