@@ -1,0 +1,171 @@
+use crate::chart::{StopEvent, TimingSegment};
+use crate::parse::{Position, RawChannel, RawChart};
+
+const BEATS_PER_WHOLE_MEASURE: f64 = 4.0;
+const SECONDS_PER_MINUTE: f64 = 60.0;
+// https://hitkey.bms.ms/cmds.htm#STOPXX : 1은 4/4 박자에서 192분음표 하나 길이다.
+const STOP_UNITS_PER_BEAT: f64 = 48.0;
+const NANOS_PER_SECOND: f64 = 1e9;
+
+/// 반올림을 이 함수 한 곳에서만, 오브젝트마다 한 번만 한다.
+/// 구간 시작 시각을 ns로 반올림한 뒤 누적하면 BPM 변경이 많은 차트에서 오차가 쌓인다.
+fn sec_to_ns(time_sec: f64) -> i64 {
+    (time_sec * NANOS_PER_SECOND).round() as i64
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Segment {
+    beat: f64,
+    time_sec: f64,
+    bpm: f64,
+}
+
+enum TimingChange {
+    Bpm(f64),
+    Stop { units: f64 },
+}
+
+pub(crate) struct TimingMap {
+    measure_start_beats: Vec<f64>,
+    measure_beat_lengths: Vec<f64>,
+    segments: Vec<Segment>,
+    stops: Vec<StopEvent>,
+}
+
+impl TimingMap {
+    pub(crate) fn build(chart: &RawChart, initial_bpm: f64, last_measure: u16) -> Self {
+        let measure_count = usize::from(last_measure) + 2;
+        let mut measure_beat_lengths = vec![BEATS_PER_WHOLE_MEASURE; measure_count];
+        for (&measure, &length) in &chart.measure_lengths {
+            if let Some(beats) = measure_beat_lengths.get_mut(usize::from(measure)) {
+                *beats = BEATS_PER_WHOLE_MEASURE * length;
+            }
+        }
+        let mut measure_start_beats = Vec::with_capacity(measure_count);
+        let mut beat = 0.0;
+        for length in &measure_beat_lengths {
+            measure_start_beats.push(beat);
+            beat += length;
+        }
+
+        let mut map = Self {
+            measure_start_beats,
+            measure_beat_lengths,
+            segments: vec![Segment {
+                beat: 0.0,
+                time_sec: 0.0,
+                bpm: initial_bpm,
+            }],
+            stops: Vec::new(),
+        };
+
+        // objects는 (위치, 채널) 순으로 정렬돼 있고 채널 순서가 BpmHex < BpmRef < Stop이다.
+        // https://hitkey.bms.ms/cmds.htm#STOPXX : 같은 위치에 BPM 변경과 STOP이 있으면
+        // BPM을 먼저 바꾸고 그 BPM으로 STOP 길이를 정한다.
+        let changes = chart.objects.iter().filter_map(|obj| {
+            let change = match obj.channel {
+                RawChannel::BpmHex => TimingChange::Bpm(f64::from(obj.value)),
+                RawChannel::BpmRef => match chart.bpm_defs[obj.id().index()] {
+                    Some(bpm) => TimingChange::Bpm(bpm),
+                    None => {
+                        log::warn!("{}: 정의되지 않은 #BPM{}를 무시한다", obj.pos, obj.id());
+                        return None;
+                    }
+                },
+                RawChannel::Stop => match chart.stop_defs[obj.id().index()] {
+                    Some(units) => TimingChange::Stop { units },
+                    None => {
+                        log::warn!("{}: 정의되지 않은 #STOP{}를 무시한다", obj.pos, obj.id());
+                        return None;
+                    }
+                },
+                _ => return None,
+            };
+            Some((obj.pos, change))
+        });
+
+        for (pos, change) in changes {
+            let beat = map.beat_of(pos);
+            // 변경을 시각순으로 넣고 있으므로 마지막 구간이 현재 구간이다.
+            // segment_before를 쓰면 같은 위치에서 방금 바뀐 BPM을 놓친다.
+            let current = *map.segments.last().expect("초기 구간이 항상 있다");
+            let time_sec =
+                current.time_sec + (beat - current.beat) * SECONDS_PER_MINUTE / current.bpm;
+            let current_bpm = current.bpm;
+            match change {
+                TimingChange::Bpm(bpm) => map.segments.push(Segment {
+                    beat,
+                    time_sec,
+                    bpm,
+                }),
+                TimingChange::Stop { units } => {
+                    // STOP 길이는 마디 길이(#xxx02)의 영향을 받지 않고 그 시점 BPM으로만 정해진다.
+                    let duration_sec =
+                        units / STOP_UNITS_PER_BEAT * SECONDS_PER_MINUTE / current_bpm;
+                    map.segments.push(Segment {
+                        beat,
+                        time_sec: time_sec + duration_sec,
+                        bpm: current_bpm,
+                    });
+                    map.stops.push(StopEvent {
+                        time_ns: sec_to_ns(time_sec),
+                        duration_ns: sec_to_ns(duration_sec),
+                    });
+                }
+            }
+        }
+        map
+    }
+
+    pub(crate) fn beat_of(&self, pos: Position) -> f64 {
+        let measure = usize::from(pos.measure);
+        let (Some(start), Some(length)) = (
+            self.measure_start_beats.get(measure),
+            self.measure_beat_lengths.get(measure),
+        ) else {
+            unreachable!("TimingMap은 차트의 마지막 마디까지 만든다");
+        };
+        start + length * f64::from(pos.numerator) / f64::from(pos.denominator)
+    }
+
+    pub(crate) fn time_ns_of(&self, pos: Position) -> i64 {
+        sec_to_ns(self.time_sec_at(self.beat_of(pos)))
+    }
+
+    /// STOP과 같은 위치의 오브젝트는 STOP이 시작하는 시각에 놓기 위해
+    /// beat가 같은 구간이 아니라 그보다 앞선 구간을 기준으로 계산한다.
+    fn segment_before(&self, beat: f64) -> Segment {
+        let index = self
+            .segments
+            .partition_point(|segment| segment.beat < beat)
+            .saturating_sub(1);
+        self.segments[index]
+    }
+
+    fn time_sec_at(&self, beat: f64) -> f64 {
+        let segment = self.segment_before(beat);
+        segment.time_sec + (beat - segment.beat) * SECONDS_PER_MINUTE / segment.bpm
+    }
+
+    pub(crate) fn bar_lines_ns(&self) -> Vec<i64> {
+        self.measure_start_beats
+            .iter()
+            .map(|&beat| sec_to_ns(self.time_sec_at(beat)))
+            .collect()
+    }
+
+    pub(crate) fn public_segments(&self) -> Vec<TimingSegment> {
+        self.segments
+            .iter()
+            .map(|segment| TimingSegment {
+                time_ns: sec_to_ns(segment.time_sec),
+                beat: segment.beat,
+                bpm: segment.bpm,
+            })
+            .collect()
+    }
+
+    pub(crate) fn into_stops(self) -> Vec<StopEvent> {
+        self.stops
+    }
+}

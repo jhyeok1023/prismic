@@ -1,0 +1,9 @@
+[package]
+name = "prismic-bms"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+chardetng = "0.1"
+encoding_rs = "0.8"
+log = "0.4"

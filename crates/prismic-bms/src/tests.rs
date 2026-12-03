@@ -1,0 +1,313 @@
+use super::*;
+
+const NANOS_PER_SECOND: i64 = 1_000_000_000;
+
+fn load(body: &str) -> Chart {
+    let source = format!("#PLAYER 1\n#BPM 120\n#WAV01 a.wav\n#WAV02 b.wav\n{body}");
+    load_chart(source.as_bytes()).expect("테스트 차트는 로드돼야 한다")
+}
+
+fn note_times_ns(chart: &Chart, lane: Lane) -> Vec<i64> {
+    chart
+        .notes
+        .iter()
+        .filter(|note| note.lane == lane)
+        .map(|note| note.time_ns)
+        .collect()
+}
+
+#[test]
+fn first_beat_of_measure_one_at_120_bpm_is_two_seconds() {
+    let chart = load("#00111:01\n");
+    assert_eq!(
+        note_times_ns(&chart, Lane::Key1),
+        vec![2 * NANOS_PER_SECOND]
+    );
+}
+
+#[test]
+fn bpm_change_applies_from_its_position() {
+    // 03 채널은 16진수 BPM이다. F0 = 240.
+    let chart = load("#00103:F0\n#00111:0001\n");
+    assert_eq!(
+        note_times_ns(&chart, Lane::Key1),
+        vec![2 * NANOS_PER_SECOND + NANOS_PER_SECOND / 2]
+    );
+}
+
+#[test]
+fn stop_delays_following_notes_but_not_notes_at_its_position() {
+    // 192 = 4박, 120 BPM에서 2초.
+    let chart = load("#STOP01 192\n#00109:01\n#00111:0101\n");
+    assert_eq!(
+        note_times_ns(&chart, Lane::Key1),
+        vec![2 * NANOS_PER_SECOND, 5 * NANOS_PER_SECOND]
+    );
+    assert_eq!(
+        chart.stops,
+        vec![StopEvent {
+            time_ns: 2 * NANOS_PER_SECOND,
+            duration_ns: 2 * NANOS_PER_SECOND,
+        }]
+    );
+}
+
+#[test]
+fn stop_uses_bpm_changed_at_same_position() {
+    let chart = load("#STOP01 192\n#00103:F0\n#00109:01\n#00111:0001\n");
+    assert_eq!(
+        chart.stops[0].duration_ns, NANOS_PER_SECOND,
+        "BPM 240에서 4박 STOP은 1초"
+    );
+    assert_eq!(
+        note_times_ns(&chart, Lane::Key1),
+        vec![3 * NANOS_PER_SECOND + NANOS_PER_SECOND / 2]
+    );
+}
+
+#[test]
+fn stop_length_ignores_measure_length() {
+    let chart = load("#STOP01 192\n#00102:0.5\n#00109:01\n#00111:01\n");
+    assert_eq!(chart.stops[0].duration_ns, 2 * NANOS_PER_SECOND);
+}
+
+#[test]
+fn measure_length_change_shifts_later_measures() {
+    let chart = load("#00102:0.5\n#00211:01\n");
+    assert_eq!(
+        note_times_ns(&chart, Lane::Key1),
+        vec![3 * NANOS_PER_SECOND]
+    );
+    assert_eq!(
+        &chart.bar_lines_ns[..3],
+        &[0, 2 * NANOS_PER_SECOND, 3 * NANOS_PER_SECOND]
+    );
+}
+
+#[test]
+fn many_bpm_changes_do_not_accumulate_rounding_error() {
+    const MEASURES: i128 = 400;
+    let mut body = String::from("#BPM01 133.33\n#BPM02 177.77\n");
+    for measure in 0..MEASURES {
+        let bpm_id = if measure % 2 == 0 { "01" } else { "02" };
+        body.push_str(&format!("#{measure:03}08:{bpm_id}\n"));
+    }
+    body.push_str(&format!("#{MEASURES:03}11:01\n"));
+    let chart = load(&body);
+
+    // 한 쌍(133.33 한 마디 + 177.77 한 마디)의 길이를 정수 유리수로 정확히 계산한다.
+    // 240 / (13333/100) + 240 / (17777/100) = 24000 × (13333 + 17777) / (13333 × 17777) 초
+    let numerator_ns: i128 =
+        (MEASURES / 2) * 24_000 * (13_333 + 17_777) * i128::from(NANOS_PER_SECOND);
+    let denominator: i128 = 13_333 * 17_777;
+    let expected_ns = (numerator_ns + denominator / 2) / denominator;
+
+    let actual_ns = i128::from(note_times_ns(&chart, Lane::Key1)[0]);
+    assert!(
+        (actual_ns - expected_ns).abs() <= 1,
+        "expected {expected_ns}, got {actual_ns}"
+    );
+}
+
+#[test]
+fn lntype1_pairs_long_notes_and_drops_unpaired_one() {
+    let chart = load("#LNTYPE 1\n#00151:0102\n#00152:01\n");
+    let long_notes: Vec<_> = chart
+        .notes
+        .iter()
+        .filter(|note| matches!(note.kind, NoteKind::Long { .. }))
+        .collect();
+    assert_eq!(long_notes.len(), 1);
+    let note = long_notes[0];
+    assert_eq!(note.lane, Lane::Key1);
+    assert_eq!(note.time_ns, 2 * NANOS_PER_SECOND);
+    assert_eq!(
+        note.kind,
+        NoteKind::Long {
+            end_time_ns: 3 * NANOS_PER_SECOND,
+            end_beat: 6.0,
+            end_keysound: Some(KeysoundId(1)),
+        }
+    );
+    assert!(note_times_ns(&chart, Lane::Key2).is_empty());
+}
+
+#[test]
+fn lnobj_marks_end_of_long_note() {
+    let chart = load("#WAVZZ end.wav\n#LNOBJ ZZ\n#00116:01ZZ\n");
+    assert_eq!(chart.notes.len(), 1);
+    assert_eq!(chart.notes[0].lane, Lane::Scratch);
+    assert!(matches!(
+        chart.notes[0].kind,
+        NoteKind::Long {
+            end_time_ns,
+            ..
+        } if end_time_ns == 3 * NANOS_PER_SECOND
+    ));
+}
+
+#[test]
+fn mine_keeps_raw_damage_and_has_no_keysound_without_wav00() {
+    let chart = load("#00111:01\n#001D2:0AZZ\n");
+    let mines: Vec<_> = chart
+        .notes
+        .iter()
+        .filter_map(|note| match note.kind {
+            NoteKind::Mine { damage_raw } => Some((note.lane, note.keysound, damage_raw)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        mines,
+        vec![(Lane::Key2, None, 10), (Lane::Key2, None, 1295)]
+    );
+}
+
+#[test]
+fn random_branch_selects_only_matching_if() {
+    let chart =
+        load("#SETRANDOM 2\n#IF 1\n#00111:01\n#ENDIF\n#IF 2\n#00112:01\n#ENDIF\n#ENDRANDOM\n");
+    assert!(note_times_ns(&chart, Lane::Key1).is_empty());
+    assert_eq!(
+        note_times_ns(&chart, Lane::Key2),
+        vec![2 * NANOS_PER_SECOND]
+    );
+}
+
+#[test]
+fn seven_key_lanes_follow_beat_channel_layout() {
+    let chart = load("#00116:01\n#00111:01\n#00115:01\n#00118:01\n#00119:01\n");
+    let lanes: Vec<_> = chart.notes.iter().map(|note| note.lane).collect();
+    assert_eq!(
+        lanes,
+        vec![
+            Lane::Scratch,
+            Lane::Key1,
+            Lane::Key5,
+            Lane::Key6,
+            Lane::Key7
+        ]
+    );
+}
+
+#[test]
+fn out_of_scope_lanes_are_skipped() {
+    let chart = load("#00111:01\n#00121:01\n#00117:01\n");
+    assert_eq!(chart.notes.len(), 1);
+}
+
+#[test]
+fn bgm_and_keysound_ids_are_dense() {
+    let chart = load("#00101:0201\n#00111:02\n");
+    assert_eq!(chart.keysound_paths.len(), 2);
+    assert_eq!(
+        chart.bgm_events,
+        vec![
+            BgmEvent {
+                time_ns: 2 * NANOS_PER_SECOND,
+                keysound: KeysoundId(1),
+            },
+            BgmEvent {
+                time_ns: 3 * NANOS_PER_SECOND,
+                keysound: KeysoundId(0),
+            },
+        ]
+    );
+    assert_eq!(chart.notes[0].keysound, Some(KeysoundId(1)));
+}
+
+#[test]
+fn chart_without_bpm_uses_130() {
+    let chart = load_chart(b"#PLAYER 1\n#WAV01 a.wav\n#00111:01\n").expect("로드돼야 한다");
+    assert_eq!(chart.meta.initial_bpm, 130.0);
+    // 4박 × 60 / 130 = 1.846153846...초
+    assert_eq!(chart.notes[0].time_ns, 1_846_153_846);
+}
+
+#[test]
+fn lnobj_converts_every_pair_regardless_of_header_position() {
+    // #LNOBJ 헤더가 노트보다 앞에 있어도 모든 끝 노트에 적용돼야 한다.
+    let chart =
+        load("#WAVZZ end.wav\n#LNOBJ ZZ\n#00111:01ZZ0102\n#00211:ZZ\n#00212:ZZ\n#00213:01\n");
+    let key1: Vec<_> = chart
+        .notes
+        .iter()
+        .filter(|note| note.lane == Lane::Key1)
+        .map(|note| (note.time_ns, matches!(note.kind, NoteKind::Long { .. })))
+        .collect();
+    assert_eq!(
+        key1,
+        vec![
+            (2 * NANOS_PER_SECOND, true),
+            (3 * NANOS_PER_SECOND, false),
+            (3 * NANOS_PER_SECOND + NANOS_PER_SECOND / 2, true),
+        ]
+    );
+    assert!(
+        note_times_ns(&chart, Lane::Key2).is_empty(),
+        "시작 없는 끝 노트는 버린다"
+    );
+    assert_eq!(
+        note_times_ns(&chart, Lane::Key3),
+        vec![4 * NANOS_PER_SECOND]
+    );
+}
+
+#[test]
+fn integer_bpm_channel_rest_is_not_bpm_zero() {
+    // 03 채널의 `00`은 쉼표다. BPM 0으로 읽으면 0으로 나누게 된다.
+    // 1마디 앞 절반은 120 BPM으로 1초, 뒤 절반은 240 BPM으로 0.5초.
+    let chart = load("#00103:00F0\n#00211:01\n");
+    assert_eq!(
+        note_times_ns(&chart, Lane::Key1),
+        vec![3 * NANOS_PER_SECOND + NANOS_PER_SECOND / 2]
+    );
+}
+
+#[test]
+fn mine_plays_wav00() {
+    let chart = load("#WAV00 explode.wav\n#001D1:01\n");
+    assert_eq!(
+        chart.keysound_paths[0],
+        std::path::PathBuf::from("explode.wav")
+    );
+    assert_eq!(chart.notes[0].keysound, Some(KeysoundId(0)));
+}
+
+#[test]
+fn bga_layers_at_same_time_are_all_kept() {
+    let chart = load("#BMP01 a.bmp\n#BMP02 b.bmp\n#00104:01\n#00107:02\n#00111:01\n");
+    let layers: Vec<_> = chart.bga_events.iter().map(|event| event.layer).collect();
+    assert_eq!(layers, vec![BgaLayer::Base, BgaLayer::Overlay]);
+}
+
+#[test]
+fn same_seed_reproduces_same_chart() {
+    let source = b"#PLAYER 1\n#BPM 120\n#WAV01 a.wav\n#RANDOM 4\n#IF 1\n#00111:01\n#ENDIF\n#IF 2\n#00112:01\n#ENDIF\n#IF 3\n#00113:01\n#ENDIF\n#IF 4\n#00114:01\n#ENDIF\n#ENDRANDOM\n";
+    let mut lanes_seen = Vec::new();
+    for seed in 0..32 {
+        let first = load_chart_with_seed(source, seed).expect("로드돼야 한다");
+        let second = load_chart_with_seed(source, seed).expect("로드돼야 한다");
+        assert_eq!(first, second);
+        assert_eq!(first.random_seed, seed);
+        lanes_seen.push(first.notes[0].lane);
+    }
+    lanes_seen.sort();
+    lanes_seen.dedup();
+    assert_eq!(lanes_seen.len(), 4, "시드가 다르면 다른 분기가 뽑혀야 한다");
+}
+
+#[test]
+fn random_branches_are_fixed_for_a_given_seed() {
+    // 리플레이 호환성 고정용. SplitMix64나 #RANDOM 처리 순서를 바꾸면 이 값이 바뀐다.
+    let source = b"#PLAYER 1\n#BPM 120\n#WAV01 a.wav\n#RANDOM 4\n#IF 1\n#00111:01\n#ENDIF\n#IF 2\n#00112:01\n#ENDIF\n#IF 3\n#00113:01\n#ENDIF\n#IF 4\n#00114:01\n#ENDIF\n#ENDRANDOM\n";
+    let lanes: Vec<_> = (0..4)
+        .map(|seed| {
+            load_chart_with_seed(source, seed)
+                .expect("로드돼야 한다")
+                .notes[0]
+                .lane
+        })
+        .collect();
+    assert_eq!(lanes, vec![Lane::Key4, Lane::Key2, Lane::Key3, Lane::Key2]);
+}
