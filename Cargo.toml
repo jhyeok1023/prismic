@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/prismic-audio", "crates/prismic-bms", "crates/prismic-pipewire", "crates/prismic-skin"]
+members = ["crates/prismic-audio", "crates/prismic-bms", "crates/prismic-gpu", "crates/prismic-pipewire", "crates/prismic-render", "crates/prismic-skin"]
 
 [package]
 name = "prismic"
@@ -9,6 +9,8 @@ edition = "2024"
 [dependencies]
 prismic-audio = { path = "crates/prismic-audio" }
 prismic-bms = { path = "crates/prismic-bms" }
+prismic-gpu = { path = "crates/prismic-gpu" }
+prismic-render = { path = "crates/prismic-render" }
 prismic-skin = { path = "crates/prismic-skin" }
 sdl3 = { version = "0.23", features = ["use-pkg-config"] }
 env_logger = "0.11"

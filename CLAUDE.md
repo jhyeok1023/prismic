@@ -75,6 +75,10 @@
 - SDL 입력 타임스탬프 → MONOTONIC 변환 오프셋 K(`MONOTONIC 지금 − event.timestamp`)는 최근 N개 이벤트의 최솟값 필터로 추정하고, 변화량을 경과 시간 × 500ppm으로 제한한다. 곡 시작 전부터 추정하고 곡 시작 때 초기화하지 않는다. RAW↔MONOTONIC을 매 프레임 다시 재지 않는다. 근거: SDL 3.4.x `Wayland_AdjustEventTimestampBase`는 오프셋을 첫 이벤트에서 한 번 정하고 미래 쪽으로만 깎으므로 이벤트 시각은 대체로 컴포지터 MONOTONIC을 따른다. KWin은 input-timestamps 미지원이라 입력 해상도는 1ms로 본다.
 - 판정 기준 시각은 믹서가 출력한 샘플 수에서 계산한다. 프레임 간격(`SDL_GetTicks` 차이 등)을 누적해서 쓰지 않는다.
 - 판정 윈도우 같은 조정값은 판정 계산 코드에 숫자로 쓰지 않는다.
+- 렌더링은 `prismic-gpu`가 SDL_GPU를 sdl3-sys로 직접 호출해서 한다(Vulkan 고정, 셰이더는 SPIR-V). `sdl3` 크레이트의 GPU 래퍼는 매 프레임 할당하고 `SDL_SetGPUAllowedFramesInFlight`가 없어서 쓰지 않는다(docs/adr/0001-sdl-gpu-ffi-crate.md). 셰이더는 GLSL 원본과 `glslc`로 만든 `.spv`를 같이 커밋한다(`crates/prismic-gpu/shaders/compile.sh`).
+- present mode 기본값은 VSYNC이고, 지원하지 않는 모드를 요청하면 VSYNC로 돌아간다. frames in flight는 1이다.
+- 화면 시각은 swapchain 텍스처를 받은 직후 MONOTONIC으로 재고 믹서 시계 스냅샷으로 차트 시각으로 바꾼다. swapchain을 받은 뒤 화면에 나오기까지의 지연(컴포지터 포함)은 재지 않고 일정하다고 보고 디스플레이 오프셋으로 보정한다. SDL이 실제 표시 시각(`wp_presentation`)을 알려주지 않기 때문이다.
+- 노트 y는 시각이 아니라 beat로 정한다(스크롤 속도가 BPM에 비례하고 STOP 동안 멈춘다). 레인 전체 길이 = 녹색 숫자 ÷ 600초 동안 곡 시작 BPM으로 진행하는 beat 수다. 위치 계산(`prismic-render`)은 SDL에 의존하지 않는다.
 
 ## 정하지 않은 구조
 
@@ -87,7 +91,7 @@
 - 네이밍은 Rust 표준 관례를 따른다(타입은 `UpperCamelCase`, 함수·변수는 `snake_case`, 상수는 `SCREAMING_SNAKE_CASE`).
 - 상수는 `const`로 선언한다. 런타임 초기화가 필요하면 `static`을 쓴다.
 - 매 프레임 도는 코드에서는 힙 할당을 하지 않는다. `Vec`·`String` 생성, `format!`, `Box::new`, `collect()`를 쓰지 않고, 버퍼는 미리 할당해서 재사용한다. 플레이 중 힙 할당 0이 목표다.
-- `unsafe`는 FFI 경계 모듈에만 쓴다. `prismic-pipewire`를 뺀 모든 크레이트와 바이너리는 `#![forbid(unsafe_code)]`다.
+- `unsafe`는 FFI 경계 모듈에만 쓴다. `prismic-pipewire`와 `prismic-gpu`를 뺀 모든 크레이트와 바이너리는 `#![forbid(unsafe_code)]`다.
 
 ## 주석
 

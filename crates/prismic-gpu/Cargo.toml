@@ -1,0 +1,9 @@
+[package]
+name = "prismic-gpu"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+log = "0.4"
+prismic-render = { path = "../prismic-render" }
+sdl3 = { version = "0.23", features = ["use-pkg-config"] }

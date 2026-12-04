@@ -262,3 +262,10 @@ fn clock_snapshot_round_trips_and_extrapolates() {
 fn input_schedule_delay_is_quantum_plus_one_frame_at_120hz() {
     assert_eq!(INPUT_SCHEDULE_DELAY_NS, 2_666_666 + 8_333_333);
 }
+
+#[test]
+fn chart_ns_from_frame_is_relative_to_chart_zero() {
+    assert_eq!(chart_ns_from_frame(48_000 + 100, 100), 1_000_000_000);
+    assert_eq!(chart_ns_from_frame(100, 48_100), -1_000_000_000);
+    assert_eq!(chart_ns_from_frame(0, 0), 0);
+}

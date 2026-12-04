@@ -1,0 +1,728 @@
+//! SDL_GPU를 sdl3-sys로 직접 호출하는 FFI 경계 크레이트. 이유는 docs/adr/0001-sdl-gpu-ffi-crate.md에 있다.
+
+#![deny(unsafe_op_in_unsafe_fn)]
+
+use std::ffi::{CStr, c_void};
+use std::marker::PhantomData;
+use std::mem::{offset_of, size_of};
+use std::ptr;
+
+use prismic_render::{SpriteInstance, SpriteList};
+use sdl3::sys::gpu::*;
+use sdl3::sys::pixels::SDL_FColor;
+use sdl3::sys::video::SDL_Window;
+use sdl3::video::Window;
+
+const DRIVER_NAME: &CStr = c"vulkan";
+const SHADER_ENTRYPOINT: &CStr = c"main";
+const VERTEX_SHADER_SPIRV: &[u8] = include_bytes!("../shaders/sprite.vert.spv");
+const FRAGMENT_SHADER_SPIRV: &[u8] = include_bytes!("../shaders/sprite.frag.spv");
+const VERTEX_SHADER_UNIFORM_BUFFER_COUNT: u32 = 1;
+const FRAGMENT_SHADER_SAMPLER_COUNT: u32 = 1;
+const FRAMES_IN_FLIGHT: u32 = 1;
+const QUAD_VERTEX_COUNT: u32 = 4;
+const BYTES_PER_PIXEL: u32 = 4;
+const CLEAR_COLOR: SDL_FColor = SDL_FColor {
+    r: 0.0,
+    g: 0.0,
+    b: 0.0,
+    a: 1.0,
+};
+
+/// swapchain 표시 방식. 지원하지 않는 모드를 요청하면 `Vsync`를 쓴다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PresentMode {
+    #[default]
+    Vsync,
+    Mailbox,
+    Immediate,
+}
+
+impl PresentMode {
+    fn to_sdl(self) -> SDL_GPUPresentMode {
+        match self {
+            Self::Vsync => SDL_GPU_PRESENTMODE_VSYNC,
+            Self::Mailbox => SDL_GPU_PRESENTMODE_MAILBOX,
+            Self::Immediate => SDL_GPU_PRESENTMODE_IMMEDIATE,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct GpuError {
+    call: &'static str,
+    message: String,
+}
+
+impl GpuError {
+    fn from_sdl(call: &'static str) -> Self {
+        Self {
+            call,
+            message: sdl3::get_error().to_string(),
+        }
+    }
+
+    fn new(call: &'static str, message: String) -> Self {
+        Self { call, message }
+    }
+}
+
+impl std::fmt::Display for GpuError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} failed: {}", self.call, self.message)
+    }
+}
+
+impl std::error::Error for GpuError {}
+
+/// RGBA8, 행 우선, 위에서 아래로. `rgba.len() == width * height * 4`여야 한다.
+#[derive(Debug, Clone, Copy)]
+pub struct ImageRgba8<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: &'a [u8],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameStatus {
+    Presented,
+    /// swapchain 텍스처를 받지 못해(창 최소화 등) 그리지 않았다. `prepare`도 부르지 않았다.
+    Skipped,
+}
+
+/// 셰이더 `Projection` 유니폼 블록(std140)과 같은 배치.
+#[repr(C)]
+struct Projection {
+    skin_size_px: [f32; 2],
+    padding: [f32; 2],
+}
+
+/// 스킨 좌표계의 스프라이트를 창에 그린다. 창을 만든 스레드에서만 쓴다(raw 포인터를 들고 있어 `Send`가 아니다).
+pub struct SpriteRenderer<'w> {
+    device: *mut SDL_GPUDevice,
+    window: *mut SDL_Window,
+    window_claimed: bool,
+    pipeline: *mut SDL_GPUGraphicsPipeline,
+    sampler: *mut SDL_GPUSampler,
+    /// `images`와 같은 인덱스. 없는 이미지는 null이다.
+    textures: Vec<*mut SDL_GPUTexture>,
+    instance_buffer: *mut SDL_GPUBuffer,
+    instance_transfer_buffer: *mut SDL_GPUTransferBuffer,
+    instance_capacity: usize,
+    skin_size_px: [f32; 2],
+    present_mode: PresentMode,
+    _window: PhantomData<&'w Window>,
+}
+
+impl<'w> SpriteRenderer<'w> {
+    /// Vulkan 장치를 만들고 `window`를 붙인 뒤 `images`를 텍스처로 올린다.
+    ///
+    /// `skin_size_px`는 스프라이트 좌표계 크기이고, 창에는 비율을 유지해 가운데에 맞춘다.
+    /// `instance_capacity`는 한 프레임의 최대 스프라이트 수다. Vulkan을 쓸 수 없으면 에러다.
+    pub fn new(
+        window: &'w Window,
+        present_mode: PresentMode,
+        images: &[Option<ImageRgba8<'_>>],
+        skin_size_px: [u32; 2],
+        instance_capacity: usize,
+    ) -> Result<Self, GpuError> {
+        // SAFETY: 이름은 정적 C 문자열이다. 반환값은 아래에서 null을 확인한다.
+        let device =
+            unsafe { SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, DRIVER_NAME.as_ptr()) };
+        if device.is_null() {
+            return Err(GpuError::from_sdl("SDL_CreateGPUDevice"));
+        }
+        // 여기부터는 실패해도 Drop이 만든 것까지만 해제한다.
+        let mut renderer = Self {
+            device,
+            window: window.raw(),
+            window_claimed: false,
+            pipeline: ptr::null_mut(),
+            sampler: ptr::null_mut(),
+            textures: Vec::with_capacity(images.len()),
+            instance_buffer: ptr::null_mut(),
+            instance_transfer_buffer: ptr::null_mut(),
+            instance_capacity,
+            skin_size_px: [skin_size_px[0] as f32, skin_size_px[1] as f32],
+            present_mode,
+            _window: PhantomData,
+        };
+        log::info!("GPU driver: {}", renderer.driver_name());
+
+        // SAFETY: device는 방금 만든 유효한 장치이고, window는 'w 동안 살아 있는 창이다.
+        if !unsafe { SDL_ClaimWindowForGPUDevice(device, renderer.window) } {
+            return Err(GpuError::from_sdl("SDL_ClaimWindowForGPUDevice"));
+        }
+        renderer.window_claimed = true;
+        renderer.present_mode = renderer.configure_swapchain(present_mode)?;
+        // SAFETY: device는 유효하다.
+        if !unsafe { SDL_SetGPUAllowedFramesInFlight(device, FRAMES_IN_FLIGHT) } {
+            return Err(GpuError::from_sdl("SDL_SetGPUAllowedFramesInFlight"));
+        }
+        renderer.pipeline = renderer.create_pipeline()?;
+        renderer.sampler = renderer.create_sampler()?;
+        renderer.create_instance_buffers()?;
+        for image in images {
+            let texture = match image {
+                Some(image) => renderer.upload_image(image)?,
+                None => ptr::null_mut(),
+            };
+            renderer.textures.push(texture);
+        }
+        Ok(renderer)
+    }
+
+    /// 실제로 적용된 표시 방식.
+    pub fn present_mode(&self) -> PresentMode {
+        self.present_mode
+    }
+
+    /// 이 렌더러가 한 프레임에 그릴 수 있는 만큼의 용량을 가진 빈 목록.
+    pub fn new_sprite_list(&self) -> SpriteList {
+        SpriteList::with_capacity(self.instance_capacity)
+    }
+
+    /// swapchain 텍스처를 받은 **뒤에** `prepare`로 `sprites`를 채우고 그린다.
+    /// vsync면 swapchain을 받을 때 블록되므로, 화면에 쓸 시각은 `prepare` 안에서 잰다.
+    /// 매 프레임 힙 할당을 하지 않는다.
+    pub fn render_frame(
+        &mut self,
+        sprites: &mut SpriteList,
+        prepare: impl FnOnce(&mut SpriteList),
+    ) -> Result<FrameStatus, GpuError> {
+        // SAFETY: device는 Drop 전까지 유효하다.
+        let command_buffer = unsafe { SDL_AcquireGPUCommandBuffer(self.device) };
+        if command_buffer.is_null() {
+            return Err(GpuError::from_sdl("SDL_AcquireGPUCommandBuffer"));
+        }
+        let mut swapchain_texture = ptr::null_mut();
+        let mut swapchain_width_px = 0;
+        let mut swapchain_height_px = 0;
+        // SAFETY: command_buffer는 방금 받았고 window는 이 장치에 붙어 있다. 출력 포인터는 지역 변수다.
+        let acquired = unsafe {
+            SDL_WaitAndAcquireGPUSwapchainTexture(
+                command_buffer,
+                self.window,
+                &mut swapchain_texture,
+                &mut swapchain_width_px,
+                &mut swapchain_height_px,
+            )
+        };
+        if !acquired {
+            let error = GpuError::from_sdl("SDL_WaitAndAcquireGPUSwapchainTexture");
+            // SAFETY: swapchain 텍스처를 받지 못했으므로 취소할 수 있다.
+            unsafe { SDL_CancelGPUCommandBuffer(command_buffer) };
+            return Err(error);
+        }
+        if swapchain_texture.is_null() {
+            // SAFETY: 빈 command buffer도 제출해야 SDL이 회수한다.
+            if !unsafe { SDL_SubmitGPUCommandBuffer(command_buffer) } {
+                return Err(GpuError::from_sdl("SDL_SubmitGPUCommandBuffer"));
+            }
+            return Ok(FrameStatus::Skipped);
+        }
+
+        sprites.clear();
+        prepare(sprites);
+        let instance_count = sprites.instances().len().min(self.instance_capacity);
+        if instance_count > 0 {
+            self.upload_instances(command_buffer, &sprites.instances()[..instance_count]);
+        }
+
+        let color_target = SDL_GPUColorTargetInfo {
+            texture: swapchain_texture,
+            clear_color: CLEAR_COLOR,
+            load_op: SDL_GPU_LOADOP_CLEAR,
+            store_op: SDL_GPU_STOREOP_STORE,
+            ..Default::default()
+        };
+        // SAFETY: color_target은 이 프레임의 swapchain 텍스처를 가리키고 호출 동안 살아 있다.
+        let render_pass =
+            unsafe { SDL_BeginGPURenderPass(command_buffer, &color_target, 1, ptr::null()) };
+        if render_pass.is_null() {
+            let error = GpuError::from_sdl("SDL_BeginGPURenderPass");
+            // SAFETY: swapchain을 받은 command buffer는 취소할 수 없으므로 빈 채로 제출한다.
+            unsafe { SDL_SubmitGPUCommandBuffer(command_buffer) };
+            return Err(error);
+        }
+        let viewport = self.letterbox_viewport(swapchain_width_px, swapchain_height_px);
+        let projection = Projection {
+            skin_size_px: self.skin_size_px,
+            padding: [0.0; 2],
+        };
+        let instance_binding = SDL_GPUBufferBinding {
+            buffer: self.instance_buffer,
+            offset: 0,
+        };
+        // SAFETY: render_pass·pipeline·버퍼는 유효하고, 넘기는 포인터는 모두 이 블록의 지역 값을 가리킨다.
+        // Projection은 repr(C)이고 셰이더의 std140 블록과 크기·배치가 같다.
+        unsafe {
+            SDL_SetGPUViewport(render_pass, &viewport);
+            SDL_BindGPUGraphicsPipeline(render_pass, self.pipeline);
+            SDL_BindGPUVertexBuffers(render_pass, 0, &instance_binding, 1);
+            SDL_PushGPUVertexUniformData(
+                command_buffer,
+                0,
+                (&projection as *const Projection).cast::<c_void>(),
+                size_of::<Projection>() as u32,
+            );
+        }
+        for batch in sprites.batches() {
+            let Some(&texture) = self.textures.get(batch.image) else {
+                continue;
+            };
+            let first = batch.first_instance as usize;
+            let count = (batch.instance_count as usize).min(instance_count.saturating_sub(first));
+            if texture.is_null() || count == 0 {
+                continue;
+            }
+            let binding = SDL_GPUTextureSamplerBinding {
+                texture,
+                sampler: self.sampler,
+            };
+            // SAFETY: texture와 sampler는 이 장치에서 만든 살아 있는 객체이고,
+            // 그리는 인스턴스 범위는 이번 프레임에 올린 instance_count 안이다.
+            unsafe {
+                SDL_BindGPUFragmentSamplers(render_pass, 0, &binding, 1);
+                SDL_DrawGPUPrimitives(
+                    render_pass,
+                    QUAD_VERTEX_COUNT,
+                    count as u32,
+                    0,
+                    batch.first_instance,
+                );
+            }
+        }
+        // SAFETY: render_pass는 위에서 시작했고 아직 끝내지 않았다. command_buffer는 한 번만 제출한다.
+        unsafe { SDL_EndGPURenderPass(render_pass) };
+        // SAFETY: 위와 같다.
+        if !unsafe { SDL_SubmitGPUCommandBuffer(command_buffer) } {
+            return Err(GpuError::from_sdl("SDL_SubmitGPUCommandBuffer"));
+        }
+        Ok(FrameStatus::Presented)
+    }
+
+    fn driver_name(&self) -> String {
+        // SAFETY: device는 유효하다. 반환 문자열은 장치 수명 동안 SDL이 소유하므로 바로 복사한다.
+        let name = unsafe { SDL_GetGPUDeviceDriver(self.device) };
+        if name.is_null() {
+            return String::from("(unknown)");
+        }
+        // SAFETY: null이 아닌 SDL 문자열은 NUL로 끝난다.
+        unsafe { CStr::from_ptr(name) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn configure_swapchain(&self, requested: PresentMode) -> Result<PresentMode, GpuError> {
+        // SAFETY: device와 window는 유효하고 window는 이미 붙어 있다.
+        let supported = unsafe {
+            SDL_WindowSupportsGPUPresentMode(self.device, self.window, requested.to_sdl())
+        };
+        let applied = if supported {
+            requested
+        } else {
+            log::warn!("present mode {requested:?} is not supported; falling back to Vsync");
+            PresentMode::Vsync
+        };
+        // SAFETY: 위와 같다. VSYNC와 SDR 조합은 SDL이 항상 지원한다.
+        let configured = unsafe {
+            SDL_SetGPUSwapchainParameters(
+                self.device,
+                self.window,
+                SDL_GPU_SWAPCHAINCOMPOSITION_SDR,
+                applied.to_sdl(),
+            )
+        };
+        if !configured {
+            return Err(GpuError::from_sdl("SDL_SetGPUSwapchainParameters"));
+        }
+        log::info!("present mode: {applied:?}");
+        Ok(applied)
+    }
+
+    fn create_shader(
+        &self,
+        code: &[u8],
+        stage: SDL_GPUShaderStage,
+        sampler_count: u32,
+        uniform_buffer_count: u32,
+    ) -> Result<*mut SDL_GPUShader, GpuError> {
+        let info = SDL_GPUShaderCreateInfo {
+            code_size: code.len(),
+            code: code.as_ptr(),
+            entrypoint: SHADER_ENTRYPOINT.as_ptr(),
+            format: SDL_GPU_SHADERFORMAT_SPIRV,
+            stage,
+            num_samplers: sampler_count,
+            num_uniform_buffers: uniform_buffer_count,
+            ..Default::default()
+        };
+        // SAFETY: info가 가리키는 코드와 이름은 정적 데이터다.
+        let shader = unsafe { SDL_CreateGPUShader(self.device, &info) };
+        if shader.is_null() {
+            return Err(GpuError::from_sdl("SDL_CreateGPUShader"));
+        }
+        Ok(shader)
+    }
+
+    fn create_pipeline(&self) -> Result<*mut SDL_GPUGraphicsPipeline, GpuError> {
+        let vertex_shader = self.create_shader(
+            VERTEX_SHADER_SPIRV,
+            SDL_GPU_SHADERSTAGE_VERTEX,
+            0,
+            VERTEX_SHADER_UNIFORM_BUFFER_COUNT,
+        )?;
+        let fragment_shader = match self.create_shader(
+            FRAGMENT_SHADER_SPIRV,
+            SDL_GPU_SHADERSTAGE_FRAGMENT,
+            FRAGMENT_SHADER_SAMPLER_COUNT,
+            0,
+        ) {
+            Ok(shader) => shader,
+            Err(error) => {
+                // SAFETY: vertex_shader는 방금 만들었고 다른 곳에서 쓰지 않는다.
+                unsafe { SDL_ReleaseGPUShader(self.device, vertex_shader) };
+                return Err(error);
+            }
+        };
+
+        let vertex_buffer = SDL_GPUVertexBufferDescription {
+            slot: 0,
+            pitch: size_of::<SpriteInstance>() as u32,
+            input_rate: SDL_GPU_VERTEXINPUTRATE_INSTANCE,
+            instance_step_rate: 0,
+        };
+        let vertex_attributes = [
+            SDL_GPUVertexAttribute {
+                location: 0,
+                buffer_slot: 0,
+                format: SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,
+                offset: offset_of!(SpriteInstance, dst_px) as u32,
+            },
+            SDL_GPUVertexAttribute {
+                location: 1,
+                buffer_slot: 0,
+                format: SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,
+                offset: offset_of!(SpriteInstance, uv) as u32,
+            },
+        ];
+        // LR2 스킨 이미지는 premultiplied가 아닌 일반 알파다.
+        let color_target = SDL_GPUColorTargetDescription {
+            // SAFETY: device와 window는 유효하고 window는 이미 붙어 있다.
+            format: unsafe { SDL_GetGPUSwapchainTextureFormat(self.device, self.window) },
+            blend_state: SDL_GPUColorTargetBlendState {
+                src_color_blendfactor: SDL_GPU_BLENDFACTOR_SRC_ALPHA,
+                dst_color_blendfactor: SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+                color_blend_op: SDL_GPU_BLENDOP_ADD,
+                src_alpha_blendfactor: SDL_GPU_BLENDFACTOR_ONE,
+                dst_alpha_blendfactor: SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+                alpha_blend_op: SDL_GPU_BLENDOP_ADD,
+                enable_blend: true,
+                ..Default::default()
+            },
+        };
+        let info = SDL_GPUGraphicsPipelineCreateInfo {
+            vertex_shader,
+            fragment_shader,
+            vertex_input_state: SDL_GPUVertexInputState {
+                vertex_buffer_descriptions: &vertex_buffer,
+                num_vertex_buffers: 1,
+                vertex_attributes: vertex_attributes.as_ptr(),
+                num_vertex_attributes: vertex_attributes.len() as u32,
+            },
+            primitive_type: SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP,
+            rasterizer_state: SDL_GPURasterizerState {
+                fill_mode: SDL_GPU_FILLMODE_FILL,
+                cull_mode: SDL_GPU_CULLMODE_NONE,
+                ..Default::default()
+            },
+            target_info: SDL_GPUGraphicsPipelineTargetInfo {
+                color_target_descriptions: &color_target,
+                num_color_targets: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // SAFETY: info 안의 포인터는 모두 이 함수의 지역 값을 가리키고 호출 동안 살아 있다.
+        let pipeline = unsafe { SDL_CreateGPUGraphicsPipeline(self.device, &info) };
+        let result = if pipeline.is_null() {
+            Err(GpuError::from_sdl("SDL_CreateGPUGraphicsPipeline"))
+        } else {
+            Ok(pipeline)
+        };
+        // SAFETY: 셰이더는 파이프라인을 만든 뒤에는 필요 없고 다른 곳에서 쓰지 않는다.
+        unsafe {
+            SDL_ReleaseGPUShader(self.device, vertex_shader);
+            SDL_ReleaseGPUShader(self.device, fragment_shader);
+        }
+        result
+    }
+
+    fn create_sampler(&self) -> Result<*mut SDL_GPUSampler, GpuError> {
+        let info = SDL_GPUSamplerCreateInfo {
+            min_filter: SDL_GPU_FILTER_LINEAR,
+            mag_filter: SDL_GPU_FILTER_LINEAR,
+            mipmap_mode: SDL_GPU_SAMPLERMIPMAPMODE_NEAREST,
+            address_mode_u: SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+            address_mode_v: SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+            address_mode_w: SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+            ..Default::default()
+        };
+        // SAFETY: device는 유효하고 info는 지역 값이다.
+        let sampler = unsafe { SDL_CreateGPUSampler(self.device, &info) };
+        if sampler.is_null() {
+            return Err(GpuError::from_sdl("SDL_CreateGPUSampler"));
+        }
+        Ok(sampler)
+    }
+
+    fn create_instance_buffers(&mut self) -> Result<(), GpuError> {
+        let size_bytes = self
+            .instance_capacity
+            .checked_mul(size_of::<SpriteInstance>())
+            .and_then(|size| u32::try_from(size).ok())
+            .ok_or_else(|| {
+                GpuError::new(
+                    "create_instance_buffers",
+                    format!("instance capacity {} is too large", self.instance_capacity),
+                )
+            })?;
+        let buffer_info = SDL_GPUBufferCreateInfo {
+            usage: SDL_GPU_BUFFERUSAGE_VERTEX,
+            size: size_bytes,
+            ..Default::default()
+        };
+        // SAFETY: device는 유효하고 info는 지역 값이다.
+        self.instance_buffer = unsafe { SDL_CreateGPUBuffer(self.device, &buffer_info) };
+        if self.instance_buffer.is_null() {
+            return Err(GpuError::from_sdl("SDL_CreateGPUBuffer"));
+        }
+        let transfer_info = SDL_GPUTransferBufferCreateInfo {
+            usage: SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+            size: size_bytes,
+            ..Default::default()
+        };
+        // SAFETY: 위와 같다.
+        self.instance_transfer_buffer =
+            unsafe { SDL_CreateGPUTransferBuffer(self.device, &transfer_info) };
+        if self.instance_transfer_buffer.is_null() {
+            return Err(GpuError::from_sdl("SDL_CreateGPUTransferBuffer"));
+        }
+        Ok(())
+    }
+
+    /// 매 프레임 같은 transfer buffer를 cycle로 다시 쓴다. GPU가 아직 이전 내용을 읽는 중이면 SDL이 다른 내부 버퍼를 준다.
+    fn upload_instances(
+        &self,
+        command_buffer: *mut SDL_GPUCommandBuffer,
+        instances: &[SpriteInstance],
+    ) {
+        let size_bytes = size_of_val(instances);
+        // SAFETY: transfer buffer는 instance_capacity개 크기이고 instances.len()은 그 이하다.
+        let mapped =
+            unsafe { SDL_MapGPUTransferBuffer(self.device, self.instance_transfer_buffer, true) };
+        if mapped.is_null() {
+            log::error!("SDL_MapGPUTransferBuffer failed: {}", sdl3::get_error());
+            return;
+        }
+        // SAFETY: mapped는 size_bytes 이상 쓸 수 있는 영역이고 instances와 겹치지 않는다.
+        // SpriteInstance는 repr(C)의 f32 배열이라 바이트 복사가 그대로 정점 데이터가 된다.
+        unsafe {
+            ptr::copy_nonoverlapping(
+                instances.as_ptr().cast::<u8>(),
+                mapped.cast::<u8>(),
+                size_bytes,
+            );
+            SDL_UnmapGPUTransferBuffer(self.device, self.instance_transfer_buffer);
+        }
+        // SAFETY: command_buffer는 아직 제출하지 않았고 렌더 패스도 시작하지 않았다.
+        let copy_pass = unsafe { SDL_BeginGPUCopyPass(command_buffer) };
+        if copy_pass.is_null() {
+            log::error!("SDL_BeginGPUCopyPass failed: {}", sdl3::get_error());
+            return;
+        }
+        let source = SDL_GPUTransferBufferLocation {
+            transfer_buffer: self.instance_transfer_buffer,
+            offset: 0,
+        };
+        let destination = SDL_GPUBufferRegion {
+            buffer: self.instance_buffer,
+            offset: 0,
+            size: size_bytes as u32,
+        };
+        // SAFETY: 원본과 대상 모두 size_bytes 이상이고, copy_pass는 방금 시작했다.
+        unsafe {
+            SDL_UploadToGPUBuffer(copy_pass, &source, &destination, true);
+            SDL_EndGPUCopyPass(copy_pass);
+        }
+    }
+
+    fn upload_image(&self, image: &ImageRgba8<'_>) -> Result<*mut SDL_GPUTexture, GpuError> {
+        let size_bytes = image
+            .width
+            .checked_mul(image.height)
+            .and_then(|pixels| pixels.checked_mul(BYTES_PER_PIXEL))
+            .filter(|&size| size > 0 && size as usize == image.rgba.len());
+        let Some(size_bytes) = size_bytes else {
+            log::warn!(
+                "skipping skin image {}x{} with {} bytes",
+                image.width,
+                image.height,
+                image.rgba.len()
+            );
+            return Ok(ptr::null_mut());
+        };
+        let texture_info = SDL_GPUTextureCreateInfo {
+            r#type: SDL_GPU_TEXTURETYPE_2D,
+            format: SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+            usage: SDL_GPU_TEXTUREUSAGE_SAMPLER,
+            width: image.width,
+            height: image.height,
+            layer_count_or_depth: 1,
+            num_levels: 1,
+            sample_count: SDL_GPU_SAMPLECOUNT_1,
+            ..Default::default()
+        };
+        // SAFETY: device는 유효하고 info는 지역 값이다.
+        let texture = unsafe { SDL_CreateGPUTexture(self.device, &texture_info) };
+        if texture.is_null() {
+            return Err(GpuError::from_sdl("SDL_CreateGPUTexture"));
+        }
+        if let Err(error) = self.copy_to_texture(texture, image, size_bytes) {
+            // SAFETY: texture는 방금 만들었고 다른 곳에서 쓰지 않는다.
+            unsafe { SDL_ReleaseGPUTexture(self.device, texture) };
+            return Err(error);
+        }
+        Ok(texture)
+    }
+
+    fn copy_to_texture(
+        &self,
+        texture: *mut SDL_GPUTexture,
+        image: &ImageRgba8<'_>,
+        size_bytes: u32,
+    ) -> Result<(), GpuError> {
+        let transfer_info = SDL_GPUTransferBufferCreateInfo {
+            usage: SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+            size: size_bytes,
+            ..Default::default()
+        };
+        // SAFETY: device는 유효하고 info는 지역 값이다.
+        let transfer_buffer = unsafe { SDL_CreateGPUTransferBuffer(self.device, &transfer_info) };
+        if transfer_buffer.is_null() {
+            return Err(GpuError::from_sdl("SDL_CreateGPUTransferBuffer"));
+        }
+        let result = self.submit_texture_upload(texture, transfer_buffer, image);
+        // SAFETY: SDL은 제출된 복사가 끝난 뒤에 실제로 해제한다.
+        unsafe { SDL_ReleaseGPUTransferBuffer(self.device, transfer_buffer) };
+        result
+    }
+
+    fn submit_texture_upload(
+        &self,
+        texture: *mut SDL_GPUTexture,
+        transfer_buffer: *mut SDL_GPUTransferBuffer,
+        image: &ImageRgba8<'_>,
+    ) -> Result<(), GpuError> {
+        // SAFETY: transfer_buffer는 image.rgba 길이만큼의 크기로 방금 만들었다.
+        let mapped = unsafe { SDL_MapGPUTransferBuffer(self.device, transfer_buffer, false) };
+        if mapped.is_null() {
+            return Err(GpuError::from_sdl("SDL_MapGPUTransferBuffer"));
+        }
+        // SAFETY: 매핑 영역은 rgba 길이와 같은 크기다(upload_image에서 확인).
+        unsafe {
+            ptr::copy_nonoverlapping(image.rgba.as_ptr(), mapped.cast::<u8>(), image.rgba.len());
+            SDL_UnmapGPUTransferBuffer(self.device, transfer_buffer);
+        }
+        // SAFETY: device는 유효하다.
+        let command_buffer = unsafe { SDL_AcquireGPUCommandBuffer(self.device) };
+        if command_buffer.is_null() {
+            return Err(GpuError::from_sdl("SDL_AcquireGPUCommandBuffer"));
+        }
+        // SAFETY: command_buffer는 방금 받았다.
+        let copy_pass = unsafe { SDL_BeginGPUCopyPass(command_buffer) };
+        if copy_pass.is_null() {
+            let error = GpuError::from_sdl("SDL_BeginGPUCopyPass");
+            // SAFETY: swapchain을 받지 않은 command buffer라 취소할 수 있다.
+            unsafe { SDL_CancelGPUCommandBuffer(command_buffer) };
+            return Err(error);
+        }
+        let source = SDL_GPUTextureTransferInfo {
+            transfer_buffer,
+            offset: 0,
+            pixels_per_row: image.width,
+            rows_per_layer: image.height,
+        };
+        let destination = SDL_GPUTextureRegion {
+            texture,
+            w: image.width,
+            h: image.height,
+            d: 1,
+            ..Default::default()
+        };
+        // SAFETY: 영역은 텍스처 크기와 같고 원본은 같은 크기의 RGBA8 데이터다.
+        unsafe {
+            SDL_UploadToGPUTexture(copy_pass, &source, &destination, false);
+            SDL_EndGPUCopyPass(copy_pass);
+        }
+        // SAFETY: command_buffer는 한 번만 제출한다.
+        if !unsafe { SDL_SubmitGPUCommandBuffer(command_buffer) } {
+            return Err(GpuError::from_sdl("SDL_SubmitGPUCommandBuffer"));
+        }
+        Ok(())
+    }
+
+    /// 스킨 비율을 유지하면서 swapchain 가운데에 가장 크게 맞춘다. 남는 곳은 클리어 색으로 둔다.
+    fn letterbox_viewport(
+        &self,
+        swapchain_width_px: u32,
+        swapchain_height_px: u32,
+    ) -> SDL_GPUViewport {
+        let width_px = swapchain_width_px as f32;
+        let height_px = swapchain_height_px as f32;
+        let scale = (width_px / self.skin_size_px[0]).min(height_px / self.skin_size_px[1]);
+        let viewport_width_px = self.skin_size_px[0] * scale;
+        let viewport_height_px = self.skin_size_px[1] * scale;
+        SDL_GPUViewport {
+            x: (width_px - viewport_width_px) / 2.0,
+            y: (height_px - viewport_height_px) / 2.0,
+            w: viewport_width_px,
+            h: viewport_height_px,
+            min_depth: 0.0,
+            max_depth: 1.0,
+        }
+    }
+}
+
+impl Drop for SpriteRenderer<'_> {
+    fn drop(&mut self) {
+        // SAFETY: 모든 핸들은 이 장치에서 만들었고 null이 아닌 것만 한 번씩 해제한다.
+        // 장치가 쓰는 중인 자원을 해제하지 않도록 먼저 GPU가 끝나기를 기다린다.
+        // window는 'w 동안 살아 있으므로 장치에서 떼어낼 때도 유효하다.
+        unsafe {
+            SDL_WaitForGPUIdle(self.device);
+            for &texture in &self.textures {
+                if !texture.is_null() {
+                    SDL_ReleaseGPUTexture(self.device, texture);
+                }
+            }
+            if !self.sampler.is_null() {
+                SDL_ReleaseGPUSampler(self.device, self.sampler);
+            }
+            if !self.instance_buffer.is_null() {
+                SDL_ReleaseGPUBuffer(self.device, self.instance_buffer);
+            }
+            if !self.instance_transfer_buffer.is_null() {
+                SDL_ReleaseGPUTransferBuffer(self.device, self.instance_transfer_buffer);
+            }
+            if !self.pipeline.is_null() {
+                SDL_ReleaseGPUGraphicsPipeline(self.device, self.pipeline);
+            }
+            if self.window_claimed {
+                SDL_ReleaseWindowFromGPUDevice(self.device, self.window);
+            }
+            SDL_DestroyGPUDevice(self.device);
+        }
+    }
+}

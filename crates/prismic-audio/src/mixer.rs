@@ -20,6 +20,14 @@ pub fn frame_from_chart_ns(time_ns: i64) -> u64 {
     u64::try_from(scaled / NANOS_PER_SECOND).unwrap_or(u64::MAX)
 }
 
+/// 믹서 프레임 `frame`이 들리는 차트 시각(ns). `chart_zero_frame`은 `StartTimeline`에 넘긴 값이다.
+/// 차트 0보다 이르면 음수다.
+pub fn chart_ns_from_frame(frame: u64, chart_zero_frame: u64) -> i64 {
+    let frames = i128::from(frame) - i128::from(chart_zero_frame);
+    let ns = frames * NANOS_PER_SECOND / i128::from(MIXER_SAMPLE_RATE_HZ);
+    i64::try_from(ns).unwrap_or(if ns < 0 { i64::MIN } else { i64::MAX })
+}
+
 /// 미리 정해진 재생. `frame`은 차트 0 기준 프레임이다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimelineEvent {

@@ -1,0 +1,324 @@
+use prismic_bms::{Lane, Note, NoteKind};
+use prismic_skin::{LANE_COUNT, LaneSprites, PlaySkin, Source};
+
+/// 사각형 하나를 그리는 데 필요한 값. GPU 정점 버퍼에 그대로 올라가므로 필드 순서와 `repr(C)`를 바꾸지 않는다.
+///
+/// `dst_px`는 스킨 해상도 기준 `[x, y, w, h]`(왼쪽 위 원점, y는 아래로)이고,
+/// `uv`는 `[u0, v0, u1, v1]`(텍스처 왼쪽 위 원점, 0~1)이다.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SpriteInstance {
+    pub dst_px: [f32; 4],
+    pub uv: [f32; 4],
+}
+
+/// `image`(`PlaySkin::images` 인덱스) 하나로 그리는 연속된 인스턴스 범위.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrawBatch {
+    pub image: usize,
+    pub first_instance: u32,
+    pub instance_count: u32,
+}
+
+/// 한 프레임에 그릴 스프라이트. 생성할 때 정한 용량을 넘으면 더 넣지 않고 버린 수만 센다.
+#[derive(Debug)]
+pub struct SpriteList {
+    instances: Vec<SpriteInstance>,
+    batches: Vec<DrawBatch>,
+    dropped_count: u64,
+}
+
+impl SpriteList {
+    /// `capacity`는 한 프레임의 최대 인스턴스 수다. 이 크기만큼 미리 할당하고 다시 할당하지 않는다.
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            instances: Vec::with_capacity(capacity),
+            batches: Vec::with_capacity(capacity),
+            dropped_count: 0,
+        }
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.instances.capacity()
+    }
+
+    /// 인스턴스와 배치를 비운다. 버린 수는 누적값이라 남긴다.
+    pub fn clear(&mut self) {
+        self.instances.clear();
+        self.batches.clear();
+    }
+
+    pub fn push(&mut self, image: usize, instance: SpriteInstance) {
+        if self.instances.len() == self.instances.capacity() {
+            self.dropped_count += 1;
+            return;
+        }
+        let index = self.instances.len() as u32;
+        self.instances.push(instance);
+        match self.batches.last_mut() {
+            Some(batch) if batch.image == image => batch.instance_count += 1,
+            _ => self.batches.push(DrawBatch {
+                image,
+                first_instance: index,
+                instance_count: 1,
+            }),
+        }
+    }
+
+    pub fn instances(&self) -> &[SpriteInstance] {
+        &self.instances
+    }
+
+    pub fn batches(&self) -> &[DrawBatch] {
+        &self.batches
+    }
+
+    /// 용량이 모자라 버린 인스턴스의 누적 수.
+    pub fn dropped_count(&self) -> u64 {
+        self.dropped_count
+    }
+}
+
+/// SRC 하나를 텍스처 좌표로 바꿀 수 있게 이미지 크기를 붙여 둔 것.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Sprite {
+    image: usize,
+    source: Source,
+    image_width_px: f32,
+    image_height_px: f32,
+}
+
+impl Sprite {
+    fn resolve(source: Option<Source>, skin: &PlaySkin) -> Option<Self> {
+        let source = source?;
+        let image = skin.images.get(source.image)?.as_ref()?;
+        Some(Self {
+            image: source.image,
+            source,
+            image_width_px: image.width as f32,
+            image_height_px: image.height as f32,
+        })
+    }
+
+    /// `animation_ms` 시점의 칸. SRC를 `div_x * div_y`칸으로 나눠 `cycle_ms` 동안 왼쪽 위부터 차례로 돈다.
+    fn uv_at(&self, animation_ms: i64) -> [f32; 4] {
+        let source = &self.source;
+        let cell_count = i64::from(source.div_x) * i64::from(source.div_y);
+        let cell = if source.cycle_ms > 0 && cell_count > 1 {
+            let cycle_ms = i64::from(source.cycle_ms);
+            animation_ms.rem_euclid(cycle_ms) * cell_count / cycle_ms
+        } else {
+            0
+        };
+        let cell_w = source.w as f32 / source.div_x as f32;
+        let cell_h = source.h as f32 / source.div_y as f32;
+        let x = source.x as f32 + (cell % i64::from(source.div_x)) as f32 * cell_w;
+        let y = source.y as f32 + (cell / i64::from(source.div_x)) as f32 * cell_h;
+        [
+            x / self.image_width_px,
+            y / self.image_height_px,
+            (x + cell_w) / self.image_width_px,
+            (y + cell_h) / self.image_height_px,
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LaneLayout {
+    x_px: f32,
+    width_px: f32,
+    note_height_px: f32,
+    /// 판정선 y. 판정 시각의 노트는 바닥이 여기에 닿는다.
+    judge_y_px: f32,
+    note: Option<Sprite>,
+    mine: Option<Sprite>,
+    ln_start: Option<Sprite>,
+    ln_end: Option<Sprite>,
+    ln_body: Option<Sprite>,
+}
+
+impl LaneLayout {
+    /// LR2 `#DST_NOTE`는 판정선 쪽 노트 한 개의 자리만 준다. 레인은 그 바닥(`y + h`)부터 스킨 맨 위(y = 0)까지다.
+    /// beatoraja `LR2PlaySkinLoader`의 DST_NOTE 처리와 같은 해석이다.
+    /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2PlaySkinLoader.java
+    fn new(sprites: &LaneSprites, skin: &PlaySkin) -> Option<Self> {
+        let area = sprites.note_area?;
+        // CN·HCN 처리가 정해지지 않아 판정 상태와 무관한 LN 그림(비활성 몸통)만 쓴다.
+        Some(Self {
+            x_px: area.x as f32,
+            width_px: area.w as f32,
+            note_height_px: area.h as f32,
+            judge_y_px: (area.y + area.h) as f32,
+            note: Sprite::resolve(sprites.note, skin),
+            mine: Sprite::resolve(sprites.mine, skin),
+            ln_start: Sprite::resolve(sprites.ln_start, skin),
+            ln_end: Sprite::resolve(sprites.ln_end, skin),
+            ln_body: Sprite::resolve(sprites.ln_body_inactive, skin),
+        })
+    }
+
+    fn lane_length_px(&self) -> f32 {
+        self.judge_y_px
+    }
+
+    /// 노트 바닥 y. `beats_ahead`는 판정선까지 남은 beat 수다.
+    fn bottom_y_px(&self, beats_ahead: f64, visible_beats: f64) -> f32 {
+        self.judge_y_px - (beats_ahead / visible_beats) as f32 * self.lane_length_px()
+    }
+
+    fn push_note(
+        &self,
+        sprite: Option<Sprite>,
+        bottom_y_px: f32,
+        animation_ms: i64,
+        out: &mut SpriteList,
+    ) {
+        if let Some(sprite) = sprite {
+            self.push_rect(
+                sprite,
+                bottom_y_px - self.note_height_px,
+                self.note_height_px,
+                animation_ms,
+                out,
+            );
+        }
+    }
+
+    fn push_rect(
+        &self,
+        sprite: Sprite,
+        top_y_px: f32,
+        height_px: f32,
+        animation_ms: i64,
+        out: &mut SpriteList,
+    ) {
+        out.push(
+            sprite.image,
+            SpriteInstance {
+                dst_px: [self.x_px, top_y_px, self.width_px, height_px],
+                uv: sprite.uv_at(animation_ms),
+            },
+        );
+    }
+}
+
+/// 차트의 노트를 스킨 레인에 배치한다. 지나간 노트의 위치를 기억하므로 시각은 앞으로만 가야 한다.
+#[derive(Debug, Clone)]
+pub struct NoteLayout {
+    lanes: [Option<LaneLayout>; LANE_COUNT],
+    visible_beats: f64,
+    first_unfinished: usize,
+}
+
+impl NoteLayout {
+    /// `visible_beats`는 레인 전체 길이에 해당하는 beat 수다(`visible_beats` 함수). 양수여야 한다.
+    pub fn new(skin: &PlaySkin, visible_beats: f64) -> Self {
+        Self {
+            lanes: std::array::from_fn(|index| LaneLayout::new(&skin.lanes[index], skin)),
+            visible_beats,
+            first_unfinished: 0,
+        }
+    }
+
+    /// `notes`는 `Chart::notes`(시각순)이고 매 프레임 같은 슬라이스여야 한다.
+    /// `now_ns`는 디스플레이 오프셋을 더한 차트 시각, `current_beat`는 그 시각의 스크롤 위치다.
+    /// 아직 판정이 없어서 노트는 판정 시각에 사라지고, 롱노트는 시작 시각부터 끝 시각까지 판정선에 붙어 있는다.
+    pub fn layout(
+        &mut self,
+        notes: &[Note],
+        now_ns: i64,
+        current_beat: f64,
+        animation_ms: i64,
+        out: &mut SpriteList,
+    ) {
+        while let Some(note) = notes.get(self.first_unfinished)
+            && note_finish_ns(note) <= now_ns
+        {
+            self.first_unfinished += 1;
+        }
+
+        for note in &notes[self.first_unfinished.min(notes.len())..] {
+            let beats_ahead = note.beat - current_beat;
+            if beats_ahead > self.visible_beats {
+                // 노트는 시각순이고 시각이 늦을수록 beat도 크므로 이 뒤도 모두 레인 위쪽 밖이다.
+                break;
+            }
+            if note_finish_ns(note) <= now_ns {
+                continue;
+            }
+            let Some(lane) = &self.lanes[lane_index(note.lane)] else {
+                continue;
+            };
+            let bottom_y_px = lane.bottom_y_px(beats_ahead, self.visible_beats);
+            match note.kind {
+                NoteKind::Normal => lane.push_note(lane.note, bottom_y_px, animation_ms, out),
+                NoteKind::Mine { .. } => lane.push_note(lane.mine, bottom_y_px, animation_ms, out),
+                NoteKind::Long { end_beat, .. } => {
+                    let start_bottom_y_px = if note.time_ns <= now_ns {
+                        lane.judge_y_px
+                    } else {
+                        bottom_y_px
+                    };
+                    let end_bottom_y_px =
+                        lane.bottom_y_px(end_beat - current_beat, self.visible_beats);
+                    self.push_long_note(
+                        lane,
+                        start_bottom_y_px,
+                        end_bottom_y_px,
+                        animation_ms,
+                        out,
+                    );
+                }
+            }
+        }
+    }
+
+    /// 몸통은 끝 노트 바닥부터 시작 노트 윗변까지 늘려 그리고, 그 위에 시작·끝 노트를 그린다.
+    fn push_long_note(
+        &self,
+        lane: &LaneLayout,
+        start_bottom_y_px: f32,
+        end_bottom_y_px: f32,
+        animation_ms: i64,
+        out: &mut SpriteList,
+    ) {
+        let body_top_y_px = end_bottom_y_px.max(0.0);
+        let body_bottom_y_px = start_bottom_y_px - lane.note_height_px;
+        if let Some(body) = lane.ln_body
+            && body_bottom_y_px > body_top_y_px
+        {
+            lane.push_rect(
+                body,
+                body_top_y_px,
+                body_bottom_y_px - body_top_y_px,
+                animation_ms,
+                out,
+            );
+        }
+        lane.push_note(lane.ln_start, start_bottom_y_px, animation_ms, out);
+        if end_bottom_y_px > 0.0 {
+            lane.push_note(lane.ln_end, end_bottom_y_px, animation_ms, out);
+        }
+    }
+}
+
+fn note_finish_ns(note: &Note) -> i64 {
+    match note.kind {
+        NoteKind::Long { end_time_ns, .. } => end_time_ns,
+        NoteKind::Normal | NoteKind::Mine { .. } => note.time_ns,
+    }
+}
+
+/// `PlaySkin::lanes`는 0번이 스크래치, 1~7번이 건반이다.
+fn lane_index(lane: Lane) -> usize {
+    match lane {
+        Lane::Scratch => 0,
+        Lane::Key1 => 1,
+        Lane::Key2 => 2,
+        Lane::Key3 => 3,
+        Lane::Key4 => 4,
+        Lane::Key5 => 5,
+        Lane::Key6 => 6,
+        Lane::Key7 => 7,
+    }
+}
