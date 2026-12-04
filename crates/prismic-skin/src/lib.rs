@@ -1,29 +1,42 @@
 #![forbid(unsafe_code)]
 
+mod assembler;
 mod condition;
 mod csv;
 mod element;
 mod header;
 mod image;
+mod lr2font;
 pub mod ops;
 mod path;
 mod play;
+mod select;
 mod text;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+pub use assembler::SkinVideo;
 pub use element::{Destination, Element, Source};
 pub use header::{CustomFile, CustomOption, SkinHeader, SkinResolution};
 pub use image::SkinImage;
+pub use lr2font::{Glyph, Lr2Font};
 pub use play::{
     BgaArea, ComboNumber, GrooveGauge, JUDGMENT_KIND_COUNT, LANE_COUNT, LaneSprites, NowJudge,
     NumberAlign, PlaySkin, SceneTimes, SkinObject,
 };
+pub use select::{
+    BAR_BODY_FOLDER, BAR_BODY_KIND_COUNT, BAR_BODY_SONG, BAR_LABEL_KIND_COUNT, BAR_LAMP_KIND_COUNT,
+    BAR_LAMP_NO_PLAY, BAR_LEVEL_KIND_COUNT, BAR_SLOT_COUNT, BAR_TITLE_FOLDER, BAR_TITLE_KIND_COUNT,
+    BAR_TITLE_NORMAL, BAR_TITLE_SONG, BarSkin, BarSlot, NumberElement, NumberPadding, SelectObject,
+    SelectSkin, SystemImage, SystemImageSlot, TextAlign, TextElement, Track,
+};
 
 /// LR2 `#INFORMATION`에서 7K 플레이 스킨을 뜻하는 종류 번호(`SkinHeader::skin_type`).
 pub const SEVEN_KEY_PLAY_SKIN_TYPE: i32 = 0;
+/// LR2 `#INFORMATION`에서 곡 선택 스킨을 뜻하는 종류 번호(`SkinHeader::skin_type`).
+pub const MUSIC_SELECT_SKIN_TYPE: i32 = 5;
 
 #[derive(Debug)]
 pub enum SkinError {
@@ -33,8 +46,9 @@ pub enum SkinError {
     },
     IncludeCycle(PathBuf),
     IncludeTooDeep(PathBuf),
-    NotSevenKeyPlaySkin {
-        skin_type: i32,
+    WrongSkinType {
+        expected: i32,
+        found: i32,
     },
 }
 
@@ -46,8 +60,8 @@ impl std::fmt::Display for SkinError {
             Self::IncludeTooDeep(path) => {
                 write!(f, "#INCLUDE nested too deep at {}", path.display())
             }
-            Self::NotSevenKeyPlaySkin { skin_type } => {
-                write!(f, "not a 7K play skin (#INFORMATION type {skin_type})")
+            Self::WrongSkinType { expected, found } => {
+                write!(f, "#INFORMATION type is {found}, expected {expected}")
             }
         }
     }
@@ -109,17 +123,78 @@ pub fn custom_file_candidates(file: &CustomFile, skins_root: &Path) -> Vec<Strin
 /// # Errors
 ///
 /// 스킨 파일이나 찾은 `#INCLUDE` 파일을 읽지 못하면 `SkinError::Io`, `#INCLUDE`가 순환하거나 너무 깊으면
-/// `IncludeCycle`/`IncludeTooDeep`, 7K 플레이 스킨이 아니면 `NotSevenKeyPlaySkin`.
+/// `IncludeCycle`/`IncludeTooDeep`, 7K 플레이 스킨이 아니면 `WrongSkinType`.
 pub fn load_play_skin(
     skin_path: &Path,
     skins_root: &Path,
     settings: &SkinSettings,
     system_ops: &SystemOps,
 ) -> Result<PlaySkin, SkinError> {
+    let prepared = prepare(
+        skin_path,
+        skins_root,
+        settings,
+        system_ops,
+        SEVEN_KEY_PLAY_SKIN_TYPE,
+    )?;
+    let Prepared {
+        header,
+        lines,
+        resolver,
+        mut ops,
+    } = prepared;
+    let skin = play::assemble(header, &lines, &resolver, &mut ops);
+    warn_unknown_ops(&ops);
+    Ok(skin)
+}
+
+/// LR2 곡 선택 스킨을 읽는다. 경로 규칙과 경고는 `load_play_skin`과 같다.
+/// 커스텀 옵션이 아닌 op는 그릴 때 평가하도록 남긴다(선택한 곡에 따라 바뀐다).
+///
+/// # Errors
+///
+/// `load_play_skin`과 같고, 곡 선택 스킨이 아니면 `WrongSkinType`.
+pub fn load_select_skin(
+    skin_path: &Path,
+    skins_root: &Path,
+    settings: &SkinSettings,
+) -> Result<SelectSkin, SkinError> {
+    let Prepared {
+        header,
+        lines,
+        resolver,
+        mut ops,
+    } = prepare(
+        skin_path,
+        skins_root,
+        settings,
+        &SystemOps::default(),
+        MUSIC_SELECT_SKIN_TYPE,
+    )?;
+    let skin = select::assemble(header, &lines, &resolver, &mut ops);
+    warn_unknown_ops(&ops);
+    Ok(skin)
+}
+
+struct Prepared<'a> {
+    header: SkinHeader,
+    lines: Vec<csv::Line>,
+    resolver: path::PathResolver<'a>,
+    ops: condition::OpTable,
+}
+
+fn prepare<'a>(
+    skin_path: &Path,
+    skins_root: &'a Path,
+    settings: &SkinSettings,
+    system_ops: &SystemOps,
+    expected_type: i32,
+) -> Result<Prepared<'a>, SkinError> {
     let header = read_skin_header(skin_path)?;
-    if header.skin_type != SEVEN_KEY_PLAY_SKIN_TYPE {
-        return Err(SkinError::NotSevenKeyPlaySkin {
-            skin_type: header.skin_type,
+    if header.skin_type != expected_type {
+        return Err(SkinError::WrongSkinType {
+            expected: expected_type,
+            found: header.skin_type,
         });
     }
 
@@ -158,11 +233,18 @@ pub fn load_play_skin(
     };
 
     let lines = condition::Expander::new(&mut ops, &resolver).expand_file(skin_path)?;
-    let skin = play::assemble(header, &lines, &resolver, &mut ops);
+    Ok(Prepared {
+        header,
+        lines,
+        resolver,
+        ops,
+    })
+}
+
+fn warn_unknown_ops(ops: &condition::OpTable) {
     if !ops.unknown.is_empty() {
         log::warn!("unknown skin ops treated as false: {:?}", ops.unknown);
     }
-    Ok(skin)
 }
 
 #[cfg(test)]

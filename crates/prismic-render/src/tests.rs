@@ -867,3 +867,230 @@ fn video_shows_only_frames_of_its_current_segment_until_it_ends() {
     bga.on_video_ended(0, ms(2000));
     assert_eq!(draw_bga(&mut bga, 3000), [BLACK_FILL]);
 }
+
+mod select {
+    use prismic_skin::{
+        BAR_BODY_SONG, BAR_TITLE_SONG, BarSkin, BarSlot, Element, NumberAlign, NumberElement,
+        NumberPadding, SelectObject, SelectSkin, TextAlign, TextElement, Track,
+    };
+
+    use super::*;
+    use crate::select_draw::number_cells;
+
+    fn cells(value: i32, signed: bool, padding: NumberPadding, digits: usize) -> Vec<Option<i64>> {
+        let mut cells = vec![None; digits];
+        number_cells(value, signed, padding, &mut cells);
+        cells
+    }
+
+    #[test]
+    fn number_cells_follow_skin_number_padding_rules() {
+        assert_eq!(
+            cells(42, false, NumberPadding::Blank, 4),
+            [None, None, Some(4), Some(2)]
+        );
+        assert_eq!(
+            cells(42, false, NumberPadding::FillerCell, 4),
+            [Some(10), Some(10), Some(4), Some(2)]
+        );
+        assert_eq!(cells(0, false, NumberPadding::Zero, 3), [Some(0); 3]);
+        // 자릿수보다 긴 수는 아래 자리만 남는다.
+        assert_eq!(
+            cells(12345, false, NumberPadding::Blank, 3),
+            [Some(3), Some(4), Some(5)]
+        );
+        // 24칸: 부호 칸은 앞자리 바로 왼쪽, 음수는 12칸 뒤 그림.
+        assert_eq!(
+            cells(-7, true, NumberPadding::Blank, 4),
+            [None, None, Some(23), Some(19)]
+        );
+        assert_eq!(
+            cells(7, true, NumberPadding::FillerCell, 3),
+            [Some(11), Some(10), Some(7)]
+        );
+    }
+
+    struct Bars(Vec<(&'static str, Option<i32>)>, usize);
+
+    impl SelectSource for Bars {
+        fn bar_count(&self) -> usize {
+            self.0.len()
+        }
+
+        fn bar(&self, index: usize) -> BarInfo<'_> {
+            BarInfo {
+                kind: BarKind::Song,
+                title: self.0[index].0,
+                level: self.0[index].1,
+                difficulty: 3,
+                lamp: 0,
+            }
+        }
+
+        fn selected_bar(&self) -> usize {
+            self.1
+        }
+
+        fn op(&self, id: i32) -> bool {
+            id == 2
+        }
+
+        fn number(&self, _id: i32) -> Option<i32> {
+            None
+        }
+
+        fn text(&self, _id: i32) -> &str {
+            ""
+        }
+    }
+
+    /// 글자마다 폭 10px로 그리고, 그린 글자와 자리를 기록한다.
+    #[derive(Default)]
+    struct FakeFont(Vec<(char, [f32; 2])>);
+
+    impl SystemFont for FakeFont {
+        fn advance_px(&mut self, _ch: char, _px_size: u16) -> f32 {
+            10.0
+        }
+
+        fn draw_char(
+            &mut self,
+            ch: char,
+            top_left_px: [f32; 2],
+            _px_size: u16,
+            _x_scale: f32,
+            _color: [f32; 4],
+            _out: &mut SpriteList,
+        ) {
+            self.0.push((ch, top_left_px));
+        }
+    }
+
+    fn at(time_ms: i32, x: i32, y: i32, w: i32, h: i32) -> Destination {
+        Destination {
+            time_ms,
+            x,
+            y,
+            w,
+            h,
+            ..note_area()
+        }
+    }
+
+    fn track(keyframe: Destination) -> Track {
+        Track {
+            keyframes: vec![keyframe],
+            draw_ops: Vec::new(),
+        }
+    }
+
+    fn select_skin() -> SelectSkin {
+        let number_source = Source {
+            image: 0,
+            x: 0,
+            y: 0,
+            w: 100,
+            h: 10,
+            div_x: 10,
+            div_y: 1,
+            cycle_ms: 0,
+            timer: 0,
+            ops: [0; 3],
+        };
+        let mut bar = BarSkin {
+            center_slot: 1,
+            ..BarSkin::default()
+        };
+        bar.bodies[BAR_BODY_SONG] = Some(Source {
+            w: 50,
+            ..number_source
+        });
+        bar.slots[0] = BarSlot {
+            on: None,
+            off: Some(track(at(0, 100, 0, 50, 10))),
+        };
+        bar.slots[1] = BarSlot {
+            on: Some(track(at(0, 80, 20, 50, 10))),
+            off: Some(track(at(0, 100, 20, 50, 10))),
+        };
+        bar.slots[2] = BarSlot {
+            on: None,
+            off: Some(track(at(0, 100, 40, 50, 10))),
+        };
+        bar.titles[BAR_TITLE_SONG] = Some(TextElement {
+            font: None,
+            text_id: 0,
+            align: TextAlign::Left,
+            track: track(at(0, 5, 2, 100, 8)),
+        });
+        bar.levels[3] = Some(NumberElement {
+            element: Element {
+                source: number_source,
+                keyframes: vec![at(0, 30, 1, 4, 8)],
+                draw_ops: Vec::new(),
+            },
+            value_id: 0,
+            align: NumberAlign::Right,
+            digits: 2,
+            padding: NumberPadding::Blank,
+            signed: false,
+            cells_per_frame: 10,
+            space_px: 0,
+        });
+        let mut base = skin();
+        base.header.skin_type = 5;
+        SelectSkin {
+            header: base.header,
+            scene_times: SceneTimes::default(),
+            images: base.images,
+            videos: Vec::new(),
+            system_images: Vec::new(),
+            fonts: Vec::new(),
+            objects: vec![
+                SelectObject::Bars,
+                SelectObject::Number(NumberElement {
+                    value_id: 96,
+                    ..bar.levels[3].clone().unwrap()
+                }),
+            ],
+            bar,
+        }
+    }
+
+    #[test]
+    fn bars_put_selected_song_in_center_slot_and_parts_relative_to_body() {
+        let skin = select_skin();
+        let renderer = SelectRenderer::new(&skin, &[]);
+        let state = SelectState::new(0, 0);
+        let source = Bars(vec![("A", Some(7)), ("B", None), ("C", Some(12))], 0);
+        let mut font = FakeFont::default();
+        let mut sprites = SpriteList::with_capacity(64);
+        renderer.draw(&state, &source, &mut font, ms(10), &mut sprites);
+
+        // 칸 0 = 마지막 곡(C), 칸 1(가운데, ON 자리) = 고른 곡(A), 칸 2 = B.
+        assert_eq!(
+            font.0,
+            [
+                ('C', [105.0, 2.0]),
+                ('A', [85.0, 22.0]),
+                ('B', [105.0, 42.0])
+            ]
+        );
+        let instances = sprites.instances();
+        let bodies: Vec<[f32; 4]> = instances[..3].iter().map(|i| i.dst_px).collect();
+        assert_eq!(
+            bodies,
+            [
+                [100.0, 0.0, 50.0, 10.0],
+                [80.0, 20.0, 50.0, 10.0],
+                [100.0, 40.0, 50.0, 10.0]
+            ]
+        );
+        // 레벨: C는 "12" 두 칸, A는 오른쪽 정렬 "7" 한 칸, 레벨 없는 B는 그리지 않는다.
+        let levels: Vec<[f32; 2]> = instances[3..]
+            .iter()
+            .map(|i| [i.dst_px[0], i.dst_px[1]])
+            .collect();
+        assert_eq!(levels, [[130.0, 1.0], [134.0, 1.0], [114.0, 21.0]]);
+    }
+}

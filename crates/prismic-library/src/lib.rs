@@ -17,10 +17,15 @@ pub struct ChartEntry {
     pub title: String,
     pub subtitle: Option<String>,
     pub artist: Option<String>,
+    pub sub_artist: Option<String>,
     pub genre: Option<String>,
     pub play_level: Option<u8>,
     pub difficulty: Difficulty,
     pub initial_bpm: f64,
+    /// `#STAGEFILE`. 차트 폴더 기준으로 이은 경로이고, 파일이 있는지는 보지 않았다.
+    pub stage_file: Option<PathBuf>,
+    /// `#BANNER`. `stage_file`과 같다.
+    pub banner: Option<PathBuf>,
 }
 
 /// `#DIFFICULTY` 1~5. 범위 밖이거나 없으면 `Unknown`이다.
@@ -154,10 +159,13 @@ fn entry_of(path: &Path, meta: ChartMeta) -> ChartEntry {
         title,
         subtitle: meta.subtitle,
         artist: meta.artist,
+        sub_artist: meta.sub_artist,
         genre: meta.genre,
         play_level: meta.play_level,
         difficulty: Difficulty::from_bms(meta.difficulty),
         initial_bpm: meta.initial_bpm,
+        stage_file: meta.stage_file,
+        banner: meta.banner,
     }
 }
 

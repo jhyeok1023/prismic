@@ -231,7 +231,15 @@ pub(crate) fn meta_of(raw: &RawChart, initial_bpm: f64) -> ChartMeta {
         def_ex_rank: raw.def_ex_rank,
         total: raw.total,
         initial_bpm,
-        stage_file: raw.stage_file.as_ref().map(PathBuf::from),
-        banner: raw.banner.as_ref().map(PathBuf::from),
+        stage_file: file_path(raw.stage_file.as_deref()),
+        banner: file_path(raw.banner.as_deref()),
     }
+}
+
+/// 값 없는 `#STAGEFILE`·`#BANNER`는 파일이 없는 것으로 본다. 그대로 두면 차트 폴더 자체를 가리킨다.
+fn file_path(value: Option<&str>) -> Option<PathBuf> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }

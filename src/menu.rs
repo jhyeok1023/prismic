@@ -8,13 +8,15 @@ use std::thread::JoinHandle;
 
 use prismic_config::Config;
 use prismic_gpu::{ImageRgba8, TextureUploader};
-use prismic_library::{Difficulty, ScanResult, Song};
+use prismic_library::{ChartEntry, Difficulty, ScanResult, Song};
 use prismic_render::{SpriteBlend, SpriteInstance, SpriteList};
 use prismic_text::{ATLAS_SIZE_PX, TextRenderer};
 use sdl3::keyboard::Keycode;
 
+use crate::select_skin::{self, SelectView, SkinnedSelect};
 use crate::window::{Scene, SceneAssets, WindowSettings};
 
+/// 스킨 없이 그리는 화면의 좌표계. 스킨이 있으면 스킨 해상도에 맞게 늘인다.
 const SCREEN_SIZE_PX: [u32; 2] = [1280, 720];
 const WHITE_PIXEL: [u8; 4] = [u8::MAX; 4];
 /// `SceneAssets::images` 순서. 아틀라스는 스트리밍 슬롯 0이라 이미지 뒤에 온다.
@@ -23,6 +25,8 @@ const ATLAS_SLOT: usize = 0;
 const ATLAS_IMAGE: usize = 1;
 /// 글자 하나가 스프라이트 하나다. 한 화면에 그리는 글자 수보다 넉넉하게 둔다.
 const SPRITE_CAPACITY: usize = 8192;
+/// 스킨은 이미지·숫자 칸·바 글자가 더해진다. LITONE5 곡 선택 스킨이 한 화면에 수천 개를 쓴다.
+const SKINNED_SPRITE_CAPACITY: usize = 32_768;
 
 const MARGIN_X_PX: f32 = 60.0;
 const BOOT_TEXT_PX: u16 = 22;
@@ -48,8 +52,8 @@ const SELECTION_BAR: [f32; 4] = [1.0, 1.0, 1.0, 0.15];
 /// 고르지 않은 난이도는 이 비율로 어둡게 그린다.
 const UNSELECTED_DIFFICULTY_ALPHA: f32 = 0.35;
 
-/// 폰트를 찾고 스캔 스레드를 띄운 뒤 창을 연다.
-pub(crate) fn run(config: &Config, window_settings: WindowSettings) -> ExitCode {
+/// 폰트를 찾고 스캔 스레드를 띄운 뒤 창을 연다. 설정에 곡 선택 스킨이 있으면 그것으로 그린다.
+pub(crate) fn run(config: &Config, skins_dir: &Path, window_settings: WindowSettings) -> ExitCode {
     let Some(font) = prismic_text::find_cjk_font() else {
         log::error!("no system font with Japanese and Korean glyphs was found");
         return ExitCode::FAILURE;
@@ -63,22 +67,60 @@ pub(crate) fn run(config: &Config, window_settings: WindowSettings) -> ExitCode 
     };
     log::info!("font: {} #{}", font.path.display(), font.collection_index);
 
+    // 스킨이 있으면 부팅 화면도 같은 창(같은 자산과 좌표계)에서 그린다. 창 하나는 자산 세트 하나만 쓴다.
+    let atlas_size = [ATLAS_SIZE_PX, ATLAS_SIZE_PX];
+    let loaded = select_skin::load(config, skins_dir, atlas_size);
+    let (skin_images, skinned, streaming_sizes_px) = match loaded {
+        Some((images, sizes, selected)) => (Some(images), Some(selected), sizes),
+        None => (None, None, vec![atlas_size]),
+    };
+    let (assets, ui) = match (&skin_images, &skinned) {
+        (Some(images), Some(selected)) => {
+            let coordinate_size_px = selected.coordinate_size_px();
+            let assets = SceneAssets {
+                images: images.gpu_images(),
+                streaming_sizes_px,
+                coordinate_size_px,
+            };
+            let ui = Ui {
+                scale: coordinate_size_px[0] as f32 / SCREEN_SIZE_PX[0] as f32,
+                atlas_image: selected.atlas_image(),
+                white_image: None,
+            };
+            (assets, ui)
+        }
+        _ => {
+            let assets = SceneAssets {
+                images: vec![Some(ImageRgba8 {
+                    width: 1,
+                    height: 1,
+                    rgba: &WHITE_PIXEL,
+                })],
+                streaming_sizes_px,
+                coordinate_size_px: SCREEN_SIZE_PX,
+            };
+            let ui = Ui {
+                scale: 1.0,
+                atlas_image: ATLAS_IMAGE,
+                white_image: Some(WHITE_IMAGE),
+            };
+            (assets, ui)
+        }
+    };
+    let sprite_capacity = if skinned.is_some() {
+        SKINNED_SPRITE_CAPACITY
+    } else {
+        SPRITE_CAPACITY
+    };
     let mut scene = MenuScene {
         text,
         state: State::Boot(Boot::start(config.bms.folders.clone())),
         line: String::new(),
         quit: false,
+        ui,
+        skinned,
     };
-    let assets = SceneAssets {
-        images: vec![Some(ImageRgba8 {
-            width: 1,
-            height: 1,
-            rgba: &WHITE_PIXEL,
-        })],
-        streaming_sizes_px: vec![[ATLAS_SIZE_PX, ATLAS_SIZE_PX]],
-        coordinate_size_px: SCREEN_SIZE_PX,
-    };
-    if let Err(error) = crate::window::run(&assets, window_settings, SPRITE_CAPACITY, &mut scene) {
+    if let Err(error) = crate::window::run(&assets, window_settings, sprite_capacity, &mut scene) {
         log::error!("window: {error}");
         return ExitCode::FAILURE;
     }
@@ -91,6 +133,28 @@ struct MenuScene {
     /// 매 프레임 글을 만들 때 재사용하는 버퍼.
     line: String,
     quit: bool,
+    ui: Ui,
+    skinned: Option<SkinnedSelect>,
+}
+
+/// 글자 화면(부팅, 스킨 없는 곡 선택)을 그리는 자리.
+#[derive(Clone, Copy)]
+struct Ui {
+    /// `SCREEN_SIZE_PX` 좌표를 창 좌표계로 늘이는 비율.
+    scale: f32,
+    atlas_image: usize,
+    /// 스킨이 있으면 흰 이미지를 올리지 않는다(스킨 없는 곡 선택 화면에서만 쓴다).
+    white_image: Option<usize>,
+}
+
+impl Ui {
+    fn px(self, value: f32) -> f32 {
+        value * self.scale
+    }
+
+    fn text_px(self, size: u16) -> u16 {
+        (f32::from(size) * self.scale).round() as u16
+    }
 }
 
 enum State {
@@ -167,6 +231,9 @@ struct Select {
     chart: usize,
     /// 곡을 옮겨도 같은 난이도를 고르게 기억해 둔다(IIDX 선곡 화면처럼).
     preferred: Difficulty,
+    /// 스킨의 제목+부제, 아티스트+서브 아티스트. 고른 차트가 바뀔 때만 다시 만든다.
+    full_title: String,
+    full_artist: String,
 }
 
 impl Select {
@@ -176,9 +243,26 @@ impl Select {
             song: 0,
             chart: 0,
             preferred: Difficulty::Hyper,
+            full_title: String::new(),
+            full_artist: String::new(),
         };
         select.pick_preferred_chart();
         select
+    }
+
+    fn chart_entry(&self) -> Option<&ChartEntry> {
+        self.songs.get(self.song)?.charts.get(self.chart)
+    }
+
+    fn view(&self) -> SelectView<'_> {
+        SelectView {
+            songs: &self.songs,
+            song: self.song,
+            chart: self.chart,
+            preferred: self.preferred,
+            full_title: &self.full_title,
+            full_artist: &self.full_artist,
+        }
     }
 
     fn move_song(&mut self, forward: bool) {
@@ -205,6 +289,15 @@ impl Select {
         };
         self.chart = next;
         self.preferred = song.charts[next].difficulty;
+        self.refresh_full_names();
+    }
+
+    fn refresh_full_names(&mut self) {
+        let chart = self
+            .songs
+            .get(self.song)
+            .and_then(|song| song.charts.get(self.chart));
+        select_skin::write_full_names(chart, &mut self.full_title, &mut self.full_artist);
     }
 
     /// 기억한 난이도와 가장 가까운 차트를 고른다. 같으면 낮은 쪽이다.
@@ -212,13 +305,8 @@ impl Select {
         let Some(song) = self.songs.get(self.song) else {
             return;
         };
-        let preferred = self.preferred as i32;
-        self.chart = song
-            .charts
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, chart)| (chart.difficulty as i32 - preferred).abs())
-            .map_or(0, |(index, _)| index);
+        self.chart = select_skin::preferred_chart(song, self.preferred);
+        self.refresh_full_names();
     }
 }
 
@@ -234,18 +322,30 @@ impl Scene for MenuScene {
                 songs.len(),
                 result.skipped
             );
-            self.state = State::Select(Select::new(songs));
+            let select = Select::new(songs);
+            if let Some(skinned) = &mut self.skinned {
+                skinned.start(select.chart_entry());
+            }
+            self.state = State::Select(select);
         }
         !self.quit
     }
 
     fn draw(&mut self, sprites: &mut SpriteList, uploader: &mut TextureUploader<'_>) {
         let Self {
-            text, state, line, ..
+            text,
+            state,
+            line,
+            ui,
+            skinned,
+            ..
         } = self;
-        match state {
-            State::Boot(boot) => draw_boot(text, line, boot, sprites),
-            State::Select(select) => draw_select(text, line, select, sprites),
+        match (state, skinned) {
+            (State::Boot(boot), _) => draw_boot(text, line, *ui, boot, sprites),
+            (State::Select(select), Some(skinned)) if !select.songs.is_empty() => {
+                skinned.draw(&select.view(), text, sprites, uploader);
+            }
+            (State::Select(select), _) => draw_select(text, line, *ui, select, sprites),
         }
         if let Some(rgba) = text.take_atlas_update() {
             uploader.upload(ATLAS_SLOT, rgba);
@@ -260,6 +360,14 @@ impl Scene for MenuScene {
         let State::Select(select) = &mut self.state else {
             return;
         };
+        if self
+            .skinned
+            .as_ref()
+            .is_some_and(|skinned| !skinned.accepts_input())
+        {
+            return;
+        }
+        let before = (select.song, select.chart);
         match key {
             Keycode::Up => select.move_song(false),
             Keycode::Down => select.move_song(true),
@@ -267,14 +375,21 @@ impl Scene for MenuScene {
             Keycode::Right => select.move_chart(true),
             _ => {}
         }
+        if (select.song, select.chart) != before
+            && let Some(skinned) = &mut self.skinned
+        {
+            skinned.on_selection_changed(select.chart_entry());
+        }
     }
 }
 
-fn screen_width_px() -> f32 {
-    SCREEN_SIZE_PX[0] as f32
-}
-
-fn draw_boot(text: &mut TextRenderer, line: &mut String, boot: &Boot, sprites: &mut SpriteList) {
+fn draw_boot(
+    text: &mut TextRenderer,
+    line: &mut String,
+    ui: Ui,
+    boot: &Boot,
+    sprites: &mut SpriteList,
+) {
     line.clear();
     match &boot.latest {
         Some(progress) => {
@@ -288,96 +403,109 @@ fn draw_boot(text: &mut TextRenderer, line: &mut String, boot: &Boot, sprites: &
         }
         None => line.push_str("LOADING"),
     }
-    let y = SCREEN_SIZE_PX[1] as f32 - MARGIN_X_PX;
+    let screen = screen_size(ui);
     text.draw(
         line,
-        [MARGIN_X_PX, y],
-        BOOT_TEXT_PX,
-        screen_width_px() - MARGIN_X_PX * 2.0,
+        [ui.px(MARGIN_X_PX), screen[1] - ui.px(MARGIN_X_PX)],
+        ui.text_px(BOOT_TEXT_PX),
+        screen[0] - ui.px(MARGIN_X_PX) * 2.0,
         TEXT_GRAY,
-        ATLAS_IMAGE,
+        ui.atlas_image,
         sprites,
     );
+}
+
+fn screen_size(ui: Ui) -> [f32; 2] {
+    SCREEN_SIZE_PX.map(|size| ui.px(size as f32))
 }
 
 fn draw_select(
     text: &mut TextRenderer,
     line: &mut String,
+    ui: Ui,
     select: &Select,
     sprites: &mut SpriteList,
 ) {
-    let full_width = screen_width_px() - MARGIN_X_PX * 2.0;
+    let screen_width = screen_size(ui)[0];
+    let margin = ui.px(MARGIN_X_PX);
+    let full_width = screen_width - margin * 2.0;
+    let center_y = ui.px(LIST_CENTER_Y_PX);
+    let row_height = ui.px(LIST_ROW_HEIGHT_PX);
+    let list_px = ui.text_px(LIST_TEXT_PX);
+    let artist_px = ui.text_px(ARTIST_TEXT_PX);
     text.draw(
         "SELECT MUSIC",
-        [MARGIN_X_PX, 40.0],
-        HEADER_TEXT_PX,
+        [margin, ui.px(40.0)],
+        ui.text_px(HEADER_TEXT_PX),
         full_width,
         TEXT_WHITE,
-        ATLAS_IMAGE,
+        ui.atlas_image,
         sprites,
     );
     if select.songs.is_empty() {
         text.draw(
             "No songs. Add BMS folders in the launcher.",
-            [MARGIN_X_PX, LIST_CENTER_Y_PX],
-            LIST_TEXT_PX,
+            [margin, center_y],
+            list_px,
             full_width,
             TEXT_GRAY,
-            ATLAS_IMAGE,
+            ui.atlas_image,
             sprites,
         );
         return;
     }
 
-    sprites.push(
-        WHITE_IMAGE,
-        SpriteBlend::Alpha,
-        SpriteInstance {
-            color: SELECTION_BAR,
-            ..SpriteInstance::plain(
-                [
-                    MARGIN_X_PX - 10.0,
-                    LIST_CENTER_Y_PX,
-                    full_width + 20.0,
-                    LIST_ROW_HEIGHT_PX,
-                ],
-                [0.0, 0.0, 1.0, 1.0],
-            )
-        },
-    );
+    if let Some(white_image) = ui.white_image {
+        sprites.push(
+            white_image,
+            SpriteBlend::Alpha,
+            SpriteInstance {
+                color: SELECTION_BAR,
+                ..SpriteInstance::plain(
+                    [
+                        margin - ui.px(10.0),
+                        center_y,
+                        full_width + ui.px(20.0),
+                        row_height,
+                    ],
+                    [0.0, 0.0, 1.0, 1.0],
+                )
+            },
+        );
+    }
     let first = select.song.saturating_sub(LIST_ROWS_AROUND);
     let last = (select.song + LIST_ROWS_AROUND).min(select.songs.len() - 1);
     for (index, song) in select.songs[first..=last].iter().enumerate() {
         let index = first + index;
         let row_offset = index as f32 - select.song as f32;
-        let y = LIST_CENTER_Y_PX + row_offset * LIST_ROW_HEIGHT_PX;
+        let y = center_y + row_offset * row_height;
         let selected = index == select.song;
-        let title_y = y + (LIST_ROW_HEIGHT_PX - text.line_height_px(LIST_TEXT_PX)) / 2.0;
+        let title_y = y + (row_height - text.line_height_px(list_px)) / 2.0;
         text.draw(
             &song.title,
-            [MARGIN_X_PX, title_y],
-            LIST_TEXT_PX,
-            LIST_TITLE_WIDTH_PX,
+            [margin, title_y],
+            list_px,
+            ui.px(LIST_TITLE_WIDTH_PX),
             if selected { TEXT_WHITE } else { TEXT_GRAY },
-            ATLAS_IMAGE,
+            ui.atlas_image,
             sprites,
         );
         if let Some(artist) = &song.artist {
-            let artist_y = y + (LIST_ROW_HEIGHT_PX - text.line_height_px(ARTIST_TEXT_PX)) / 2.0;
+            let artist_y = y + (row_height - text.line_height_px(artist_px)) / 2.0;
             text.draw(
                 artist,
-                [LIST_ARTIST_X_PX, artist_y],
-                ARTIST_TEXT_PX,
-                screen_width_px() - MARGIN_X_PX - LIST_ARTIST_X_PX,
+                [ui.px(LIST_ARTIST_X_PX), artist_y],
+                artist_px,
+                screen_width - margin - ui.px(LIST_ARTIST_X_PX),
                 TEXT_DIM,
-                ATLAS_IMAGE,
+                ui.atlas_image,
                 sprites,
             );
         }
     }
 
     let song = &select.songs[select.song];
-    let mut x = MARGIN_X_PX;
+    let mut x = margin;
     for (index, chart) in song.charts.iter().enumerate() {
         line.clear();
         line.push_str(chart.difficulty.label());
@@ -390,13 +518,13 @@ fn draw_select(
         }
         x += text.draw(
             line,
-            [x, DIFFICULTY_Y_PX],
-            DIFFICULTY_TEXT_PX,
-            screen_width_px() - MARGIN_X_PX - x,
+            [x, ui.px(DIFFICULTY_Y_PX)],
+            ui.text_px(DIFFICULTY_TEXT_PX),
+            screen_width - margin - x,
             color,
-            ATLAS_IMAGE,
+            ui.atlas_image,
             sprites,
-        ) + DIFFICULTY_GAP_PX;
+        ) + ui.px(DIFFICULTY_GAP_PX);
     }
 
     let chart = &song.charts[select.chart];
@@ -407,11 +535,11 @@ fn draw_select(
     }
     text.draw(
         line,
-        [MARGIN_X_PX, DETAIL_Y_PX],
-        DETAIL_TEXT_PX,
+        [margin, ui.px(DETAIL_Y_PX)],
+        ui.text_px(DETAIL_TEXT_PX),
         full_width,
         TEXT_GRAY,
-        ATLAS_IMAGE,
+        ui.atlas_image,
         sprites,
     );
 }
@@ -446,10 +574,13 @@ mod tests {
                     title: String::new(),
                     subtitle: None,
                     artist: None,
+                    sub_artist: None,
                     genre: None,
                     play_level: None,
                     difficulty,
                     initial_bpm: 120.0,
+                    stage_file: None,
+                    banner: None,
                 })
                 .collect(),
         }

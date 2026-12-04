@@ -139,6 +139,36 @@ pub fn load_bga(chart: &Chart) -> BgaLoadResult {
     }
 }
 
+/// 시각 0부터 끝없이 반복 재생하는 동영상 하나를 연다(스킨 배경 등). 프레임은 `VideoFrames`의 0번 슬롯에서 받고,
+/// `advance`에 주는 시각은 재생을 시작한 뒤 지난 ns다. 첫 프레임들을 채운 뒤 돌아온다.
+///
+/// # Errors
+///
+/// 파일을 동영상으로 열지 못하면 에러 메시지를 돌려준다.
+pub fn open_looping_video(path: &Path) -> Result<(VideoInfo, VideoFrames), String> {
+    let (mut infos, frames) = stream::start(vec![VideoJob {
+        path: path.to_path_buf(),
+        segments: vec![schedule::Segment {
+            start_ns: 0,
+            end_ns: i64::MAX,
+        }],
+        looping: true,
+    }]);
+    let info = infos
+        .pop()
+        .unwrap_or_else(|| Err(String::from("video decode thread did not start")))?;
+    Ok((info, frames))
+}
+
+/// 정지 이미지를 읽어 `size_px` 크기로 늘이거나 줄인다(스테이지파일, 배너 등). 내용으로 형식을 고른다.
+///
+/// # Errors
+///
+/// 파일을 읽지 못하거나 이미지가 아니면 에러 메시지를 돌려준다.
+pub fn load_image_resized(path: &Path, size_px: [u32; 2]) -> Result<BgaImage, String> {
+    image::load_resized(path, size_px)
+}
+
 fn usages(chart: &Chart) -> Vec<Usage> {
     let mut usages = vec![Usage::default(); chart.bga_paths.len()];
     for event in &chart.bga_events {
@@ -176,6 +206,7 @@ fn plan(
         video_jobs.push(VideoJob {
             path: first.clone(),
             segments: schedule::video_segments(&chart.bga_events, id),
+            looping: false,
         });
         return Plan::Video {
             slot,

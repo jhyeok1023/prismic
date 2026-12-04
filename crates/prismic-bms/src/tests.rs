@@ -355,6 +355,14 @@ fn header_reads_metadata_without_notes() {
 }
 
 #[test]
+fn empty_stagefile_and_banner_are_none() {
+    let source = "#STAGEFILE \n#BANNER\n#00111:01\n";
+    let meta = chart_header(source.as_bytes(), 0).unwrap();
+    assert_eq!(meta.stage_file, None);
+    assert_eq!(meta.banner, None);
+}
+
+#[test]
 fn header_applies_random_blocks() {
     let source = "#RANDOM 1\n#IF 1\n#TITLE inside\n#ENDIF\n#ENDRANDOM\n#00116:01\n";
     let meta = chart_header(source.as_bytes(), 0).unwrap();

@@ -33,6 +33,26 @@ pub(crate) fn decode_image(bytes: &[u8]) -> Result<BgaImage, String> {
     Ok(pad_to_standard_size(image))
 }
 
+pub(crate) fn load_resized(path: &Path, [width, height]: [u32; 2]) -> Result<BgaImage, String> {
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let decoded = image::load_from_memory(&bytes)
+        .map_err(|error| error.to_string())?
+        .into_rgba8();
+    let resized = image::imageops::resize(
+        &decoded,
+        width,
+        height,
+        image::imageops::FilterType::Triangle,
+    );
+    let mut image = BgaImage {
+        width,
+        height,
+        rgba: resized.into_raw(),
+    };
+    make_opaque_if_alpha_is_empty(&mut image);
+    Ok(image)
+}
+
 /// 32비트 BMP는 알파 칸을 0으로 채워 두는 일이 많다. 모든 픽셀이 투명하면 알파를 쓰지 않은 그림으로 보고 불투명하게 만든다.
 fn make_opaque_if_alpha_is_empty(image: &mut BgaImage) {
     let (pixels, _) = image.rgba.as_chunks_mut::<RGBA_BYTES>();

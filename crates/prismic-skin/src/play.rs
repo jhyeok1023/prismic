@@ -1,11 +1,9 @@
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-
+use crate::assembler::{ImageTable, Unsupported, finalize_draw_ops};
 use crate::condition::OpTable;
 use crate::csv::Line;
-use crate::element::{Destination, Element, Source, parse_destination, parse_source};
+use crate::element::{Destination, Element, Source, parse_destination};
 use crate::header::SkinHeader;
-use crate::image::{SkinImage, load_image};
+use crate::image::SkinImage;
 use crate::ops::is_runtime_op;
 use crate::path::PathResolver;
 
@@ -123,12 +121,6 @@ pub struct PlaySkin {
     pub bar_line: Option<Element>,
 }
 
-enum ImageSlot {
-    Pending(Option<PathBuf>),
-    Loaded,
-    Failed,
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LaneSlot {
     Note,
@@ -145,22 +137,19 @@ enum LaneSlot {
     HcnReactive,
 }
 
-/// LR2 시스템 이미지(`gr` 100 이상: STAGEFILE, BANNER 등)의 시작 번호.
-const SYSTEM_IMAGE_BASE: i32 = 100;
 /// `#SRC_LINE`/`#DST_LINE`에서 1P 마디선 번호.
 const BAR_LINE_INDEX: i32 = 0;
 
 struct Assembler<'a> {
     resolver: &'a PathResolver<'a>,
-    slots: Vec<ImageSlot>,
-    images: Vec<Option<SkinImage>>,
+    images: ImageTable,
     objects: Vec<SkinObject>,
     current_object: Option<usize>,
     now_judge_object: Option<usize>,
     lanes: [LaneSprites; LANE_COUNT],
     bar_line: Option<Element>,
     scene_times: SceneTimes,
-    unsupported: BTreeMap<String, usize>,
+    unsupported: Unsupported,
 }
 
 pub(crate) fn assemble(
@@ -171,22 +160,19 @@ pub(crate) fn assemble(
 ) -> PlaySkin {
     let mut assembler = Assembler {
         resolver,
-        slots: Vec::new(),
-        images: Vec::new(),
+        images: ImageTable::new(false),
         objects: Vec::new(),
         current_object: None,
         now_judge_object: None,
         lanes: Default::default(),
         bar_line: None,
         scene_times: SceneTimes::default(),
-        unsupported: BTreeMap::new(),
+        unsupported: Unsupported::default(),
     };
     for line in lines {
         assembler.process(line);
     }
-    for (feature, count) in &assembler.unsupported {
-        log::warn!("unsupported skin feature {feature}: {count} lines ignored");
-    }
+    assembler.unsupported.report();
     let objects = assembler
         .objects
         .into_iter()
@@ -198,7 +184,7 @@ pub(crate) fn assemble(
     PlaySkin {
         header,
         scene_times: assembler.scene_times,
-        images: assembler.images,
+        images: assembler.images.images,
         objects,
         lanes: assembler.lanes,
         bar_line,
@@ -217,7 +203,7 @@ fn finalize_object(object: SkinObject, ops: &mut OpTable) -> Option<SkinObject> 
             Some(SkinObject::GrooveGauge(gauge))
         }
         SkinObject::Bga(mut area) => {
-            area.draw_ops = finalize_draw_ops(&area.keyframes, ops)?;
+            area.draw_ops = finalize_draw_ops(&area.keyframes, ops, &is_runtime_op)?;
             Some(SkinObject::Bga(area))
         }
         SkinObject::NowJudge(mut now_judge) => {
@@ -241,35 +227,9 @@ fn finalize_object(object: SkinObject, ops: &mut OpTable) -> Option<SkinObject> 
     }
 }
 
-/// 그리기 조건은 op가 하나라도 있는 첫 DST의 것만 쓴다(beatoraja `SkinObject.setDestination`).
-/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinObject.java
 fn finalize_element(mut element: Element, ops: &mut OpTable) -> Option<Element> {
-    element.draw_ops = finalize_draw_ops(&element.keyframes, ops)?;
+    element.draw_ops = finalize_draw_ops(&element.keyframes, ops, &is_runtime_op)?;
     Some(element)
-}
-
-/// 그릴 수 없으면 `None`, 그릴 수 있으면 플레이 중에 평가할 op만 돌려준다.
-fn finalize_draw_ops(keyframes: &[Destination], ops: &mut OpTable) -> Option<Vec<i32>> {
-    let first_ops = keyframes
-        .iter()
-        .map(|keyframe| keyframe.ops)
-        .find(|ops| ops.iter().any(|&op| op != 0))
-        .unwrap_or_default();
-    if keyframes.is_empty() {
-        return None;
-    }
-    let mut draw_ops = Vec::new();
-    for op in first_ops {
-        if op == 0 || draw_ops.contains(&op) {
-            continue;
-        }
-        if is_runtime_op(op) {
-            draw_ops.push(op);
-        } else if !ops.is_enabled(op) {
-            return None;
-        }
-    }
-    Some(draw_ops)
 }
 
 impl Assembler<'_> {
@@ -286,19 +246,7 @@ impl Assembler<'_> {
             "PLAYSTART" => self.scene_times.play_start_ms = line.int(1),
             "FADEOUT" => self.scene_times.fade_out_ms = line.int(1),
             "CLOSE" => self.scene_times.close_ms = line.int(1),
-            "IMAGE" => {
-                let path = self.resolver.resolve(line.text(1));
-                if path.is_none() {
-                    log::warn!(
-                        "{}:{}: #IMAGE file not found: {}",
-                        line.file.display(),
-                        line.line_number,
-                        line.text(1)
-                    );
-                }
-                self.slots.push(ImageSlot::Pending(path));
-                self.images.push(None);
-            }
+            "IMAGE" => self.images.push(line, self.resolver),
             "SRC_IMAGE" => self.add_object(line, SkinObject::Image),
             "SRC_LINE" => self.set_bar_line(line),
             "DST_LINE" => {
@@ -347,49 +295,11 @@ impl Assembler<'_> {
     }
 
     fn mark_unsupported(&mut self, feature: &str) {
-        *self.unsupported.entry(feature.to_owned()).or_default() += 1;
+        self.unsupported.mark(feature);
     }
 
-    /// 이미지를 읽지 못한 SRC는 오브젝트를 만들지 않는다(beatoraja와 같음). 뒤따르는 DST도 버려진다.
     fn source(&mut self, line: &Line) -> Option<Source> {
-        let gr = line.int(2);
-        if gr >= SYSTEM_IMAGE_BASE {
-            self.mark_unsupported("SRC with system image (gr >= 100)");
-            return None;
-        }
-        let index = usize::try_from(gr).ok()?;
-        let image = self.image(index)?;
-        let mut source = parse_source(line, index);
-        if source.w < 0 {
-            source.x = 0;
-            source.w = i32::try_from(image.width).unwrap_or(i32::MAX);
-        }
-        if source.h < 0 {
-            source.y = 0;
-            source.h = i32::try_from(image.height).unwrap_or(i32::MAX);
-        }
-        Some(source)
-    }
-
-    fn image(&mut self, index: usize) -> Option<&SkinImage> {
-        let slot = self.slots.get_mut(index)?;
-        if let ImageSlot::Pending(path) = slot {
-            *slot = match path.as_deref().map(|path| (path, load_image(path))) {
-                Some((_, Ok(image))) => {
-                    self.images[index] = Some(image);
-                    ImageSlot::Loaded
-                }
-                Some((path, Err(error))) => {
-                    log::warn!("skin image {}: {error}", path.display());
-                    ImageSlot::Failed
-                }
-                None => ImageSlot::Failed,
-            };
-        }
-        match slot {
-            ImageSlot::Loaded => self.images[index].as_ref(),
-            ImageSlot::Pending(_) | ImageSlot::Failed => None,
-        }
+        self.images.source(line, &mut self.unsupported)
     }
 
     fn add_object(&mut self, line: &Line, make: fn(Element) -> SkinObject) {

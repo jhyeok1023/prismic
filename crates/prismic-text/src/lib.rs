@@ -142,6 +142,31 @@ impl TextRenderer {
         image: usize,
         sprites: &mut SpriteList,
     ) -> f32 {
+        self.draw_scaled(
+            text,
+            top_left_px,
+            px_size,
+            1.0,
+            max_width_px,
+            color,
+            image,
+            sprites,
+        )
+    }
+
+    /// `draw`와 같지만 가로만 `x_scale`배로 그린다. 돌려주는 폭과 `max_width_px`도 늘인 뒤의 값이다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_scaled(
+        &mut self,
+        text: &str,
+        top_left_px: [f32; 2],
+        px_size: u16,
+        x_scale: f32,
+        max_width_px: f32,
+        color: [f32; 4],
+        image: usize,
+        sprites: &mut SpriteList,
+    ) -> f32 {
         let scale = PxScale::from(f32::from(px_size));
         let ascent = self.font.as_scaled(scale).ascent();
         // 정수 픽셀에 맞춰야 글리프가 흐려지지 않는다.
@@ -157,15 +182,16 @@ impl TextRenderer {
                 (glyph, scaled.h_advance(glyph), kern)
             };
             pen_x += kern;
-            if pen_x + advance > max_width_px {
+            if (pen_x + advance) * x_scale > max_width_px {
                 break;
             }
             if let Some(cached) = self.glyph(glyph, px_size) {
-                let x = origin_x + pen_x.round() + cached.offset_px[0];
+                let x = origin_x + (pen_x * x_scale).round() + cached.offset_px[0] * x_scale;
                 let y = baseline_y + cached.offset_px[1];
-                let [width, height] = cached.size_px.map(|v| v as f32);
+                let [atlas_width, height] = cached.size_px.map(|v| v as f32);
+                let width = atlas_width * x_scale;
                 let [u, v] = cached.atlas_px.map(|v| v as f32 / ATLAS_SIZE_PX as f32);
-                let uv_size = [width, height].map(|v| v / ATLAS_SIZE_PX as f32);
+                let uv_size = [atlas_width, height].map(|v| v / ATLAS_SIZE_PX as f32);
                 sprites.push(
                     image,
                     SpriteBlend::Alpha,
@@ -181,7 +207,7 @@ impl TextRenderer {
             pen_x += advance;
             previous = Some(glyph);
         }
-        pen_x
+        pen_x * x_scale
     }
 
     fn glyph(&mut self, glyph: GlyphId, px_size: u16) -> Option<CachedGlyph> {

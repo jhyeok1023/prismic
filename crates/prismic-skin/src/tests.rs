@@ -131,6 +131,22 @@ fn header_reads_resolution_custom_options_and_built_ins() {
 }
 
 #[test]
+fn select_skin_header_has_no_play_built_ins() {
+    let skin = TempSkin::new();
+    let path = skin.write(
+        "select.lr2skin",
+        b"#INFORMATION,5,Select,Maker\n#CUSTOMOPTION,Back,900,A,B\n",
+    );
+    let header = read_skin_header(&path).unwrap();
+    let titles: Vec<&str> = header
+        .custom_options
+        .iter()
+        .map(|option| option.title.as_str())
+        .collect();
+    assert_eq!(titles, ["Back"]);
+}
+
+#[test]
 fn only_active_branch_images_take_indices() {
     let skin = TempSkin::new();
     skin.write_cim("a.cim", 1, 1);
@@ -463,6 +479,169 @@ fn non_play_skin_is_rejected() {
     );
     assert!(matches!(
         result,
-        Err(SkinError::NotSevenKeyPlaySkin { skin_type: 5 })
+        Err(SkinError::WrongSkinType {
+            expected: 0,
+            found: 5
+        })
     ));
+}
+
+fn load_select(skin: &TempSkin, text: &str) -> SelectSkin {
+    let path = skin.write("select.lr2skin", text.as_bytes());
+    load_select_skin(&path, &skin.skins_root(), &SkinSettings::default()).unwrap()
+}
+
+const SELECT_HEADER: &str = "#INFORMATION,5,Select,maker\n#RESOLUTION,2\n";
+
+#[test]
+fn select_skin_reads_bar_slots_parts_and_center() {
+    let skin = TempSkin::new();
+    skin.write_cim("bar.cim", 800, 240);
+    let text = format!(
+        "{SELECT_HEADER}#IMAGE,.\\LR2files\\Theme\\T\\bar.cim\n\
+         #SRC_BAR_BODY,0,0,0,0,800,60,1,1,0,0\n\
+         #SRC_BAR_BODY,1,0,0,60,800,60,1,1,0,0\n\
+         #DST_BAR_BODY_OFF,0,0,100,0,800,60,0,255,255,255,255\n\
+         #DST_BAR_BODY_ON,1,0,90,60,800,60,0,255,255,255,255\n\
+         #DST_BAR_BODY_OFF,1,0,100,60,800,60,0,255,255,255,255\n\
+         #BAR_CENTER,1\n\
+         #SRC_BAR_TITLE,2,0,0,2\n\
+         #DST_BAR_TITLE,2,0,148,10,600,40,0,255,255,255,255\n\
+         #SRC_BAR_LEVEL,3,0,0,120,430,38,10,1,0,0,0,2,2\n\
+         #DST_BAR_LEVEL,3,0,30,11,43,38,0,255,255,255,255\n\
+         #SRC_BAR_LAMP,0,0,0,180,48,60,1,1,0,0\n\
+         #DST_BAR_LAMP,0,0,-7,-7,48,75,0,255,255,255,255\n\
+         #SRC_BAR_LAMP,11,0,0,180,48,60,1,1,0,0\n"
+    );
+    let select = load_select(&skin, &text);
+    assert_eq!(select.objects, [SelectObject::Bars]);
+    let bar = &select.bar;
+    assert_eq!(bar.center_slot, 1);
+    assert_eq!(bar.bodies[BAR_BODY_SONG].unwrap().y, 0);
+    assert_eq!(bar.bodies[BAR_BODY_FOLDER].unwrap().y, 60);
+    assert!(bar.slots[0].off.is_some() && bar.slots[0].on.is_none());
+    assert!(bar.slots[1].on.is_some() && bar.slots[1].off.is_some());
+    assert!(bar.slots[2].off.is_none());
+    let title = bar.titles[BAR_TITLE_SONG].as_ref().unwrap();
+    assert_eq!(
+        (title.font, title.align, title.track.keyframes[0].x),
+        (Some(0), TextAlign::Right, 148)
+    );
+    let level = bar.levels[3].as_ref().unwrap();
+    assert_eq!(
+        (
+            level.cells_per_frame,
+            level.digits,
+            level.align,
+            level.padding
+        ),
+        (10, 2, NumberAlign::Center, NumberPadding::Blank)
+    );
+    assert_eq!(
+        bar.lamps[BAR_LAMP_NO_PLAY]
+            .as_ref()
+            .unwrap()
+            .keyframes
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn select_skin_keeps_non_custom_ops_for_runtime_and_drops_false_custom_ones() {
+    let skin = TempSkin::new();
+    skin.write_cim("a.cim", 4, 4);
+    let text = format!(
+        "{SELECT_HEADER}#CUSTOMOPTION,Back,900,A,B\n#IMAGE,.\\LR2files\\Theme\\T\\a.cim\n\
+         #SRC_IMAGE,0,0,0,0,-1,-1,1,1,0,0\n#DST_IMAGE,0,0,0,0,4,4,0,255,255,255,255,0,0,0,0,0,0,2,-151,900\n\
+         #SRC_IMAGE,0,0,0,0,-1,-1,1,1,0,0\n#DST_IMAGE,0,0,0,0,4,4,0,255,255,255,255,0,0,0,0,0,0,901\n"
+    );
+    let select = load_select(&skin, &text);
+    let [SelectObject::Image(element)] = select.objects.as_slice() else {
+        panic!("{:?}", select.objects);
+    };
+    assert_eq!(element.draw_ops, [2, -151]);
+}
+
+#[test]
+fn select_skin_numbers_text_system_images_and_videos() {
+    let skin = TempSkin::new();
+    skin.write_cim("num.cim", 110, 10);
+    skin.write("bg.mp4", b"not decoded here");
+    let text = format!(
+        "{SELECT_HEADER}#IMAGE,.\\LR2files\\Theme\\T\\num.cim\n#IMAGE,.\\LR2files\\Theme\\T\\bg.mp4\n\
+         #SRC_IMAGE,0,1,0,0,-1,-1,1,1,0,0\n#DST_IMAGE,0,0,0,0,1920,1080,0,255,255,255,255\n\
+         #SRC_IMAGE,0,100,0,0,-1,-1,1,1,0,11\n#DST_IMAGE,0,0,10,10,640,480,0,255,255,255,255\n\
+         #SRC_IMAGE,0,111,0,0,1,1,1,1,0,0\n#DST_IMAGE,0,0,0,0,10,10,0,255,255,255,255\n\
+         #SRC_NUMBER,0,0,0,0,110,10,11,1,0,0,96,0,3,0,2\n#DST_NUMBER,0,0,5,5,10,10,0,255,255,255,255\n\
+         #SRC_TEXT,0,3,10,1\n#DST_TEXT,0,0,50,50,400,40,0,255,255,255,255\n"
+    );
+    let select = load_select(&skin, &text);
+    assert_eq!(select.videos.len(), 1);
+    assert_eq!(select.videos[0].image, 1);
+    assert!(select.images[1].is_none());
+    let kinds: Vec<_> = select.objects.iter().collect();
+    let SelectObject::Image(video) = kinds[0] else {
+        panic!()
+    };
+    assert_eq!((video.source.image, video.source.w), (1, -1));
+    let SelectObject::Image(stagefile) = kinds[1] else {
+        panic!()
+    };
+    assert_eq!(
+        select.system_images,
+        [SystemImageSlot {
+            image: stagefile.source.image,
+            kind: SystemImage::StageFile
+        }]
+    );
+    let SelectObject::Image(white) = kinds[2] else {
+        panic!()
+    };
+    let white_image = select.images[white.source.image].as_ref().unwrap();
+    assert_eq!(white_image.rgba, [255; 4]);
+    let SelectObject::Number(number) = kinds[3] else {
+        panic!()
+    };
+    assert_eq!(
+        (
+            number.value_id,
+            number.cells_per_frame,
+            number.padding,
+            number.align,
+            number.space_px
+        ),
+        (96, 11, NumberPadding::FillerCell, NumberAlign::Right, 2)
+    );
+    let SelectObject::Text(text) = kinds[4] else {
+        panic!()
+    };
+    assert_eq!(
+        (text.font, text.text_id, text.align),
+        (Some(3), 10, TextAlign::Center)
+    );
+}
+
+#[test]
+fn lr2_font_glyphs_point_at_appended_textures() {
+    let skin = TempSkin::new();
+    skin.write_cim("a.cim", 2, 2);
+    skin.write_cim("font/font_00.cim", 64, 40);
+    skin.write(
+        "font/font.lr2font",
+        b"#S,40,\n#M,-2,\n#T,0,font_00.cim\n#T,1,missing.cim\n#R,65,0,7,0,10,38,\n#R,66,1,0,0,10,38,\n",
+    );
+    let text = format!(
+        "{SELECT_HEADER}#IMAGE,.\\LR2files\\Theme\\T\\a.cim\n\
+         #LR2FONT,.\\LR2files\\Theme\\T\\font\\font.lr2font\n#LR2FONT,.\\LR2files\\Theme\\T\\none.lr2font\n"
+    );
+    let select = load_select(&skin, &text);
+    assert_eq!(select.fonts.len(), 2);
+    assert!(select.fonts[1].is_none());
+    let font = select.fonts[0].as_ref().unwrap();
+    assert_eq!((font.size_px, font.margin_px), (40, -2));
+    let glyph = font.glyphs[&'A'];
+    assert_eq!((glyph.image, glyph.x, glyph.w), (1, 7, 10));
+    assert_eq!(select.images[1].as_ref().unwrap().width, 64);
+    assert!(!font.glyphs.contains_key(&'B'));
 }

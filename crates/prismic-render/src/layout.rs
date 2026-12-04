@@ -1,5 +1,5 @@
 use prismic_bms::{Note, NoteKind};
-use prismic_skin::{LANE_COUNT, LaneSprites, PlaySkin, Source};
+use prismic_skin::{LANE_COUNT, LaneSprites, PlaySkin, SkinImage, Source};
 
 /// 사각형 하나를 그리는 데 필요한 값. GPU 정점 버퍼에 그대로 올라가므로 필드 순서와 `repr(C)`를 바꾸지 않는다.
 ///
@@ -109,6 +109,16 @@ impl SpriteList {
     }
 }
 
+/// 이미지 인덱스별 픽셀 크기 `[폭, 높이]`. 없으면 그 이미지를 쓰는 SRC는 그리지 않는다.
+pub(crate) type ImageSize = Option<[u32; 2]>;
+
+pub(crate) fn image_sizes(images: &[Option<SkinImage>]) -> Vec<ImageSize> {
+    images
+        .iter()
+        .map(|image| image.as_ref().map(|image| [image.width, image.height]))
+        .collect()
+}
+
 /// SRC 하나를 텍스처 좌표로 바꿀 수 있게 이미지 크기를 붙여 둔 것.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Sprite {
@@ -119,14 +129,24 @@ pub(crate) struct Sprite {
 }
 
 impl Sprite {
-    pub(crate) fn resolve(source: Option<Source>, skin: &PlaySkin) -> Option<Self> {
-        let source = source?;
-        let image = skin.images.get(source.image)?.as_ref()?;
+    /// 폭·높이가 음수(LR2 `-1`)인 SRC는 이미지 전체를 쓴다. 로드 때 크기를 모르는 이미지
+    /// (동영상, 곡마다 바뀌는 시스템 이미지)가 이 경우다.
+    pub(crate) fn resolve(source: Option<Source>, sizes: &[ImageSize]) -> Option<Self> {
+        let mut source = source?;
+        let [width, height] = (*sizes.get(source.image)?)?;
+        if source.w < 0 {
+            source.x = 0;
+            source.w = i32::try_from(width).unwrap_or(i32::MAX);
+        }
+        if source.h < 0 {
+            source.y = 0;
+            source.h = i32::try_from(height).unwrap_or(i32::MAX);
+        }
         Some(Self {
             image: source.image,
             source,
-            image_width_px: image.width as f32,
-            image_height_px: image.height as f32,
+            image_width_px: width as f32,
+            image_height_px: height as f32,
         })
     }
 
@@ -181,7 +201,7 @@ impl LaneLayout {
     /// LR2 `#DST_NOTE`는 판정선 쪽 노트 한 개의 자리만 준다. 레인은 그 바닥(`y + h`)부터 스킨 맨 위(y = 0)까지다.
     /// beatoraja `LR2PlaySkinLoader`의 DST_NOTE 처리와 같은 해석이다.
     /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2PlaySkinLoader.java
-    fn new(sprites: &LaneSprites, skin: &PlaySkin) -> Option<Self> {
+    fn new(sprites: &LaneSprites, sizes: &[ImageSize]) -> Option<Self> {
         let area = sprites.note_area?;
         // CN·HCN 처리가 정해지지 않아 판정 상태와 무관한 LN 그림(비활성 몸통)만 쓴다.
         Some(Self {
@@ -189,11 +209,11 @@ impl LaneLayout {
             width_px: area.w as f32,
             note_height_px: area.h as f32,
             judge_y_px: (area.y + area.h) as f32,
-            note: Sprite::resolve(sprites.note, skin),
-            mine: Sprite::resolve(sprites.mine, skin),
-            ln_start: Sprite::resolve(sprites.ln_start, skin),
-            ln_end: Sprite::resolve(sprites.ln_end, skin),
-            ln_body: Sprite::resolve(sprites.ln_body_inactive, skin),
+            note: Sprite::resolve(sprites.note, sizes),
+            mine: Sprite::resolve(sprites.mine, sizes),
+            ln_start: Sprite::resolve(sprites.ln_start, sizes),
+            ln_end: Sprite::resolve(sprites.ln_end, sizes),
+            ln_body: Sprite::resolve(sprites.ln_body_inactive, sizes),
         })
     }
 
@@ -273,8 +293,9 @@ pub struct NoteLayout {
 impl NoteLayout {
     /// `visible_beats`는 레인 전체 길이에 해당하는 beat 수다(`visible_beats` 함수). 양수여야 한다.
     pub fn new(skin: &PlaySkin, visible_beats: f64) -> Self {
+        let sizes = image_sizes(&skin.images);
         Self {
-            lanes: std::array::from_fn(|index| LaneLayout::new(&skin.lanes[index], skin)),
+            lanes: std::array::from_fn(|index| LaneLayout::new(&skin.lanes[index], &sizes)),
             visible_beats,
             first_unfinished: 0,
         }

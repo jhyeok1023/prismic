@@ -40,15 +40,67 @@ pub struct Config {
     pub audio: AudioConfig,
 }
 
+/// 테마 하나(`Skins/` 아래 폴더)를 모든 화면에 쓰고, 화면마다 그 테마의 스킨 파일 하나를 고른다.
+/// 스킨 형식(LR2, 나중에 beatoraja)은 파일 확장자로 구분하므로 이 구조는 형식에 의존하지 않는다.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, from = "RawSkinConfig")]
+pub struct SkinConfig {
+    /// `skins_dir()` 바로 아래 폴더 이름.
+    pub theme: Option<String>,
+    pub play: ScreenSkin,
+    pub select: ScreenSkin,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct SkinConfig {
-    /// 플레이 스킨 `.lr2skin` 경로. 상대 경로면 `skins_dir()` 기준이다.
-    pub play_skin: Option<PathBuf>,
+pub struct ScreenSkin {
+    /// 스킨 파일 경로. 상대 경로면 `skins_dir()` 기준이다.
+    pub path: Option<PathBuf>,
     /// 커스텀 옵션 제목 → 라벨 인덱스. `prismic_skin::SkinSettings::option_choices`와 같은 뜻이다.
-    pub option_choices: BTreeMap<String, usize>,
+    pub options: BTreeMap<String, usize>,
     /// 커스텀 파일 제목 → 확장자를 뺀 파일 이름. `prismic_skin::SkinSettings::file_choices`와 같은 뜻이다.
-    pub file_choices: BTreeMap<String, String>,
+    pub files: BTreeMap<String, String>,
+}
+
+/// 화면별 테이블이 생기기 전 `[skin]`에 바로 두던 플레이 스킨 키도 읽는다. 새 키가 있으면 새 키가 이긴다.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawSkinConfig {
+    theme: Option<String>,
+    play: Option<ScreenSkin>,
+    select: ScreenSkin,
+    play_skin: Option<PathBuf>,
+    option_choices: BTreeMap<String, usize>,
+    file_choices: BTreeMap<String, String>,
+}
+
+impl From<RawSkinConfig> for SkinConfig {
+    fn from(raw: RawSkinConfig) -> Self {
+        let play = raw.play.unwrap_or(ScreenSkin {
+            path: raw.play_skin,
+            options: raw.option_choices,
+            files: raw.file_choices,
+        });
+        let theme = raw
+            .theme
+            .or_else(|| play.path.as_deref().and_then(theme_of));
+        Self {
+            theme,
+            play,
+            select: raw.select,
+        }
+    }
+}
+
+/// 스킨 파일 경로(`skins_dir()` 기준)의 첫 폴더 이름.
+pub fn theme_of(skin_path: &Path) -> Option<String> {
+    if skin_path.is_absolute() {
+        return None;
+    }
+    let mut components = skin_path.components();
+    let first = components.next()?;
+    components.next()?;
+    Some(first.as_os_str().to_string_lossy().into_owned())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,12 +324,11 @@ mod tests {
     #[test]
     fn round_trips_through_toml() {
         let mut config = Config::default();
-        config.skin.play_skin = Some(PathBuf::from("Skin/play.lr2skin"));
-        config.skin.option_choices.insert("Lane".into(), 2);
-        config
-            .skin
-            .file_choices
-            .insert("Note".into(), "blue".into());
+        config.skin.theme = Some("Skin".into());
+        config.skin.play.path = Some(PathBuf::from("Skin/play.lr2skin"));
+        config.skin.play.options.insert("Lane".into(), 2);
+        config.skin.play.files.insert("Note".into(), "blue".into());
+        config.skin.select.path = Some(PathBuf::from("Skin/select.lr2skin"));
         config.bms.folders = vec![PathBuf::from("/bms/a"), PathBuf::from("/bms/b")];
         config.video.window_size = Resolution::new(1920, 1080);
         config.video.fullscreen = true;
@@ -326,6 +377,48 @@ mod tests {
         assert_eq!(load(&path).unwrap(), config);
         assert!(!dir.join("config.toml.tmp").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_play_skin_keys_move_to_play_table() {
+        let config = parse(
+            "[skin]\nplay_skin = \"LITONE5/Play/AC7.lr2skin\"\n\
+             [skin.option_choices]\nLane = 1\n[skin.file_choices]\nNote = \"red\"\n",
+        )
+        .unwrap();
+        assert_eq!(config.skin.theme.as_deref(), Some("LITONE5"));
+        assert_eq!(
+            config.skin.play.path,
+            Some(PathBuf::from("LITONE5/Play/AC7.lr2skin"))
+        );
+        assert_eq!(config.skin.play.options.get("Lane"), Some(&1));
+        assert_eq!(
+            config.skin.play.files.get("Note").map(String::as_str),
+            Some("red")
+        );
+        assert_eq!(config.skin.select, ScreenSkin::default());
+
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert!(!text.contains("play_skin"));
+        assert_eq!(parse(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn new_play_table_wins_over_legacy_keys() {
+        let config =
+            parse("[skin]\nplay_skin = \"old.lr2skin\"\n[skin.play]\npath = \"T/new.lr2skin\"\n")
+                .unwrap();
+        assert_eq!(config.skin.play.path, Some(PathBuf::from("T/new.lr2skin")));
+    }
+
+    #[test]
+    fn theme_is_first_folder_of_relative_path() {
+        assert_eq!(
+            theme_of(Path::new("A/Play/x.lr2skin")).as_deref(),
+            Some("A")
+        );
+        assert_eq!(theme_of(Path::new("x.lr2skin")), None);
+        assert_eq!(theme_of(Path::new("/abs/x.lr2skin")), None);
     }
 
     #[test]

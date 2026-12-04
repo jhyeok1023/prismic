@@ -150,7 +150,7 @@ impl SkinState {
     }
 
     /// 타이머 `timer`가 켜진 뒤 지난 시간(ms). 0 이하 번호는 씬 시작 기준이다. 꺼진 타이머는 `None`.
-    pub(crate) fn timer_ms(&self, timer: i32, now_ns: i64) -> Option<i64> {
+    fn play_timer_ms(&self, timer: i32, now_ns: i64) -> Option<i64> {
         if timer <= 0 {
             return Some(self.scene_ms(now_ns));
         }
@@ -161,7 +161,7 @@ impl SkinState {
     }
 
     /// 플레이 중 op(`prismic_skin::ops`). 음수는 부정이다. 모르는 op는 거짓이다.
-    pub(crate) fn op(&self, op: i32) -> bool {
+    fn play_op(&self, op: i32) -> bool {
         let id = op.saturating_abs();
         let recent = self.recent_judge;
         let not_pgreat_with = |sign: i64| {
@@ -179,5 +179,23 @@ impl SkinState {
             _ => false,
         };
         if op > 0 { on } else { !on }
+    }
+}
+
+/// 스킨 오브젝트가 그릴지와 어디에 그릴지를 정할 때 묻는 화면 상태. 화면(플레이, 곡 선택)마다 구현한다.
+pub(crate) trait SkinClock {
+    /// 타이머 `timer`가 켜진 뒤 지난 시간(ms). 0 이하 번호는 씬 시작 기준이다. 꺼진 타이머는 `None`.
+    fn timer_ms(&self, timer: i32, now_ns: i64) -> Option<i64>;
+    /// 그리는 중에 값이 바뀌는 op. 음수는 부정이다. 모르는 op는 거짓이다.
+    fn op(&self, op: i32) -> bool;
+}
+
+impl SkinClock for SkinState {
+    fn timer_ms(&self, timer: i32, now_ns: i64) -> Option<i64> {
+        self.play_timer_ms(timer, now_ns)
+    }
+
+    fn op(&self, op: i32) -> bool {
+        self.play_op(op)
     }
 }

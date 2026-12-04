@@ -58,7 +58,7 @@ pub struct SkinHeader {
 }
 
 /// LR2 본체 설정에 있던 플레이 옵션. beatoraja는 이것들을 커스텀 옵션으로 추가하고
-/// `#CUSTOMOPTION_ADDITION_SETTING`의 플래그(이 순서)가 0이면 뺀다.
+/// `#CUSTOMOPTION_ADDITION_SETTING`의 플래그(이 순서)가 0이면 뺀다. 플레이 스킨에만 붙인다.
 /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2SkinHeaderLoader.java
 const BUILT_IN_OPTIONS: [(&str, &[(&str, i32)]); 4] = [
     ("BGA Size", &[("Normal", 30), ("Extend", 31)]),
@@ -72,6 +72,9 @@ const BUILT_IN_OPTIONS: [(&str, &[(&str, i32)]); 4] = [
         &[("Off", 1997), ("EARLY/LATE", 1998), ("+-ms", 1999)],
     ),
 ];
+
+/// LR2 `#INFORMATION` 종류 중 플레이 화면(5/7/9/10/14키와 배틀).
+const LR2_PLAY_SKIN_TYPES: [i32; 8] = [0, 1, 2, 3, 4, 12, 13, 14];
 
 pub(crate) fn parse_header(lines: &[Line]) -> SkinHeader {
     let mut header = SkinHeader {
@@ -142,6 +145,9 @@ pub(crate) fn parse_header(lines: &[Line]) -> SkinHeader {
             }
             _ => {}
         }
+    }
+    if !LR2_PLAY_SKIN_TYPES.contains(&header.skin_type) {
+        return header;
     }
     for ((title, choices), enabled) in BUILT_IN_OPTIONS.iter().zip(built_in_enabled) {
         if enabled {

@@ -8,8 +8,11 @@ use prismic_skin::{
 };
 
 use crate::bga::BgaState;
-use crate::layout::{NoteLayout, NoteProgress, Sprite, SpriteBlend, SpriteInstance, SpriteList};
-use crate::skin_state::SkinState;
+use crate::layout::{
+    ImageSize, NoteLayout, NoteProgress, Sprite, SpriteBlend, SpriteInstance, SpriteList,
+    image_sizes,
+};
+use crate::skin_state::{SkinClock, SkinState};
 
 /// DST `center` 번호별 회전 중심(가로 비율, 위에서 잰 세로 비율). beatoraja `CENTERX`/`CENTERY`는
 /// 아래에서 잰 값이라 세로를 뒤집었다.
@@ -79,9 +82,9 @@ pub(crate) struct Placement {
 
 /// SRC 하나와 그 DST 움직임.
 #[derive(Debug, Clone)]
-struct Animated {
-    sprite: Sprite,
-    motion: Motion,
+pub(crate) struct Animated {
+    pub(crate) sprite: Sprite,
+    pub(crate) motion: Motion,
 }
 
 /// 정렬된 DST 키프레임. 대표값(타이머, loop 등)은 0이 아닌 첫 키프레임 값을 쓴다
@@ -98,26 +101,26 @@ pub(crate) struct Motion {
 }
 
 impl Animated {
-    fn new(element: &Element, skin: &PlaySkin) -> Option<Self> {
+    pub(crate) fn new(element: &Element, sizes: &[ImageSize]) -> Option<Self> {
         let keyframes = element
             .keyframes
             .iter()
             .map(|keyframe| normalized(*keyframe))
             .collect();
-        Self::with_keyframes(element, keyframes, skin)
+        Self::with_keyframes(element, keyframes, sizes)
     }
 
-    fn with_keyframes(
+    pub(crate) fn with_keyframes(
         element: &Element,
         keyframes: Vec<Destination>,
-        skin: &PlaySkin,
+        sizes: &[ImageSize],
     ) -> Option<Self> {
-        let sprite = Sprite::resolve(Some(element.source), skin)?;
+        let sprite = Sprite::resolve(Some(element.source), sizes)?;
         let motion = Motion::new(keyframes, &element.draw_ops)?;
         Some(Self { sprite, motion })
     }
 
-    fn place(&self, state: &SkinState, now_ns: i64) -> Option<Placement> {
+    pub(crate) fn place(&self, state: &dyn SkinClock, now_ns: i64) -> Option<Placement> {
         self.motion.place(state, now_ns)
     }
 }
@@ -157,8 +160,12 @@ impl Motion {
         })
     }
 
+    pub(crate) fn blend(&self) -> SpriteBlend {
+        self.blend
+    }
+
     /// 그리지 않는 시점(조건이 거짓, 타이머가 꺼짐, 첫 키프레임 전, loop -1인데 끝난 뒤)이면 `None`.
-    pub(crate) fn place(&self, state: &SkinState, now_ns: i64) -> Option<Placement> {
+    pub(crate) fn place(&self, state: &dyn SkinClock, now_ns: i64) -> Option<Placement> {
         if !self.draw_ops.iter().all(|&op| state.op(op)) {
             return None;
         }
@@ -221,7 +228,7 @@ impl Motion {
 impl Animated {
     /// SRC 애니메이션 프레임. `cycle_ms` 동안 `frame_count`개를 돈다. SRC 타이머가 꺼져 있으면 첫 프레임이다
     /// (beatoraja `SkinSourceImage.getImageIndex`).
-    fn source_frame(&self, state: &SkinState, now_ns: i64, frame_count: i64) -> i64 {
+    pub(crate) fn source_frame(&self, state: &dyn SkinClock, now_ns: i64, frame_count: i64) -> i64 {
         let cycle_ms = i64::from(self.sprite.source.cycle_ms);
         if cycle_ms <= 0 || frame_count <= 1 {
             return 0;
@@ -234,11 +241,17 @@ impl Animated {
         }
     }
 
-    fn push(&self, placement: &Placement, rect_px: [f32; 4], cell: i64, out: &mut SpriteList) {
+    pub(crate) fn push(
+        &self,
+        placement: &Placement,
+        rect_px: [f32; 4],
+        cell: i64,
+        out: &mut SpriteList,
+    ) {
         self.push_with_alpha(placement, rect_px, cell, placement.color[3], out);
     }
 
-    fn push_with_alpha(
+    pub(crate) fn push_with_alpha(
         &self,
         placement: &Placement,
         rect_px: [f32; 4],
@@ -275,7 +288,7 @@ impl Animated {
     }
 
     /// 이미지 하나: SRC 전체 칸을 애니메이션 프레임으로 돈다.
-    fn draw_image(&self, state: &SkinState, now_ns: i64, out: &mut SpriteList) {
+    pub(crate) fn draw_image(&self, state: &dyn SkinClock, now_ns: i64, out: &mut SpriteList) {
         let Some(placement) = self.place(state, now_ns) else {
             return;
         };
@@ -285,7 +298,7 @@ impl Animated {
 }
 
 /// 음수 폭·높이는 반대쪽 모서리 기준으로 바꾼다(beatoraja `LR2SkinCSVLoader` DST_IMAGE).
-fn normalized(mut keyframe: Destination) -> Destination {
+pub(crate) fn normalized(mut keyframe: Destination) -> Destination {
     if keyframe.w < 0 {
         keyframe.x += keyframe.w;
         keyframe.w = -keyframe.w;
@@ -313,13 +326,13 @@ struct ComboDraw {
 
 impl ComboDraw {
     /// 한 행이 숫자 0~9인 SRC만 그릴 수 있다.
-    fn new(combo: &ComboNumber, skin: &PlaySkin) -> Option<Self> {
+    fn new(combo: &ComboNumber, sizes: &[ImageSize]) -> Option<Self> {
         if combo.element.source.div_x < DIGIT_CELLS {
             log::warn!("#SRC_NOWCOMBO_1P needs at least {DIGIT_CELLS} columns; combo not drawn");
             return None;
         }
         Some(Self {
-            animated: Animated::new(&combo.element, skin)?,
+            animated: Animated::new(&combo.element, sizes)?,
             digits: (combo.digits as usize).min(MAX_NUMBER_DIGITS),
             align: combo.align,
             space_px: combo.space_px as f32,
@@ -387,17 +400,17 @@ struct NowJudgeDraw {
 }
 
 impl NowJudgeDraw {
-    fn new(now_judge: &NowJudge, skin: &PlaySkin) -> Self {
+    fn new(now_judge: &NowJudge, sizes: &[ImageSize]) -> Self {
         Self {
             judgments: std::array::from_fn(|kind| {
                 now_judge.judgments[kind]
                     .as_ref()
-                    .and_then(|element| Animated::new(element, skin))
+                    .and_then(|element| Animated::new(element, sizes))
             }),
             combos: std::array::from_fn(|kind| {
                 now_judge.combos[kind]
                     .as_ref()
-                    .and_then(|combo| ComboDraw::new(combo, skin))
+                    .and_then(|combo| ComboDraw::new(combo, sizes))
             }),
             shift_by_combo: now_judge.shift_by_combo,
         }
@@ -444,7 +457,7 @@ struct GaugeDraw {
 }
 
 impl GaugeDraw {
-    fn new(gauge: &GrooveGauge, skin: &PlaySkin) -> Option<Self> {
+    fn new(gauge: &GrooveGauge, sizes: &[ImageSize]) -> Option<Self> {
         let (parts, animation_type, range, cycle_ms) = if gauge.parts == 0 {
             (
                 DEFAULT_GAUGE_PARTS,
@@ -481,7 +494,7 @@ impl GaugeDraw {
                 keyframe
             })
             .collect();
-        let animated = Animated::with_keyframes(&gauge.element, keyframes, skin)?;
+        let animated = Animated::with_keyframes(&gauge.element, keyframes, sizes)?;
         let animation_kind = GaugeAnimation::from_lr2(animation_type);
         let cell_count = animated.sprite.cell_count();
         let flicker_cells = if gauge.ex {
@@ -627,37 +640,37 @@ impl SkinRenderer {
     /// `visible_beats`는 레인 전체 길이에 해당하는 beat 수로 양수여야 한다.
     /// `bar_line_beats`는 마디선 위치(beat)를 오름차순으로 둔 것이다.
     pub fn new(skin: &PlaySkin, visible_beats: f64, bar_line_beats: Vec<f64>) -> Self {
-        let objects = skin
-            .objects
-            .iter()
-            .filter_map(|object| match object {
-                SkinObject::Image(element) | SkinObject::JudgeLine(element) => {
-                    Animated::new(element, skin).map(DrawObject::Image)
-                }
-                SkinObject::Notes => Some(DrawObject::Notes),
-                SkinObject::GrooveGauge(gauge) => {
-                    GaugeDraw::new(gauge, skin).map(|gauge| DrawObject::Gauge(Box::new(gauge)))
-                }
-                SkinObject::NowJudge(now_judge) => Some(DrawObject::NowJudge(Box::new(
-                    NowJudgeDraw::new(now_judge, skin),
-                ))),
-                SkinObject::Bga(area) => Motion::new(
-                    area.keyframes
-                        .iter()
-                        .map(|keyframe| normalized(*keyframe))
-                        .collect(),
-                    &area.draw_ops,
-                )
-                .map(DrawObject::Bga),
-            })
-            .collect();
+        let sizes = image_sizes(&skin.images);
+        let objects =
+            skin.objects
+                .iter()
+                .filter_map(|object| match object {
+                    SkinObject::Image(element) | SkinObject::JudgeLine(element) => {
+                        Animated::new(element, &sizes).map(DrawObject::Image)
+                    }
+                    SkinObject::Notes => Some(DrawObject::Notes),
+                    SkinObject::GrooveGauge(gauge) => GaugeDraw::new(gauge, &sizes)
+                        .map(|gauge| DrawObject::Gauge(Box::new(gauge))),
+                    SkinObject::NowJudge(now_judge) => Some(DrawObject::NowJudge(Box::new(
+                        NowJudgeDraw::new(now_judge, &sizes),
+                    ))),
+                    SkinObject::Bga(area) => Motion::new(
+                        area.keyframes
+                            .iter()
+                            .map(|keyframe| normalized(*keyframe))
+                            .collect(),
+                        &area.draw_ops,
+                    )
+                    .map(DrawObject::Bga),
+                })
+                .collect();
         Self {
             objects,
             notes: NoteLayout::new(skin, visible_beats),
             bar_line: skin
                 .bar_line
                 .as_ref()
-                .and_then(|element| Animated::new(element, skin)),
+                .and_then(|element| Animated::new(element, &sizes)),
             bar_line_beats,
             next_bar_line: 0,
         }

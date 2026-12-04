@@ -15,6 +15,7 @@ use prismic_skin::{PlaySkin, SkinObject, SkinSettings, SystemOps, load_play_skin
 
 mod bga_assets;
 mod menu;
+mod select_skin;
 mod skin_budget;
 
 mod window;
@@ -68,12 +69,13 @@ fn main() -> ExitCode {
     };
     let window_settings = window_settings(&config, force_fullscreen);
     let Some(path) = chart_path else {
-        return menu::run(&config, window_settings);
+        return menu::run(&config, &skins_dir, window_settings);
     };
     let skin_path = skin_path.or_else(|| {
         config
             .skin
-            .play_skin
+            .play
+            .path
             .as_ref()
             .map(|path| skins_dir.join(path))
     });
@@ -242,8 +244,8 @@ fn load_and_report_skin(
         .collect(),
     };
     let settings = SkinSettings {
-        option_choices: config.skin.option_choices.clone(),
-        file_choices: config.skin.file_choices.clone(),
+        option_choices: config.skin.play.options.clone(),
+        file_choices: config.skin.play.files.clone(),
     };
     let skin = load_play_skin(skin_path, skins_dir, &settings, &system_ops)?;
     print_skin_summary(&skin, started.elapsed().as_secs_f64());

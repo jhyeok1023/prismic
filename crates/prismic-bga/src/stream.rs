@@ -17,6 +17,8 @@ const IDLE_SLEEP: Duration = Duration::from_millis(2);
 pub(crate) struct VideoJob {
     pub(crate) path: PathBuf,
     pub(crate) segments: Vec<Segment>,
+    /// 파일 끝에서 처음으로 돌아가 이어서 재생한다(스킨 배경 동영상).
+    pub(crate) looping: bool,
 }
 
 struct DecodedFrame {
@@ -254,6 +256,9 @@ struct VideoStream {
     pending_end: Option<StreamItem>,
     last_display_ns: i64,
     frame_duration_ns: i64,
+    looping: bool,
+    /// 지금 구간에서 디코딩한 프레임 수. 프레임이 없는 파일을 끝없이 다시 열지 않으려고 센다.
+    decoded_in_segment: u64,
     filled: rtrb::Producer<StreamItem>,
     free: rtrb::Consumer<Vec<u8>>,
 }
@@ -297,6 +302,8 @@ fn run(
                 pending_end: None,
                 last_display_ns: 0,
                 frame_duration_ns: 0,
+                looping: job.looping,
+                decoded_in_segment: 0,
                 filled,
                 free,
             }
@@ -352,7 +359,12 @@ impl VideoStream {
         let pts_ns = match decoder.decode_next() {
             Ok(Some(pts_ns)) => pts_ns,
             Ok(None) => {
-                self.end_segment(segment);
+                if !(self.looping
+                    && self.decoded_in_segment > 0
+                    && self.restart_from_beginning(shared))
+                {
+                    self.end_segment(segment);
+                }
                 return true;
             }
             Err(error) => {
@@ -363,6 +375,7 @@ impl VideoStream {
             }
         };
         self.frame_duration_ns = decoder.frame_duration_ns();
+        self.decoded_in_segment += 1;
         let display_ns = segment.start_ns.saturating_add(pts_ns);
         if display_ns >= segment.end_ns {
             self.active = None;
@@ -408,6 +421,26 @@ impl VideoStream {
         });
     }
 
+    /// 마지막 프레임 다음 시각부터 같은 파일을 새 구간으로 이어 붙인다. 다시 열지 못하면 `false`.
+    fn restart_from_beginning(&mut self, shared: &Shared) -> bool {
+        match VideoDecoder::open(&self.path) {
+            Ok(decoder) => self.decoder = Some(decoder),
+            Err(error) => {
+                log::warn!("video {}: reopen failed: {error}", self.path.display());
+                shared.decode_errors.fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
+        }
+        let start_ns = self.last_display_ns.saturating_add(self.frame_duration_ns);
+        self.active = Some(Segment {
+            start_ns,
+            end_ns: i64::MAX,
+        });
+        self.last_display_ns = start_ns;
+        self.decoded_in_segment = 0;
+        true
+    }
+
     /// 끝까지 이미 지나간 구간은 건너뛴다. 시작할 구간이 있으면 `true`.
     fn begin_next_segment(&mut self, now_ns: i64, shared: &Shared) -> bool {
         while let Some(&segment) = self.segments.get(self.next_segment) {
@@ -427,6 +460,7 @@ impl VideoStream {
             }
             self.decoder_at_start = false;
             self.last_display_ns = segment.start_ns;
+            self.decoded_in_segment = 0;
             self.active = Some(segment);
             return true;
         }

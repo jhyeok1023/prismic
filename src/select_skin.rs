@@ -1,0 +1,592 @@
+//! 곡 선택 화면을 LR2 곡 선택 스킨으로 그린다. 스킨이 없거나 읽지 못하면 `menu`가 글자 화면으로 그린다.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+use std::time::Instant;
+
+use prismic_bga::{BgaImage, FrameUpdate, VideoFrames};
+use prismic_config::Config;
+use prismic_gpu::{ImageRgba8, TextureUploader};
+use prismic_library::{ChartEntry, Difficulty, Song};
+use prismic_render::{
+    BarInfo, BarKind, SelectRenderer, SelectSource, SelectState, SpriteList, StreamedImage,
+    SystemFont,
+};
+use prismic_skin::{
+    BAR_LAMP_NO_PLAY, SelectSkin, SkinImage, SkinSettings, SystemImage, load_select_skin,
+};
+use prismic_text::TextRenderer;
+
+/// 곡마다 바뀌는 시스템 이미지를 이 크기로 늘여 올린다. BMS에서 흔한 원본 크기다.
+const STAGE_FILE_SIZE_PX: [u32; 2] = [640, 480];
+const BANNER_SIZE_PX: [u32; 2] = [300, 80];
+
+/// beatoraja `SkinProperty`의 번호들.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinProperty.java
+mod property {
+    pub const OPTION_FOLDERBAR: i32 = 1;
+    pub const OPTION_SONGBAR: i32 = 2;
+    pub const OPTION_PLAYABLEBAR: i32 = 5;
+    pub const OPTION_SELECT_BAR_NOT_PLAYED: i32 = 100;
+    /// 150 = 난이도 없음(0 또는 범위 밖), 151~155 = BEGINNER~INSANE.
+    pub const OPTION_DIFFICULTY0: i32 = 150;
+    pub const OPTION_DIFFICULTY5: i32 = 155;
+    pub const OPTION_7KEYSONG: i32 = 160;
+    /// BPM 변화를 아직 스캔하지 않아 첫 BPM만 안다. BPM 변화 없음으로 보여준다.
+    pub const OPTION_NO_BPMCHANGE: i32 = 176;
+    pub const OPTION_NO_STAGEFILE: i32 = 190;
+    pub const OPTION_STAGEFILE: i32 = 191;
+    pub const OPTION_NO_BANNER: i32 = 192;
+    pub const OPTION_BANNER: i32 = 193;
+    pub const OPTION_NO_BACKBMP: i32 = 194;
+    pub const OPTION_NO_REPLAYDATA: i32 = 196;
+    pub const OPTION_NO_REPLAYDATA2: i32 = 1196;
+    pub const OPTION_NO_REPLAYDATA3: i32 = 1199;
+    pub const OPTION_NO_REPLAYDATA4: i32 = 1202;
+
+    pub const NUMBER_MAXBPM: i32 = 90;
+    pub const NUMBER_MINBPM: i32 = 91;
+    pub const NUMBER_MAINBPM: i32 = 92;
+    pub const NUMBER_PLAYLEVEL: i32 = 96;
+
+    pub const STRING_TITLE: i32 = 10;
+    pub const STRING_SUBTITLE: i32 = 11;
+    pub const STRING_FULLTITLE: i32 = 12;
+    pub const STRING_GENRE: i32 = 13;
+    pub const STRING_ARTIST: i32 = 14;
+    pub const STRING_SUBARTIST: i32 = 15;
+    pub const STRING_FULLARTIST: i32 = 16;
+}
+
+/// 창을 열기 전에 GPU에 올릴 정지 이미지. 창이 떠 있는 동안 살아 있어야 한다.
+pub(crate) struct SkinImages {
+    images: Vec<Option<SkinImage>>,
+}
+
+impl SkinImages {
+    pub(crate) fn gpu_images(&self) -> Vec<Option<ImageRgba8<'_>>> {
+        self.images
+            .iter()
+            .map(|image| {
+                image.as_ref().map(|image| ImageRgba8 {
+                    width: image.width,
+                    height: image.height,
+                    rgba: &image.rgba,
+                })
+            })
+            .collect()
+    }
+}
+
+struct LoopingVideo {
+    slot: usize,
+    frames: VideoFrames,
+}
+
+struct SystemSlot {
+    slot: usize,
+    kind: SystemImage,
+    /// 지금 고른 차트의 이미지를 올렸다.
+    present: bool,
+}
+
+/// 스킨으로 그리는 곡 선택 화면. 스트리밍 슬롯 순서: 글자 아틀라스, 동영상들, 시스템 이미지들.
+pub(crate) struct SkinnedSelect {
+    renderer: SelectRenderer,
+    coordinate_size_px: [u32; 2],
+    start_input_ms: i32,
+    videos: Vec<LoopingVideo>,
+    system_slots: Vec<SystemSlot>,
+    loader: SystemImageLoader,
+    epoch: Instant,
+    state: Option<SelectState>,
+    atlas_image: usize,
+}
+
+/// 스킨을 읽고 동영상을 연다. 스킨이 설정되지 않았거나 읽지 못하면 `None`이다(경고를 남긴다).
+/// `atlas_size_px`는 글자 아틀라스 크기이고 스트리밍 슬롯 0이 된다.
+pub(crate) fn load(
+    config: &Config,
+    skins_dir: &Path,
+    atlas_size_px: [u32; 2],
+) -> Option<(SkinImages, Vec<[u32; 2]>, SkinnedSelect)> {
+    let relative = config.skin.select.path.as_ref()?;
+    let path = skins_dir.join(relative);
+    let settings = SkinSettings {
+        option_choices: config.skin.select.options.clone(),
+        file_choices: config.skin.select.files.clone(),
+    };
+    let skin = match load_select_skin(&path, skins_dir, &settings) {
+        Ok(skin) => skin,
+        Err(error) => {
+            log::warn!(
+                "select skin {}: {error}; using the plain select screen",
+                path.display()
+            );
+            return None;
+        }
+    };
+    println!(
+        "select skin: {} ({} objects)",
+        skin.header.title,
+        skin.objects.len()
+    );
+    Some(build(skin, atlas_size_px))
+}
+
+fn build(
+    mut skin: SelectSkin,
+    atlas_size_px: [u32; 2],
+) -> (SkinImages, Vec<[u32; 2]>, SkinnedSelect) {
+    let static_count = skin.images.len();
+    let mut streaming_sizes = vec![atlas_size_px];
+    let mut streamed = Vec::new();
+    let mut videos = Vec::new();
+    for video in &skin.videos {
+        match prismic_bga::open_looping_video(&video.path) {
+            Ok((info, frames)) => {
+                let slot = streaming_sizes.len();
+                let size_px = [info.width, info.height];
+                streaming_sizes.push(size_px);
+                streamed.push(StreamedImage {
+                    skin_image: video.image,
+                    gpu_image: static_count + slot,
+                    size_px,
+                });
+                videos.push(LoopingVideo { slot, frames });
+            }
+            Err(error) => log::warn!("skin video {}: {error}", video.path.display()),
+        }
+    }
+    let mut system_slots = Vec::new();
+    for system in &skin.system_images {
+        let slot = streaming_sizes.len();
+        let size_px = system_image_size(system.kind);
+        streaming_sizes.push(size_px);
+        streamed.push(StreamedImage {
+            skin_image: system.image,
+            gpu_image: static_count + slot,
+            size_px,
+        });
+        system_slots.push(SystemSlot {
+            slot,
+            kind: system.kind,
+            present: false,
+        });
+    }
+    let renderer = SelectRenderer::new(&skin, &streamed);
+    let resolution = skin.header.resolution;
+    let selected = SkinnedSelect {
+        renderer,
+        coordinate_size_px: [resolution.width_px, resolution.height_px],
+        start_input_ms: skin.scene_times.start_input_ms,
+        videos,
+        system_slots,
+        loader: SystemImageLoader::start(),
+        epoch: Instant::now(),
+        state: None,
+        atlas_image: static_count,
+    };
+    let images = SkinImages {
+        images: std::mem::take(&mut skin.images),
+    };
+    (images, streaming_sizes, selected)
+}
+
+fn system_image_size(kind: SystemImage) -> [u32; 2] {
+    match kind {
+        SystemImage::StageFile | SystemImage::BackBmp => STAGE_FILE_SIZE_PX,
+        SystemImage::Banner => BANNER_SIZE_PX,
+    }
+}
+
+impl SkinnedSelect {
+    pub(crate) fn coordinate_size_px(&self) -> [u32; 2] {
+        self.coordinate_size_px
+    }
+
+    pub(crate) fn atlas_image(&self) -> usize {
+        self.atlas_image
+    }
+
+    fn now_ns(&self) -> i64 {
+        i64::try_from(self.epoch.elapsed().as_nanos()).unwrap_or(i64::MAX)
+    }
+
+    /// 곡 선택 화면을 시작한다. 씬 타이머가 여기서 0이 된다.
+    pub(crate) fn start(&mut self, chart: Option<&ChartEntry>) {
+        let now_ns = self.now_ns();
+        self.state = Some(SelectState::new(now_ns, self.start_input_ms));
+        self.request_system_images(chart);
+    }
+
+    /// `#STARTINPUT` 전에는 곡을 옮기지 않는다.
+    pub(crate) fn accepts_input(&self) -> bool {
+        self.state.as_ref().is_some_and(SelectState::accepts_input)
+    }
+
+    pub(crate) fn on_selection_changed(&mut self, chart: Option<&ChartEntry>) {
+        let now_ns = self.now_ns();
+        if let Some(state) = &mut self.state {
+            state.on_selection_changed(now_ns);
+        }
+        self.request_system_images(chart);
+    }
+
+    fn request_system_images(&mut self, chart: Option<&ChartEntry>) {
+        for slot in &mut self.system_slots {
+            slot.present = false;
+        }
+        let jobs = self
+            .system_slots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| {
+                let path = match slot.kind {
+                    SystemImage::StageFile => chart?.stage_file.clone()?,
+                    SystemImage::Banner => chart?.banner.clone()?,
+                    SystemImage::BackBmp => return None,
+                };
+                Some((index, path, system_image_size(slot.kind)))
+            })
+            .collect();
+        self.loader.request(jobs);
+    }
+
+    pub(crate) fn draw(
+        &mut self,
+        view: &SelectView<'_>,
+        text: &mut TextRenderer,
+        sprites: &mut SpriteList,
+        uploader: &mut TextureUploader<'_>,
+    ) {
+        let now_ns = self.now_ns();
+        let Some(state) = &mut self.state else {
+            return;
+        };
+        state.update(now_ns);
+        // 동영상은 스킨을 읽을 때 연 시각(`epoch`)부터 재생한다.
+        for video in &mut self.videos {
+            video.frames.advance(now_ns);
+            if let Some(FrameUpdate::Frame { rgba, .. }) = video.frames.take_update(0) {
+                uploader.upload(video.slot, rgba);
+            }
+        }
+        while let Some(loaded) = self.loader.poll() {
+            let Some(slot) = self.system_slots.get_mut(loaded.index) else {
+                continue;
+            };
+            slot.present = true;
+            uploader.upload(slot.slot, &loaded.image.rgba);
+        }
+        let presence = SystemPresence::of(&self.system_slots);
+        let source = SourceWithPresence { view, presence };
+        let mut font = AtlasFont {
+            text,
+            image: self.atlas_image,
+        };
+        self.renderer
+            .draw(state, &source, &mut font, now_ns, sprites);
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct SystemPresence {
+    stage_file: bool,
+    banner: bool,
+}
+
+impl SystemPresence {
+    fn of(slots: &[SystemSlot]) -> Self {
+        let mut presence = Self::default();
+        for slot in slots.iter().filter(|slot| slot.present) {
+            match slot.kind {
+                SystemImage::StageFile => presence.stage_file = true,
+                SystemImage::Banner => presence.banner = true,
+                SystemImage::BackBmp => {}
+            }
+        }
+        presence
+    }
+}
+
+/// 곡 목록과 지금 고른 곡. `menu`의 선곡 상태를 빌려 스킨에 보여준다.
+pub(crate) struct SelectView<'a> {
+    pub songs: &'a [Song],
+    pub song: usize,
+    pub chart: usize,
+    pub preferred: Difficulty,
+    /// 제목과 부제를 이은 것. 매 프레임 만들지 않도록 곡을 고를 때 만든다.
+    pub full_title: &'a str,
+    pub full_artist: &'a str,
+}
+
+impl SelectView<'_> {
+    fn chart(&self) -> Option<&ChartEntry> {
+        self.songs.get(self.song)?.charts.get(self.chart)
+    }
+}
+
+struct SourceWithPresence<'a> {
+    view: &'a SelectView<'a>,
+    presence: SystemPresence,
+}
+
+/// 곡 바에 보여줄 차트: 기억한 난이도와 가장 가까운 차트. 같으면 낮은 쪽이다.
+pub(crate) fn preferred_chart(song: &Song, preferred: Difficulty) -> usize {
+    let preferred = preferred as i32;
+    song.charts
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, chart)| (chart.difficulty as i32 - preferred).abs())
+        .map_or(0, |(index, _)| index)
+}
+
+/// LR2 난이도 번호(1 = BEGINNER … 5 = INSANE, 0 = 없음).
+fn difficulty_number(difficulty: Difficulty) -> usize {
+    match difficulty {
+        Difficulty::Beginner => 1,
+        Difficulty::Normal => 2,
+        Difficulty::Hyper => 3,
+        Difficulty::Another => 4,
+        Difficulty::Leggendaria => 5,
+        Difficulty::Unknown => 0,
+    }
+}
+
+impl SelectSource for SourceWithPresence<'_> {
+    fn bar_count(&self) -> usize {
+        self.view.songs.len()
+    }
+
+    fn bar(&self, index: usize) -> BarInfo<'_> {
+        let song = &self.view.songs[index];
+        let chart = if index == self.view.song {
+            self.view.chart
+        } else {
+            preferred_chart(song, self.view.preferred)
+        };
+        let chart = song.charts.get(chart);
+        BarInfo {
+            kind: BarKind::Song,
+            title: &song.title,
+            level: chart.and_then(|chart| chart.play_level).map(i32::from),
+            difficulty: chart.map_or(0, |chart| difficulty_number(chart.difficulty)),
+            lamp: BAR_LAMP_NO_PLAY,
+        }
+    }
+
+    fn selected_bar(&self) -> usize {
+        self.view.song
+    }
+
+    fn op(&self, id: i32) -> bool {
+        use property::*;
+        let chart = self.view.chart();
+        let difficulty = chart.map_or(0, |chart| difficulty_number(chart.difficulty)) as i32;
+        match id {
+            OPTION_SONGBAR | OPTION_PLAYABLEBAR | OPTION_SELECT_BAR_NOT_PLAYED => chart.is_some(),
+            OPTION_FOLDERBAR => false,
+            OPTION_DIFFICULTY0..=OPTION_DIFFICULTY5 => {
+                chart.is_some() && id - OPTION_DIFFICULTY0 == difficulty
+            }
+            OPTION_7KEYSONG | OPTION_NO_BPMCHANGE => chart.is_some(),
+            OPTION_NO_STAGEFILE => !self.presence.stage_file,
+            OPTION_STAGEFILE => self.presence.stage_file,
+            OPTION_NO_BANNER => !self.presence.banner,
+            OPTION_BANNER => self.presence.banner,
+            OPTION_NO_BACKBMP
+            | OPTION_NO_REPLAYDATA
+            | OPTION_NO_REPLAYDATA2
+            | OPTION_NO_REPLAYDATA3
+            | OPTION_NO_REPLAYDATA4 => true,
+            _ => false,
+        }
+    }
+
+    fn number(&self, id: i32) -> Option<i32> {
+        use property::*;
+        let chart = self.view.chart()?;
+        match id {
+            NUMBER_PLAYLEVEL => chart.play_level.map(i32::from),
+            NUMBER_MAXBPM | NUMBER_MINBPM | NUMBER_MAINBPM => {
+                Some(chart.initial_bpm.round() as i32)
+            }
+            _ => None,
+        }
+    }
+
+    fn text(&self, id: i32) -> &str {
+        use property::*;
+        let Some(chart) = self.view.chart() else {
+            return "";
+        };
+        match id {
+            STRING_TITLE => &chart.title,
+            STRING_SUBTITLE => chart.subtitle.as_deref().unwrap_or(""),
+            STRING_FULLTITLE => self.view.full_title,
+            STRING_GENRE => chart.genre.as_deref().unwrap_or(""),
+            STRING_ARTIST => chart.artist.as_deref().unwrap_or(""),
+            STRING_SUBARTIST => chart.sub_artist.as_deref().unwrap_or(""),
+            STRING_FULLARTIST => self.view.full_artist,
+            _ => "",
+        }
+    }
+}
+
+/// 제목과 부제, 아티스트와 서브 아티스트를 이은 문자열을 `out`에 다시 쓴다.
+pub(crate) fn write_full_names(
+    chart: Option<&ChartEntry>,
+    title: &mut String,
+    artist: &mut String,
+) {
+    title.clear();
+    artist.clear();
+    let Some(chart) = chart else {
+        return;
+    };
+    title.push_str(&chart.title);
+    if let Some(subtitle) = chart.subtitle.as_deref().filter(|s| !s.is_empty()) {
+        title.push(' ');
+        title.push_str(subtitle);
+    }
+    if let Some(name) = chart.artist.as_deref() {
+        artist.push_str(name);
+    }
+    if let Some(sub) = chart.sub_artist.as_deref().filter(|s| !s.is_empty()) {
+        if !artist.is_empty() {
+            artist.push(' ');
+        }
+        artist.push_str(sub);
+    }
+}
+
+struct AtlasFont<'a> {
+    text: &'a mut TextRenderer,
+    image: usize,
+}
+
+impl SystemFont for AtlasFont<'_> {
+    fn advance_px(&mut self, ch: char, px_size: u16) -> f32 {
+        let mut buffer = [0; 4];
+        self.text.measure(ch.encode_utf8(&mut buffer), px_size)
+    }
+
+    fn draw_char(
+        &mut self,
+        ch: char,
+        top_left_px: [f32; 2],
+        px_size: u16,
+        x_scale: f32,
+        color: [f32; 4],
+        out: &mut SpriteList,
+    ) {
+        let mut buffer = [0; 4];
+        self.text.draw_scaled(
+            ch.encode_utf8(&mut buffer),
+            top_left_px,
+            px_size,
+            x_scale,
+            f32::MAX,
+            color,
+            self.image,
+            out,
+        );
+    }
+}
+
+struct LoadRequest {
+    generation: u64,
+    /// (시스템 슬롯 번호, 파일, 크기).
+    jobs: Vec<(usize, PathBuf, [u32; 2])>,
+}
+
+struct LoadedImage {
+    generation: u64,
+    index: usize,
+    image: BgaImage,
+}
+
+/// 스테이지파일·배너를 메인 스레드 밖에서 디코딩한다. 곡을 빨리 넘기면 지난 요청은 건너뛴다.
+struct SystemImageLoader {
+    requests: Option<mpsc::Sender<LoadRequest>>,
+    results: mpsc::Receiver<LoadedImage>,
+    generation: u64,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl SystemImageLoader {
+    fn start() -> Self {
+        let (requests, request_receiver) = mpsc::channel::<LoadRequest>();
+        let (result_sender, results) = mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("select-images".into())
+            .spawn(move || {
+                while let Ok(mut request) = request_receiver.recv() {
+                    while let Ok(newer) = request_receiver.try_recv() {
+                        request = newer;
+                    }
+                    for (index, path, size_px) in request.jobs {
+                        match prismic_bga::load_image_resized(&path, size_px) {
+                            Ok(image) => {
+                                let loaded = LoadedImage {
+                                    generation: request.generation,
+                                    index,
+                                    image,
+                                };
+                                if result_sender.send(loaded).is_err() {
+                                    return;
+                                }
+                            }
+                            Err(error) => log::info!("{}: {error}", path.display()),
+                        }
+                    }
+                }
+            });
+        let worker = match worker {
+            Ok(worker) => Some(worker),
+            Err(error) => {
+                log::warn!("failed to start the select image thread: {error}");
+                None
+            }
+        };
+        Self {
+            requests: worker.as_ref().map(|_| requests),
+            results,
+            generation: 0,
+            worker,
+        }
+    }
+
+    fn request(&mut self, jobs: Vec<(usize, PathBuf, [u32; 2])>) {
+        self.generation += 1;
+        if let Some(requests) = &self.requests {
+            let _ = requests.send(LoadRequest {
+                generation: self.generation,
+                jobs,
+            });
+        }
+    }
+
+    /// 지금 요청의 결과만 돌려준다.
+    fn poll(&mut self) -> Option<LoadedImage> {
+        while let Ok(loaded) = self.results.try_recv() {
+            if loaded.generation == self.generation {
+                return Some(loaded);
+            }
+        }
+        None
+    }
+}
+
+impl Drop for SystemImageLoader {
+    fn drop(&mut self) {
+        self.requests = None;
+        if let Some(worker) = self.worker.take()
+            && worker.join().is_err()
+        {
+            log::error!("select image thread panicked");
+        }
+    }
+}

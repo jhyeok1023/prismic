@@ -104,10 +104,13 @@ fn entry(path: &str, title: &str, difficulty: Difficulty, level: u8) -> ChartEnt
         title: title.to_owned(),
         subtitle: None,
         artist: None,
+        sub_artist: None,
         genre: None,
         play_level: Some(level),
         difficulty,
         initial_bpm: 120.0,
+        stage_file: None,
+        banner: None,
     }
 }
 

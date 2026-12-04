@@ -11,10 +11,10 @@ use iced::widget::{
 };
 use iced::{Element, Font, Length, Size, Task};
 use prismic_config::{
-    Config, PresentModeSetting, QUANTUM_FRAME_CHOICES, Resolution, STANDARD_RESOLUTIONS,
+    Config, PresentModeSetting, QUANTUM_FRAME_CHOICES, Resolution, STANDARD_RESOLUTIONS, ScreenSkin,
 };
 
-use skins::SkinEntry;
+use skins::{Screen, SkinEntry};
 
 const WINDOW_TITLE: &str = "prismic launcher";
 const WINDOW_SIZE: Size = Size::new(640.0, 560.0);
@@ -86,9 +86,18 @@ impl Tab {
 enum Message {
     TabSelected(Tab),
     SkinsScanned(Vec<SkinEntry>),
-    SkinSelected(SkinChoice),
-    SkinOptionSelected { title: String, label_index: usize },
-    SkinFileSelected { title: String, name: String },
+    ThemeSelected(String),
+    SkinSelected(Screen, SkinChoice),
+    SkinOptionSelected {
+        screen: Screen,
+        title: String,
+        label_index: usize,
+    },
+    SkinFileSelected {
+        screen: Screen,
+        title: String,
+        name: String,
+    },
     AddBmsFolders,
     BmsFoldersPicked(Vec<PathBuf>),
     RemoveBmsFolder(usize),
@@ -145,13 +154,29 @@ impl Launcher {
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::TabSelected(tab) => self.tab = tab,
-            Message::SkinsScanned(skins) => self.skins = SkinList::Ready(skins),
-            Message::SkinSelected(choice) => self.select_skin(choice),
-            Message::SkinOptionSelected { title, label_index } => {
-                self.config.skin.option_choices.insert(title, label_index);
+            Message::SkinsScanned(skins) => {
+                self.skins = SkinList::Ready(skins);
+                self.fill_empty_screens();
             }
-            Message::SkinFileSelected { title, name } => {
-                self.config.skin.file_choices.insert(title, name);
+            Message::ThemeSelected(theme) => self.select_theme(theme),
+            Message::SkinSelected(screen, choice) => self.select_skin(screen, choice.index),
+            Message::SkinOptionSelected {
+                screen,
+                title,
+                label_index,
+            } => {
+                screen_skin_mut(&mut self.config, screen)
+                    .options
+                    .insert(title, label_index);
+            }
+            Message::SkinFileSelected {
+                screen,
+                title,
+                name,
+            } => {
+                screen_skin_mut(&mut self.config, screen)
+                    .files
+                    .insert(title, name);
             }
             Message::AddBmsFolders => {
                 return Task::perform(pick_folders(), Message::BmsFoldersPicked);
@@ -198,20 +223,61 @@ impl Launcher {
         Task::none()
     }
 
-    /// 스킨을 바꾸면 이전 스킨의 옵션 선택은 의미가 없으므로 지운다.
-    fn select_skin(&mut self, choice: SkinChoice) {
+    /// 테마를 바꾸면 화면마다 그 테마의 첫 스킨을 고른다. 그 화면의 스킨이 테마에 없으면 비운다.
+    fn select_theme(&mut self, theme: String) {
         let SkinList::Ready(skins) = &self.skins else {
             return;
         };
-        let Some(skin) = skins.get(choice.index) else {
-            return;
-        };
-        if self.config.skin.play_skin.as_ref() == Some(&skin.relative_path) {
+        if self.config.skin.theme.as_ref() == Some(&theme) {
             return;
         }
-        self.config.skin.play_skin = Some(skin.relative_path.clone());
-        self.config.skin.option_choices.clear();
-        self.config.skin.file_choices.clear();
+        let firsts: Vec<(Screen, Option<PathBuf>)> = Screen::ALL
+            .iter()
+            .map(|&screen| (screen, first_skin_of(skins, &theme, screen)))
+            .collect();
+        self.config.skin.theme = Some(theme);
+        for (screen, path) in firsts {
+            *screen_skin_mut(&mut self.config, screen) = ScreenSkin {
+                path,
+                ..ScreenSkin::default()
+            };
+        }
+    }
+
+    /// 옛 설정(`play_skin`만 있음)을 옮기면 테마는 채워지지만 다른 화면의 스킨은 비어 있다.
+    /// 같은 테마를 다시 고르면 `select_theme`이 아무것도 하지 않으므로, 스캔이 끝날 때 빈 화면만 채운다.
+    fn fill_empty_screens(&mut self) {
+        let SkinList::Ready(skins) = &self.skins else {
+            return;
+        };
+        let Some(theme) = self.config.skin.theme.clone() else {
+            return;
+        };
+        for screen in Screen::ALL {
+            let first = first_skin_of(skins, &theme, screen);
+            let current = screen_skin_mut(&mut self.config, screen);
+            if current.path.is_none() {
+                current.path = first;
+            }
+        }
+    }
+
+    /// 스킨을 바꾸면 이전 스킨의 옵션 선택은 의미가 없으므로 지운다.
+    fn select_skin(&mut self, screen: Screen, index: usize) {
+        let SkinList::Ready(skins) = &self.skins else {
+            return;
+        };
+        let Some(skin) = skins.get(index) else {
+            return;
+        };
+        let current = screen_skin_mut(&mut self.config, screen);
+        if current.path.as_ref() == Some(&skin.relative_path) {
+            return;
+        }
+        *current = ScreenSkin {
+            path: Some(skin.relative_path.clone()),
+            ..ScreenSkin::default()
+        };
     }
 
     fn save(&self) -> Result<PathBuf, String> {
@@ -284,43 +350,75 @@ impl Launcher {
         let SkinList::Ready(skins) = &self.skins else {
             return text("스킨 폴더를 읽는 중...").into();
         };
-        if skins.is_empty() {
+        let themes = skins::themes(skins);
+        if themes.is_empty() {
             let skins_dir = self
                 .paths
                 .as_ref()
                 .map(|paths| paths.skins_dir.display().to_string())
                 .unwrap_or_default();
-            return text(format!("{skins_dir}에서 7K 플레이 스킨을 찾지 못함")).into();
+            return text(format!("{skins_dir}에서 스킨 테마를 찾지 못함")).into();
         }
-        let choices: Vec<SkinChoice> = skins
-            .iter()
-            .enumerate()
-            .map(|(index, skin)| SkinChoice::new(index, skin))
-            .collect();
-        let selected_index = self
-            .config
-            .skin
-            .play_skin
-            .as_ref()
-            .and_then(|path| skins.iter().position(|skin| &skin.relative_path == path));
-        let selected = selected_index.map(|index| choices[index].clone());
+        let theme = self.config.skin.theme.clone();
         let mut content = column![labeled(
-            "플레이 스킨",
-            pick_list(choices, selected, Message::SkinSelected)
-                .placeholder("스킨 선택")
+            "테마",
+            pick_list(themes, theme.clone(), Message::ThemeSelected)
+                .placeholder("테마 선택")
                 .width(Length::Fill),
         )]
         .spacing(SPACING);
+        let Some(theme) = theme else {
+            return content.into();
+        };
+        for screen in Screen::ALL {
+            content = content.push(rule::horizontal(1));
+            content = content.push(self.screen_skin_view(skins, &theme, screen));
+        }
+        content.into()
+    }
 
-        match (selected_index, &self.config.skin.play_skin) {
+    fn screen_skin_view<'a>(
+        &self,
+        skins: &'a [SkinEntry],
+        theme: &str,
+        screen: Screen,
+    ) -> Element<'a, Message> {
+        let choices: Vec<SkinChoice> = skins
+            .iter()
+            .enumerate()
+            .filter(|(_, skin)| skin.screen == screen && skin.theme.as_deref() == Some(theme))
+            .map(|(index, skin)| SkinChoice::new(index, skin))
+            .collect();
+        let configured = &screen_skin(&self.config, screen).path;
+        let selected_index = configured.as_ref().and_then(|path| {
+            skins
+                .iter()
+                .position(|skin| skin.screen == screen && &skin.relative_path == path)
+        });
+        let selected = selected_index
+            .and_then(|index| choices.iter().find(|choice| choice.index == index).cloned());
+        let label = format!("{} 스킨", screen.label());
+        if choices.is_empty() && selected.is_none() {
+            return labeled(&label, text("이 테마에 없음"));
+        }
+        let mut content = column![labeled(
+            &label,
+            pick_list(choices, selected, move |choice| Message::SkinSelected(
+                screen, choice
+            ))
+            .placeholder("스킨 선택")
+            .width(Length::Fill),
+        )]
+        .spacing(SPACING);
+        match (selected_index, configured) {
             (Some(index), _) => {
                 let skin = &skins[index];
                 content = content.push(text(skin.relative_path.display().to_string()).size(12));
                 for option in &skin.custom_options {
-                    content = content.push(self.custom_option_view(option));
+                    content = content.push(self.custom_option_view(screen, option));
                 }
                 for file in &skin.custom_files {
-                    content = content.push(self.custom_file_view(file));
+                    content = content.push(self.custom_file_view(screen, file));
                 }
             }
             (None, Some(missing)) => {
@@ -336,6 +434,7 @@ impl Launcher {
 
     fn custom_option_view<'a>(
         &self,
+        screen: Screen,
         option: &'a prismic_skin::CustomOption,
     ) -> Element<'a, Message> {
         let choices: Vec<LabelChoice> = option
@@ -348,10 +447,8 @@ impl Launcher {
             })
             .collect();
         // 선택이 없거나 범위 밖이면 스킨 로더가 첫 라벨을 쓴다(`prismic_skin::SkinSettings`).
-        let selected_index = self
-            .config
-            .skin
-            .option_choices
+        let selected_index = screen_skin(&self.config, screen)
+            .options
             .get(&option.title)
             .copied()
             .filter(|index| *index < choices.len())
@@ -362,6 +459,7 @@ impl Launcher {
             &option.title,
             pick_list(choices, selected, move |choice: LabelChoice| {
                 Message::SkinOptionSelected {
+                    screen,
                     title: title.clone(),
                     label_index: choice.index,
                 }
@@ -370,15 +468,17 @@ impl Launcher {
         )
     }
 
-    fn custom_file_view<'a>(&self, file: &'a skins::CustomFileEntry) -> Element<'a, Message> {
+    fn custom_file_view<'a>(
+        &self,
+        screen: Screen,
+        file: &'a skins::CustomFileEntry,
+    ) -> Element<'a, Message> {
         if file.candidates.is_empty() {
             return labeled(&file.title, text("고를 파일 없음"));
         }
         // 선택이 없으면 스킨 로더가 기본 이름, 그다음 정렬 첫 파일을 쓴다.
-        let current = self
-            .config
-            .skin
-            .file_choices
+        let current = screen_skin(&self.config, screen)
+            .files
             .get(&file.title)
             .or(file.default_name.as_ref());
         let selected = current
@@ -394,6 +494,7 @@ impl Launcher {
             &file.title,
             pick_list(file.candidates.as_slice(), selected, move |name: String| {
                 Message::SkinFileSelected {
+                    screen,
                     title: title.clone(),
                     name,
                 }
@@ -537,6 +638,20 @@ impl Launcher {
     }
 }
 
+fn screen_skin(config: &Config, screen: Screen) -> &ScreenSkin {
+    match screen {
+        Screen::Play => &config.skin.play,
+        Screen::Select => &config.skin.select,
+    }
+}
+
+fn screen_skin_mut(config: &mut Config, screen: Screen) -> &mut ScreenSkin {
+    match screen {
+        Screen::Play => &mut config.skin.play,
+        Screen::Select => &mut config.skin.select,
+    }
+}
+
 fn labeled<'a>(label: &str, control: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     row![
         text(label.to_owned()).width(LABEL_WIDTH),
@@ -566,6 +681,13 @@ fn add_new_folders(folders: &mut Vec<PathBuf>, picked: Vec<PathBuf>) -> AddedFol
         }
     }
     AddedFolders { added, skipped }
+}
+
+fn first_skin_of(skins: &[SkinEntry], theme: &str, screen: Screen) -> Option<PathBuf> {
+    skins
+        .iter()
+        .find(|skin| skin.screen == screen && skin.theme.as_deref() == Some(theme))
+        .map(|skin| skin.relative_path.clone())
 }
 
 fn launcher_paths() -> std::io::Result<LauncherPaths> {
