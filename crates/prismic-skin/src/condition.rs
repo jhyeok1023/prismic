@@ -18,7 +18,7 @@ pub(crate) struct OpTable {
 
 impl OpTable {
     /// 음수 op는 부정이다(beatoraja `LR2SkinLoader.isConditionEnabled`). 0은 조건 없음.
-    fn is_enabled(&mut self, op: i32) -> bool {
+    pub(crate) fn is_enabled(&mut self, op: i32) -> bool {
         if op == 0 {
             return true;
         }

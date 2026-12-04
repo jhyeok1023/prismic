@@ -7,7 +7,7 @@ use std::marker::PhantomData;
 use std::mem::{offset_of, size_of};
 use std::ptr;
 
-use prismic_render::{SpriteInstance, SpriteList};
+use prismic_render::{SpriteBlend, SpriteInstance, SpriteList};
 use sdl3::sys::gpu::*;
 use sdl3::sys::pixels::SDL_FColor;
 use sdl3::sys::video::SDL_Window;
@@ -22,6 +22,7 @@ const FRAGMENT_SHADER_SAMPLER_COUNT: u32 = 1;
 const FRAMES_IN_FLIGHT: u32 = 1;
 const QUAD_VERTEX_COUNT: u32 = 4;
 const BYTES_PER_PIXEL: u32 = 4;
+const BLEND_COUNT: usize = 2;
 const CLEAR_COLOR: SDL_FColor = SDL_FColor {
     r: 0.0,
     g: 0.0,
@@ -102,7 +103,8 @@ pub struct SpriteRenderer<'w> {
     device: *mut SDL_GPUDevice,
     window: *mut SDL_Window,
     window_claimed: bool,
-    pipeline: *mut SDL_GPUGraphicsPipeline,
+    /// `pipeline_index(blend)` 순서.
+    pipelines: [*mut SDL_GPUGraphicsPipeline; BLEND_COUNT],
     sampler: *mut SDL_GPUSampler,
     /// `images`와 같은 인덱스. 없는 이미지는 null이다.
     textures: Vec<*mut SDL_GPUTexture>,
@@ -137,7 +139,7 @@ impl<'w> SpriteRenderer<'w> {
             device,
             window: window.raw(),
             window_claimed: false,
-            pipeline: ptr::null_mut(),
+            pipelines: [ptr::null_mut(); BLEND_COUNT],
             sampler: ptr::null_mut(),
             textures: Vec::with_capacity(images.len()),
             instance_buffer: ptr::null_mut(),
@@ -159,7 +161,9 @@ impl<'w> SpriteRenderer<'w> {
         if !unsafe { SDL_SetGPUAllowedFramesInFlight(device, FRAMES_IN_FLIGHT) } {
             return Err(GpuError::from_sdl("SDL_SetGPUAllowedFramesInFlight"));
         }
-        renderer.pipeline = renderer.create_pipeline()?;
+        for blend in [SpriteBlend::Alpha, SpriteBlend::Additive] {
+            renderer.pipelines[pipeline_index(blend)] = renderer.create_pipeline(blend)?;
+        }
         renderer.sampler = renderer.create_sampler()?;
         renderer.create_instance_buffers()?;
         for image in images {
@@ -258,7 +262,6 @@ impl<'w> SpriteRenderer<'w> {
         // Projection은 repr(C)이고 셰이더의 std140 블록과 크기·배치가 같다.
         unsafe {
             SDL_SetGPUViewport(render_pass, &viewport);
-            SDL_BindGPUGraphicsPipeline(render_pass, self.pipeline);
             SDL_BindGPUVertexBuffers(render_pass, 0, &instance_binding, 1);
             SDL_PushGPUVertexUniformData(
                 command_buffer,
@@ -267,6 +270,7 @@ impl<'w> SpriteRenderer<'w> {
                 size_of::<Projection>() as u32,
             );
         }
+        let mut bound_blend = None;
         for batch in sprites.batches() {
             let Some(&texture) = self.textures.get(batch.image) else {
                 continue;
@@ -275,6 +279,16 @@ impl<'w> SpriteRenderer<'w> {
             let count = (batch.instance_count as usize).min(instance_count.saturating_sub(first));
             if texture.is_null() || count == 0 {
                 continue;
+            }
+            if bound_blend != Some(batch.blend) {
+                // SAFETY: render_pass는 진행 중이고 파이프라인은 이 장치에서 만든 살아 있는 객체다.
+                unsafe {
+                    SDL_BindGPUGraphicsPipeline(
+                        render_pass,
+                        self.pipelines[pipeline_index(batch.blend)],
+                    );
+                }
+                bound_blend = Some(batch.blend);
             }
             let binding = SDL_GPUTextureSamplerBinding {
                 texture,
@@ -366,7 +380,10 @@ impl<'w> SpriteRenderer<'w> {
         Ok(shader)
     }
 
-    fn create_pipeline(&self) -> Result<*mut SDL_GPUGraphicsPipeline, GpuError> {
+    fn create_pipeline(
+        &self,
+        blend: SpriteBlend,
+    ) -> Result<*mut SDL_GPUGraphicsPipeline, GpuError> {
         let vertex_shader = self.create_shader(
             VERTEX_SHADER_SPIRV,
             SDL_GPU_SHADERSTAGE_VERTEX,
@@ -406,14 +423,32 @@ impl<'w> SpriteRenderer<'w> {
                 format: SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,
                 offset: offset_of!(SpriteInstance, uv) as u32,
             },
+            SDL_GPUVertexAttribute {
+                location: 2,
+                buffer_slot: 0,
+                format: SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,
+                offset: offset_of!(SpriteInstance, color) as u32,
+            },
+            SDL_GPUVertexAttribute {
+                location: 3,
+                buffer_slot: 0,
+                format: SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,
+                offset: offset_of!(SpriteInstance, rotation) as u32,
+            },
         ];
-        // LR2 스킨 이미지는 premultiplied가 아닌 일반 알파다.
+        // LR2 스킨 이미지는 premultiplied가 아닌 일반 알파다. 가산은 beatoraja `SkinObjectRenderer`의
+        // blend 2(GL_SRC_ALPHA, GL_ONE)와 같다.
+        // https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/Skin.java
+        let dst_color_blendfactor = match blend {
+            SpriteBlend::Alpha => SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+            SpriteBlend::Additive => SDL_GPU_BLENDFACTOR_ONE,
+        };
         let color_target = SDL_GPUColorTargetDescription {
             // SAFETY: device와 window는 유효하고 window는 이미 붙어 있다.
             format: unsafe { SDL_GetGPUSwapchainTextureFormat(self.device, self.window) },
             blend_state: SDL_GPUColorTargetBlendState {
                 src_color_blendfactor: SDL_GPU_BLENDFACTOR_SRC_ALPHA,
-                dst_color_blendfactor: SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+                dst_color_blendfactor,
                 color_blend_op: SDL_GPU_BLENDOP_ADD,
                 src_alpha_blendfactor: SDL_GPU_BLENDFACTOR_ONE,
                 dst_alpha_blendfactor: SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
@@ -527,7 +562,7 @@ impl<'w> SpriteRenderer<'w> {
             return;
         }
         // SAFETY: mapped는 size_bytes 이상 쓸 수 있는 영역이고 instances와 겹치지 않는다.
-        // SpriteInstance는 repr(C)의 f32 배열이라 바이트 복사가 그대로 정점 데이터가 된다.
+        // SpriteInstance는 repr(C)의 f32 배열들이라 바이트 복사가 그대로 정점 데이터가 된다.
         unsafe {
             ptr::copy_nonoverlapping(
                 instances.as_ptr().cast::<u8>(),
@@ -695,6 +730,13 @@ impl<'w> SpriteRenderer<'w> {
     }
 }
 
+fn pipeline_index(blend: SpriteBlend) -> usize {
+    match blend {
+        SpriteBlend::Alpha => 0,
+        SpriteBlend::Additive => 1,
+    }
+}
+
 impl Drop for SpriteRenderer<'_> {
     fn drop(&mut self) {
         // SAFETY: 모든 핸들은 이 장치에서 만들었고 null이 아닌 것만 한 번씩 해제한다.
@@ -716,8 +758,10 @@ impl Drop for SpriteRenderer<'_> {
             if !self.instance_transfer_buffer.is_null() {
                 SDL_ReleaseGPUTransferBuffer(self.device, self.instance_transfer_buffer);
             }
-            if !self.pipeline.is_null() {
-                SDL_ReleaseGPUGraphicsPipeline(self.device, self.pipeline);
+            for &pipeline in &self.pipelines {
+                if !pipeline.is_null() {
+                    SDL_ReleaseGPUGraphicsPipeline(self.device, pipeline);
+                }
             }
             if self.window_claimed {
                 SDL_ReleaseWindowFromGPUDevice(self.device, self.window);

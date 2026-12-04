@@ -6,3 +6,4 @@ edition = "2024"
 [dependencies]
 prismic-bms = { path = "../prismic-bms" }
 prismic-skin = { path = "../prismic-skin" }
+log = "0.4"

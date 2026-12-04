@@ -45,6 +45,7 @@
 - IIDX에 없는 BMS 기능(지뢰 노트 등)만 BMS 플레이어 관례를 따른다.
 - IIDX 판정 윈도우 같은 수치는 공식 자료가 없다. 실측 자료를 근거로 쓰고, 그 출처를 주석에 적는다.
 - 판정 폭은 IIDX 고정값을 쓰고 `#RANK`·`#DEFEXRANK`는 무시한다. 게이지 회복량은 `#TOTAL`로 정한다.
+- 게이지는 IIDX NORMAL만 구현한다. PGREAT·GREAT 회복량은 `#TOTAL ÷ 노트 수`이고, 노트 수는 CN을 시작과 끝 2개로 센다. `#TOTAL`이 없으면 IIDX 식 `7.605×N÷(0.01×N+6.5)`을 쓴다. 하한은 2%다(IIDX 자료가 없어 사용자가 정함).
 - `#LNTYPE 1`·`#LNOBJ` 롱노트는 CN으로 처리한다. 스크래치 레인 롱노트도 CN이다(BSS 아님).
 - IIDX 자료가 없는 판정 세부 규칙(공POOR 범위, 판정 대상 노트 선택, 빈 곳을 누를 때 키음)은 beatoraja 관례를 따르고 해당 위치를 주석에 링크한다.
 
@@ -79,6 +80,10 @@
 - present mode 기본값은 VSYNC이고, 지원하지 않는 모드를 요청하면 VSYNC로 돌아간다. frames in flight는 1이다.
 - 화면 시각은 swapchain 텍스처를 받은 직후 MONOTONIC으로 재고 믹서 시계 스냅샷으로 차트 시각으로 바꾼다. swapchain을 받은 뒤 화면에 나오기까지의 지연(컴포지터 포함)은 재지 않고 일정하다고 보고 디스플레이 오프셋으로 보정한다. SDL이 실제 표시 시각(`wp_presentation`)을 알려주지 않기 때문이다.
 - 노트 y는 시각이 아니라 beat로 정한다(스크롤 속도가 BPM에 비례하고 STOP 동안 멈춘다). 레인 전체 길이 = 녹색 숫자 ÷ 600초 동안 곡 시작 BPM으로 진행하는 beat 수다. 위치 계산(`prismic-render`)은 SDL에 의존하지 않는다.
+- 스킨 런타임(LR2 타이머, 플레이 중 op, DST 보간, 판정 문자·콤보·게이지 그리기)은 `prismic-render`의 `skin_state`·`skin_draw` 모듈에 둔다. DST 해석은 beatoraja `SkinObject`를 따른다(docs/adr/0003-skin-runtime-in-prismic-render.md).
+- 스킨 타이머는 디스플레이 시각과 같은 차트 시각 축에 둔다. READY(40)는 차트 시각 −max(시작 대기, `#PLAYSTART`), PLAY(41)는 차트 시각 0이다.
+- DST 그리기 조건 op는 로드 때 평가해 거짓이면 오브젝트를 버리고, 플레이 중에 바뀌는 op(`prismic_skin::ops`)만 남긴다.
+- 입력 스레드는 판정 결과와 레인 누름·뗌을 같은 SPSC 큐(`PlayEvent`)로 메인 스레드에 보낸다. 메인 스레드는 이것으로 점수·게이지·스킨 타이머를 갱신한다.
 
 ## 정하지 않은 구조
 

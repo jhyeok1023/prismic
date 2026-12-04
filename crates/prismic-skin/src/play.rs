@@ -1,14 +1,18 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use crate::condition::OpTable;
 use crate::csv::Line;
 use crate::element::{Destination, Element, Source, parse_destination, parse_source};
 use crate::header::SkinHeader;
 use crate::image::{SkinImage, load_image};
+use crate::ops::is_runtime_op;
 use crate::path::PathResolver;
 
 /// 스크래치 1 + 건반 7.
 pub const LANE_COUNT: usize = 8;
+/// `NowJudge`가 그리는 판정 종류 수: PGREAT, GREAT, GOOD, BAD, POOR, 空POOR.
+pub const JUDGMENT_KIND_COUNT: usize = 6;
 
 /// 레인 하나의 노트 그림. 각 칸은 스킨에서 처음 정의된 것만 쓴다(beatoraja `LR2PlaySkinLoader`와 같음).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -42,15 +46,48 @@ pub struct GrooveGauge {
     pub anim_cycle_ms: i32,
 }
 
+/// 숫자 정렬. 자릿수(`digits`)보다 짧은 수의 빈 자리를 어디에 둘지 정한다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumberAlign {
+    /// 빈 자리를 오른쪽에 둔다.
+    Left,
+    /// 빈 자리를 왼쪽에 둔다.
+    Right,
+    /// 빈 자리를 양쪽에 반씩 둔다.
+    Center,
+}
+
+/// `#SRC_NOWCOMBO_1P` 숫자. 소스 이미지 한 행이 숫자 0~9(11칸이면 + 빈칸)이고, 행은 애니메이션 프레임이다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComboNumber {
+    /// DST 좌표는 판정 문자의 왼쪽 아래 모서리 기준 상대 좌표다. `x`는 숫자 한 칸 기준 왼쪽 끝,
+    /// `y + h`가 판정 문자 바닥에서 아래쪽으로 떨어진 거리다.
+    pub element: Element,
+    pub digits: u32,
+    pub align: NumberAlign,
+    /// 숫자 칸 사이 간격(px).
+    pub space_px: i32,
+}
+
+/// 판정 문자와 콤보 숫자. 인덱스는 `JUDGMENT_KIND_COUNT` 순서(0 = PGREAT … 5 = 空POOR)다.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NowJudge {
+    pub judgments: [Option<Element>; JUDGMENT_KIND_COUNT],
+    pub combos: [Option<ComboNumber>; JUDGMENT_KIND_COUNT],
+    /// 콤보 숫자를 그릴 때 판정 문자를 숫자 길이의 절반만큼 왼쪽으로 민다.
+    pub shift_by_combo: bool,
+}
+
 /// 그리는 순서대로 나열한 스킨 오브젝트. LR2는 CSV에 나온 순서대로 그린다.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SkinObject {
     Image(Element),
-    /// 노트 레이어 자리. 그림은 `PlaySkin::lanes`에 있다.
+    /// 노트 레이어 자리. 마디선(`PlaySkin::bar_line`)을 먼저 그리고 노트(`PlaySkin::lanes`)를 그린다.
     Notes,
-    BarLine(Element),
     JudgeLine(Element),
     GrooveGauge(GrooveGauge),
+    /// 첫 `#SRC_NOWJUDGE_1P` 자리에 하나만 생긴다.
+    NowJudge(Box<NowJudge>),
 }
 
 /// 씬 타이머 값(ms). 커맨드가 없으면 0이다.
@@ -73,6 +110,8 @@ pub struct PlaySkin {
     pub objects: Vec<SkinObject>,
     /// 인덱스 0이 스크래치, 1~7이 1번~7번 건반이다.
     pub lanes: [LaneSprites; LANE_COUNT],
+    /// `#SRC_LINE` 0번(1P 마디선). DST는 판정선 위치에 놓인 마디선 하나의 자리다.
+    pub bar_line: Option<Element>,
 }
 
 enum ImageSlot {
@@ -99,6 +138,8 @@ enum LaneSlot {
 
 /// LR2 시스템 이미지(`gr` 100 이상: STAGEFILE, BANNER 등)의 시작 번호.
 const SYSTEM_IMAGE_BASE: i32 = 100;
+/// `#SRC_LINE`/`#DST_LINE`에서 1P 마디선 번호.
+const BAR_LINE_INDEX: i32 = 0;
 
 struct Assembler<'a> {
     resolver: &'a PathResolver<'a>,
@@ -106,7 +147,9 @@ struct Assembler<'a> {
     images: Vec<Option<SkinImage>>,
     objects: Vec<SkinObject>,
     current_object: Option<usize>,
+    now_judge_object: Option<usize>,
     lanes: [LaneSprites; LANE_COUNT],
+    bar_line: Option<Element>,
     scene_times: SceneTimes,
     unsupported: BTreeMap<String, usize>,
 }
@@ -115,6 +158,7 @@ pub(crate) fn assemble(
     header: SkinHeader,
     lines: &[Line],
     resolver: &PathResolver<'_>,
+    ops: &mut OpTable,
 ) -> PlaySkin {
     let mut assembler = Assembler {
         resolver,
@@ -122,7 +166,9 @@ pub(crate) fn assemble(
         images: Vec::new(),
         objects: Vec::new(),
         current_object: None,
+        now_judge_object: None,
         lanes: Default::default(),
+        bar_line: None,
         scene_times: SceneTimes::default(),
         unsupported: BTreeMap::new(),
     };
@@ -135,21 +181,78 @@ pub(crate) fn assemble(
     let objects = assembler
         .objects
         .into_iter()
-        .filter(|object| match object {
-            SkinObject::Notes => true,
-            SkinObject::Image(element)
-            | SkinObject::BarLine(element)
-            | SkinObject::JudgeLine(element) => !element.keyframes.is_empty(),
-            SkinObject::GrooveGauge(gauge) => !gauge.element.keyframes.is_empty(),
-        })
+        .filter_map(|object| finalize_object(object, ops))
         .collect();
+    let bar_line = assembler
+        .bar_line
+        .and_then(|element| finalize_element(element, ops));
     PlaySkin {
         header,
         scene_times: assembler.scene_times,
         images: assembler.images,
         objects,
         lanes: assembler.lanes,
+        bar_line,
     }
+}
+
+/// 그려질 수 없는 오브젝트(DST 없음, 로드 때 거짓인 op)는 버린다(beatoraja `Skin.prepare`와 같음).
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/Skin.java
+fn finalize_object(object: SkinObject, ops: &mut OpTable) -> Option<SkinObject> {
+    match object {
+        SkinObject::Notes => Some(SkinObject::Notes),
+        SkinObject::Image(element) => finalize_element(element, ops).map(SkinObject::Image),
+        SkinObject::JudgeLine(element) => finalize_element(element, ops).map(SkinObject::JudgeLine),
+        SkinObject::GrooveGauge(mut gauge) => {
+            gauge.element = finalize_element(gauge.element, ops)?;
+            Some(SkinObject::GrooveGauge(gauge))
+        }
+        SkinObject::NowJudge(mut now_judge) => {
+            for judgment in &mut now_judge.judgments {
+                *judgment = judgment
+                    .take()
+                    .and_then(|element| finalize_element(element, ops));
+            }
+            for combo in &mut now_judge.combos {
+                *combo = combo.take().and_then(|mut combo| {
+                    combo.element = finalize_element(combo.element, ops)?;
+                    Some(combo)
+                });
+            }
+            now_judge
+                .judgments
+                .iter()
+                .any(Option::is_some)
+                .then_some(SkinObject::NowJudge(now_judge))
+        }
+    }
+}
+
+/// 그리기 조건은 op가 하나라도 있는 첫 DST의 것만 쓴다(beatoraja `SkinObject.setDestination`).
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinObject.java
+fn finalize_element(mut element: Element, ops: &mut OpTable) -> Option<Element> {
+    let first_ops = element
+        .keyframes
+        .iter()
+        .map(|keyframe| keyframe.ops)
+        .find(|ops| ops.iter().any(|&op| op != 0))
+        .unwrap_or_default();
+    if element.keyframes.is_empty() {
+        return None;
+    }
+    let mut draw_ops = Vec::new();
+    for op in first_ops {
+        if op == 0 || draw_ops.contains(&op) {
+            continue;
+        }
+        if is_runtime_op(op) {
+            draw_ops.push(op);
+        } else if !ops.is_enabled(op) {
+            return None;
+        }
+    }
+    element.draw_ops = draw_ops;
+    Some(element)
 }
 
 impl Assembler<'_> {
@@ -180,21 +283,24 @@ impl Assembler<'_> {
                 self.images.push(None);
             }
             "SRC_IMAGE" => self.add_object(line, SkinObject::Image),
-            "SRC_LINE" => {
-                // 0번이 1P 레인 마디선이다. 나머지 번호(BPM·STOP 변화선 등)는 아직 쓰지 않는다.
-                if line.int(1) == 0 {
-                    self.add_object(line, SkinObject::BarLine);
-                } else {
-                    self.current_object = None;
-                    self.mark_unsupported("#SRC_LINE with index other than 0");
+            "SRC_LINE" => self.set_bar_line(line),
+            "DST_LINE" => {
+                if line.int(1) == BAR_LINE_INDEX
+                    && let Some(bar_line) = &mut self.bar_line
+                {
+                    bar_line.keyframes.push(parse_destination(line));
                 }
             }
             "SRC_JUDGELINE" => self.add_object(line, SkinObject::JudgeLine),
             "SRC_GROOVEGAUGE" => self.add_groove_gauge(line, false),
             "SRC_GROOVEGAUGE_EX" => self.add_groove_gauge(line, true),
-            "DST_IMAGE" | "DST_LINE" | "DST_JUDGELINE" | "DST_GROOVEGAUGE" => {
+            "DST_IMAGE" | "DST_JUDGELINE" | "DST_GROOVEGAUGE" => {
                 self.add_keyframe(line);
             }
+            "SRC_NOWJUDGE_1P" => self.set_now_judge_source(line),
+            "DST_NOWJUDGE_1P" => self.add_now_judge_keyframe(line),
+            "SRC_NOWCOMBO_1P" => self.set_now_combo_source(line),
+            "DST_NOWCOMBO_1P" => self.add_now_combo_keyframe(line),
             "SRC_NOTE" => self.set_lane_source(line, LaneSlot::Note),
             "SRC_MINE" => self.set_lane_source(line, LaneSlot::Mine),
             "SRC_LN_START" => self.set_lane_source(line, LaneSlot::LnStart),
@@ -267,10 +373,133 @@ impl Assembler<'_> {
         self.current_object = self.source(line).map(|source| {
             self.objects.push(make(Element {
                 source,
-                keyframes: Vec::new(),
+                ..Element::default()
             }));
             self.objects.len() - 1
         });
+    }
+
+    /// 0번이 1P 레인 마디선이다. 나머지 번호(BPM·STOP 변화선 등)는 아직 쓰지 않는다.
+    /// 같은 번호가 다시 나오면 이미지를 읽은 것만 앞의 것을 바꾼다(beatoraja `LR2PlaySkinLoader` SRC_LINE과 같음).
+    fn set_bar_line(&mut self, line: &Line) {
+        self.current_object = None;
+        if line.int(1) != BAR_LINE_INDEX {
+            self.mark_unsupported("#SRC_LINE with index other than 0");
+            return;
+        }
+        if let Some(source) = self.source(line) {
+            self.bar_line = Some(Element {
+                source,
+                ..Element::default()
+            });
+        }
+    }
+
+    /// LR2 판정 번호는 0 = 空POOR … 5 = PGREAT로 `NowJudge` 인덱스와 거꾸로다
+    /// (beatoraja `LR2PlaySkinLoader`의 `5 - values[1]`).
+    fn judgment_kind(&mut self, line: &Line) -> Option<usize> {
+        let kind = usize::try_from(line.int(1))
+            .ok()
+            .filter(|index| *index < JUDGMENT_KIND_COUNT)
+            .map(|index| JUDGMENT_KIND_COUNT - 1 - index);
+        if kind.is_none() {
+            self.mark_unsupported(&format!("#{} index outside 0..=5", line.command));
+        }
+        kind
+    }
+
+    fn now_judge_mut(&mut self) -> Option<&mut NowJudge> {
+        match self.objects.get_mut(self.now_judge_object?)? {
+            SkinObject::NowJudge(now_judge) => Some(now_judge),
+            _ => None,
+        }
+    }
+
+    /// 판정 오브젝트는 이미지를 읽은 첫 `#SRC_NOWJUDGE_1P` 자리에 생기고, 이 줄의 11번 열이 1이 아니면 콤보만큼 민다.
+    fn set_now_judge_source(&mut self, line: &Line) {
+        self.current_object = None;
+        let Some(kind) = self.judgment_kind(line) else {
+            return;
+        };
+        let Some(source) = self.source(line) else {
+            return;
+        };
+        if self.now_judge_object.is_none() {
+            self.objects.push(SkinObject::NowJudge(Box::new(NowJudge {
+                shift_by_combo: line.int(11) != 1,
+                ..NowJudge::default()
+            })));
+            self.now_judge_object = Some(self.objects.len() - 1);
+        }
+        if let Some(now_judge) = self.now_judge_mut() {
+            now_judge.judgments[kind] = Some(Element {
+                source,
+                ..Element::default()
+            });
+        }
+    }
+
+    fn add_now_judge_keyframe(&mut self, line: &Line) {
+        self.current_object = None;
+        let Some(kind) = self.judgment_kind(line) else {
+            return;
+        };
+        if let Some(element) = self
+            .now_judge_mut()
+            .and_then(|now_judge| now_judge.judgments[kind].as_mut())
+        {
+            element.keyframes.push(parse_destination(line));
+        }
+    }
+
+    /// 열 순서: `#SRC_NOWCOMBO_1P, index, gr, x, y, w, h, div_x, div_y, cycle, timer, num, align, keta, (zero), space`.
+    /// 정렬 1은 가운데로 본다(beatoraja `LR2PlaySkinLoader.setSrcNowCombo`의 `values[12] == 1 ? 2`).
+    fn set_now_combo_source(&mut self, line: &Line) {
+        self.current_object = None;
+        let Some(kind) = self.judgment_kind(line) else {
+            return;
+        };
+        if self.now_judge_object.is_none() {
+            log::warn!(
+                "{}:{}: #SRC_NOWCOMBO_1P before #SRC_NOWJUDGE_1P",
+                line.file.display(),
+                line.line_number
+            );
+            return;
+        }
+        let Some(source) = self.source(line) else {
+            return;
+        };
+        let align = match line.int(12) {
+            0 => NumberAlign::Left,
+            _ => NumberAlign::Center,
+        };
+        let digits = u32::try_from(line.int(13)).unwrap_or(0);
+        let space_px = line.int(15);
+        if let Some(now_judge) = self.now_judge_mut() {
+            now_judge.combos[kind] = Some(ComboNumber {
+                element: Element {
+                    source,
+                    ..Element::default()
+                },
+                digits,
+                align,
+                space_px,
+            });
+        }
+    }
+
+    fn add_now_combo_keyframe(&mut self, line: &Line) {
+        self.current_object = None;
+        let Some(kind) = self.judgment_kind(line) else {
+            return;
+        };
+        if let Some(combo) = self
+            .now_judge_mut()
+            .and_then(|now_judge| now_judge.combos[kind].as_mut())
+        {
+            combo.element.keyframes.push(parse_destination(line));
+        }
     }
 
     /// 추가 열은 beatoraja `LR2PlaySkinLoader`의 SRC_GROOVEGAUGE 처리와 같은 순서다:
@@ -281,7 +510,7 @@ impl Assembler<'_> {
             self.objects.push(SkinObject::GrooveGauge(GrooveGauge {
                 element: Element {
                     source,
-                    keyframes: Vec::new(),
+                    ..Element::default()
                 },
                 ex,
                 add_x: line.int(11),
@@ -304,7 +533,6 @@ impl Assembler<'_> {
         };
         let element = match (line.command.as_str(), object) {
             ("DST_IMAGE", SkinObject::Image(element))
-            | ("DST_LINE", SkinObject::BarLine(element))
             | ("DST_JUDGELINE", SkinObject::JudgeLine(element)) => element,
             ("DST_GROOVEGAUGE", SkinObject::GrooveGauge(gauge)) => &mut gauge.element,
             _ => {

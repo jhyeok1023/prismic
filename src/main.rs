@@ -10,6 +10,8 @@ use prismic_gpu::{ImageRgba8, PresentMode};
 use prismic_render::GreenNumber;
 use prismic_skin::{PlaySkin, SkinObject, SkinSettings, SystemOps, load_play_skin};
 
+mod skin_budget;
+
 mod window;
 
 const NANOS_PER_SECOND: i64 = 1_000_000_000;
@@ -22,8 +24,17 @@ const JUDGE_OFFSET_MS: i64 = 0;
 /// `true`면 노트 키음을 타임라인으로 재생하고 입력을 받지 않는다.
 const AUTOPLAY: bool = false;
 const PRESENT_MODE: PresentMode = PresentMode::Vsync;
-/// 한 프레임에 그리는 최대 스프라이트 수. 노트 하나는 최대 3개(LN 몸통·시작·끝)다.
-const SPRITE_CAPACITY: usize = 4096;
+/// 한 프레임에 노트와 마디선에 쓰는 최대 스프라이트 수. 노트 하나는 최대 3개(LN 몸통·시작·끝)다.
+/// 스킨 오브젝트 몫은 `skin_budget::sprite_capacity`가 더한다.
+const NOTE_SPRITE_CAPACITY: usize = 4096;
+// 로드 때 참으로 두는 LR2 시스템 op. 번호는 beatoraja `SkinProperty`와 같다.
+// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinProperty.java
+const OPTION_AUTOPLAY_OFF: i32 = 32;
+const OPTION_AUTOPLAY_ON: i32 = 33;
+/// 차트와 키음을 다 읽은 뒤에 창을 띄우므로 플레이 화면은 항상 로드가 끝난 상태다.
+const OPTION_LOADED: i32 = 81;
+/// IIDX NORMAL 게이지만 구현했다.
+const OPTION_GAUGE_GROOVE: i32 = 42;
 
 fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
@@ -109,11 +120,21 @@ fn load_and_report_skin(
         .unwrap_or_default();
     let skins_root = exe_dir.join(SKINS_DIR_NAME);
     let started = Instant::now();
+    let autoplay_op = if AUTOPLAY {
+        OPTION_AUTOPLAY_ON
+    } else {
+        OPTION_AUTOPLAY_OFF
+    };
+    let system_ops = SystemOps {
+        enabled: [autoplay_op, OPTION_LOADED, OPTION_GAUGE_GROOVE]
+            .into_iter()
+            .collect(),
+    };
     let skin = load_play_skin(
         skin_path,
         &skins_root,
         &SkinSettings::default(),
-        &SystemOps::default(),
+        &system_ops,
     )?;
     print_skin_summary(&skin, started.elapsed().as_secs_f64());
     Ok(skin)
@@ -180,10 +201,11 @@ fn print_skin_summary(skin: &PlaySkin, load_sec: f64) {
         skin.objects.iter().filter(|object| matches(object)).count()
     };
     println!(
-        "  bar line {}, judge line {}, groove gauge {}, images {}",
-        count(|object| matches!(object, SkinObject::BarLine(_))),
+        "  bar line {}, judge line {}, groove gauge {}, now judge {}, images {}",
+        if skin.bar_line.is_some() { 1 } else { 0 },
         count(|object| matches!(object, SkinObject::JudgeLine(_))),
         count(|object| matches!(object, SkinObject::GrooveGauge(_))),
+        count(|object| matches!(object, SkinObject::NowJudge(_))),
         count(|object| matches!(object, SkinObject::Image(_))),
     );
 }
@@ -232,11 +254,14 @@ mod playback {
         ClockSnapshot, KeysoundBank, MixerCommand, MixerConfig, MixerControl, MixerInput,
         REQUESTED_QUANTUM_FRAMES, TimelineEvent, chart_ns_from_frame, create_mixer,
     };
-    use prismic_bms::{Chart, NoteKind};
+    use prismic_bms::{Chart, Lane, NoteKind};
     use prismic_input::{DEFAULT_KEYBOARD_BINDINGS, EvdevInput, LaneEvent};
-    use prismic_judge::{Judge, JudgeEvent, Judgment, NotePart, ScoreBoard};
+    use prismic_judge::{GrooveGauge, Judge, JudgeEvent, Judgment, NotePart, ScoreBoard};
     use prismic_pipewire::{PlaybackStream, monotonic_now_ns};
-    use prismic_render::{NoteLayout, NoteProgress, ScrollMap, SpriteList, visible_beats};
+    use prismic_render::{
+        GaugeScale, NoteProgress, RecentJudge, ScrollMap, SkinRenderer, SkinState, SpriteList,
+        visible_beats,
+    };
     use prismic_skin::PlaySkin;
 
     use crate::window::Scene;
@@ -246,8 +271,24 @@ mod playback {
     const NANOS_PER_MILLI: i64 = 1_000_000;
     /// 판정 마감이 멀어도 이 간격마다 깨어나 종료 플래그를 본다.
     const MAX_INPUT_WAIT: Duration = Duration::from_millis(20);
-    /// 입력 스레드 → 메인 스레드 판정 결과 큐. 메인이 한 프레임 동안 못 비워도 넘치지 않을 만큼 둔다.
-    const JUDGE_EVENT_QUEUE_CAPACITY: usize = 1024;
+    /// 입력 스레드 → 메인 스레드 판정 결과·키 입력 큐. 메인이 한 프레임 동안 못 비워도 넘치지 않을 만큼 둔다.
+    const PLAY_EVENT_QUEUE_CAPACITY: usize = 1024;
+    const GAUGE_SCALE: GaugeScale = GaugeScale {
+        clear_percent: GrooveGauge::CLEAR_PERCENT,
+        max_percent: GrooveGauge::MAX_PERCENT,
+    };
+
+    /// 입력 스레드가 메인 스레드로 보내는 것. 키 입력은 키빔 같은 스킨 타이머에 쓴다.
+    #[derive(Debug, Clone, Copy)]
+    enum PlayEvent {
+        Judge(JudgeEvent),
+        /// `time_ns`는 판정 오프셋을 더하지 않은 차트 시각이다.
+        Lane {
+            lane: Lane,
+            pressed: bool,
+            time_ns: i64,
+        },
+    }
 
     pub(crate) fn play(
         bank: KeysoundBank,
@@ -276,21 +317,34 @@ mod playback {
             }
         };
 
-        let (judge_events, judge_event_receiver) =
-            rtrb::RingBuffer::new(JUDGE_EVENT_QUEUE_CAPACITY);
+        let (play_events, play_event_receiver) = rtrb::RingBuffer::new(PLAY_EVENT_QUEUE_CAPACITY);
         let (start_sender, start_receiver) = mpsc::channel();
         let shared = InputShared {
             stop: AtomicBool::new(false),
             judge_complete: AtomicBool::new(keyboard.is_none()),
-            dropped_judge_events: AtomicU64::new(0),
+            dropped_play_events: AtomicU64::new(0),
         };
+        let start_lead_ns = skin.map_or(START_LEAD_NS, |skin| {
+            START_LEAD_NS.max(i64::from(skin.scene_times.play_start_ms) * NANOS_PER_MILLI)
+        });
+        let last_note_end_ns = chart
+            .notes
+            .iter()
+            .map(|note| match note.kind {
+                NoteKind::Long { end_time_ns, .. } => end_time_ns,
+                NoteKind::Normal | NoteKind::Mine { .. } => note.time_ns,
+            })
+            .max()
+            .unwrap_or(0);
+        let scroll = ScrollMap::new(&chart.timing);
+        let gauge = GrooveGauge::new(chart);
 
         let (window_result, scene_failed, score, counters) = std::thread::scope(|scope| {
             if let Some(keyboard) = keyboard {
                 let input_thread = InputThread {
                     keyboard,
                     mixer: mixer_input,
-                    judge_events,
+                    play_events,
                     shared: &shared,
                 };
                 scope.spawn(move || {
@@ -303,17 +357,31 @@ mod playback {
             let mut scene = PlayScene {
                 control,
                 chart,
-                scroll: ScrollMap::new(&chart.timing),
-                layout: skin.map(|skin| {
-                    NoteLayout::new(
+                skin: skin.map(|skin| {
+                    let bar_line_beats = chart
+                        .bar_lines_ns
+                        .iter()
+                        .map(|&time_ns| scroll.beat_at(time_ns))
+                        .collect();
+                    SkinRenderer::new(
                         skin,
                         visible_beats(crate::GREEN_NUMBER, chart.meta.initial_bpm),
+                        bar_line_beats,
                     )
                 }),
+                skin_state: SkinState::new(
+                    -start_lead_ns,
+                    last_note_end_ns,
+                    gauge.value_percent(),
+                    GAUGE_SCALE,
+                ),
+                scroll,
+                start_lead_ns,
                 chart_zero_frame: None,
                 start_sender: Some(start_sender),
-                judge_events: judge_event_receiver,
+                play_events: play_event_receiver,
                 score: ScoreBoard::default(),
+                gauge,
                 progress: vec![NoteProgress::Pending; chart.notes.len()],
                 autoplay_cursor: 0,
                 judge_complete: &shared.judge_complete,
@@ -324,15 +392,15 @@ mod playback {
             let window_result = crate::window::run(
                 &assets,
                 crate::PRESENT_MODE,
-                crate::SPRITE_CAPACITY,
+                crate::skin_budget::sprite_capacity(skin, crate::NOTE_SPRITE_CAPACITY),
                 &mut scene,
             );
             shared.stop.store(true, Ordering::Release);
-            scene.drain_judge_events();
+            scene.drain_play_events();
             (
                 window_result,
                 scene.failed,
-                scene.score,
+                (scene.score, scene.gauge),
                 scene.control.counters(),
             )
         });
@@ -353,14 +421,19 @@ mod playback {
             counters.last_cycle_frames
         );
         if !crate::AUTOPLAY {
-            print_score(&score, shared.dropped_judge_events.load(Ordering::Relaxed));
+            let (score, gauge) = score;
+            print_score(
+                &score,
+                &gauge,
+                shared.dropped_play_events.load(Ordering::Relaxed),
+            );
         }
         ExitCode::SUCCESS
     }
 
-    fn print_score(score: &ScoreBoard, dropped_judge_events: u64) {
+    fn print_score(score: &ScoreBoard, gauge: &GrooveGauge, dropped_play_events: u64) {
         println!(
-            "PGREAT {} GREAT {} GOOD {} BAD {} POOR {} (empty POOR {}), max combo {}, EX score {}, dropped judge events {dropped_judge_events}",
+            "PGREAT {} GREAT {} GOOD {} BAD {} POOR {} (empty POOR {}), max combo {}, EX score {}, dropped play events {dropped_play_events}",
             score.count(Judgment::PGreat),
             score.count(Judgment::Great),
             score.count(Judgment::Good),
@@ -370,20 +443,25 @@ mod playback {
             score.max_combo(),
             score.ex_score(),
         );
+        println!(
+            "gauge {:.1}% ({})",
+            gauge.value_percent(),
+            if gauge.is_clear() { "CLEAR" } else { "FAILED" }
+        );
     }
 
     /// 입력 스레드와 메인 스레드가 같이 보는 상태.
     struct InputShared {
         stop: AtomicBool,
         judge_complete: AtomicBool,
-        dropped_judge_events: AtomicU64,
+        dropped_play_events: AtomicU64,
     }
 
     /// 입력을 받는 즉시 판정하고 키음을 예약한다. 게임 루프(vsync) 주기를 기다리지 않아 키음 지연이 프레임 길이에 묶이지 않는다.
     struct InputThread<'a> {
         keyboard: EvdevInput,
         mixer: MixerInput,
-        judge_events: rtrb::Producer<JudgeEvent>,
+        play_events: rtrb::Producer<PlayEvent>,
         shared: &'a InputShared,
     }
 
@@ -402,12 +480,12 @@ mod playback {
             let Self {
                 keyboard,
                 mixer,
-                judge_events,
+                play_events,
                 shared,
             } = &mut self;
-            let mut emit = |event: JudgeEvent| {
-                if judge_events.push(event).is_err() {
-                    shared.dropped_judge_events.fetch_add(1, Ordering::Relaxed);
+            let mut emit = |event: PlayEvent| {
+                if play_events.push(event).is_err() {
+                    shared.dropped_play_events.fetch_add(1, Ordering::Relaxed);
                 }
             };
             while !shared.stop.load(Ordering::Acquire) {
@@ -441,7 +519,7 @@ mod playback {
                 }
                 judge.advance(
                     judge_time_ns(&clock, mono_now_ns, chart_zero_frame),
-                    &mut emit,
+                    &mut |event| emit(PlayEvent::Judge(event)),
                 );
                 if judge.is_complete() {
                     shared.judge_complete.store(true, Ordering::Release);
@@ -450,11 +528,17 @@ mod playback {
         }
     }
 
-    /// CLOCK_MONOTONIC 입력 시각을 믹서 시계로 차트 시각에 옮기고 판정 오프셋을 더한다.
-    fn judge_time_ns(clock: &ClockSnapshot, mono_ns: i64, chart_zero_frame: u64) -> i64 {
+    /// CLOCK_MONOTONIC 입력 시각을 믹서 시계로 차트 시각에 옮긴다.
+    fn chart_time_ns(clock: &ClockSnapshot, mono_ns: i64, chart_zero_frame: u64) -> i64 {
         chart_ns_from_frame(clock.frame_at(mono_ns), chart_zero_frame)
-            + crate::JUDGE_OFFSET_MS * NANOS_PER_MILLI
     }
+
+    /// `chart_time_ns`에 판정 오프셋을 더한다.
+    fn judge_time_ns(clock: &ClockSnapshot, mono_ns: i64, chart_zero_frame: u64) -> i64 {
+        chart_time_ns(clock, mono_ns, chart_zero_frame) + JUDGE_OFFSET_NS
+    }
+
+    const JUDGE_OFFSET_NS: i64 = crate::JUDGE_OFFSET_MS * NANOS_PER_MILLI;
 
     fn handle_lane_event(
         judge: &mut Judge,
@@ -462,13 +546,20 @@ mod playback {
         clock: &ClockSnapshot,
         chart_zero_frame: u64,
         lane_event: LaneEvent,
-        emit: &mut impl FnMut(JudgeEvent),
+        emit: &mut impl FnMut(PlayEvent),
     ) {
-        let time_ns = judge_time_ns(clock, lane_event.time_ns, chart_zero_frame);
+        let chart_ns = chart_time_ns(clock, lane_event.time_ns, chart_zero_frame);
+        emit(PlayEvent::Lane {
+            lane: lane_event.lane,
+            pressed: lane_event.pressed,
+            time_ns: chart_ns,
+        });
+        let time_ns = chart_ns + JUDGE_OFFSET_NS;
+        let mut emit_judge = |event| emit(PlayEvent::Judge(event));
         let keysound = if lane_event.pressed {
-            judge.press(lane_event.lane, time_ns, emit)
+            judge.press(lane_event.lane, time_ns, &mut emit_judge)
         } else {
-            judge.release(lane_event.lane, time_ns, emit)
+            judge.release(lane_event.lane, time_ns, &mut emit_judge)
         };
         if let Some(keysound) = keysound {
             mixer.play_for_input(keysound.0, lane_event.time_ns);
@@ -479,12 +570,16 @@ mod playback {
         control: MixerControl,
         chart: &'a Chart,
         scroll: ScrollMap,
-        layout: Option<NoteLayout>,
+        skin: Option<SkinRenderer>,
+        skin_state: SkinState,
+        /// 창을 띄운 뒤 차트 시각 0까지의 시간. 스킨 `#PLAYSTART`(READY 연출)보다 짧지 않다.
+        start_lead_ns: i64,
         /// 창과 GPU 준비가 끝난 첫 프레임에 정한다. 준비 시간 때문에 곡 앞부분을 놓치지 않게 하려는 것이다.
         chart_zero_frame: Option<u64>,
         start_sender: Option<mpsc::Sender<u64>>,
-        judge_events: rtrb::Consumer<JudgeEvent>,
+        play_events: rtrb::Consumer<PlayEvent>,
         score: ScoreBoard,
+        gauge: GrooveGauge,
         progress: Vec<NoteProgress>,
         /// 오토플레이에서 아직 `Done`이 아닌 첫 노트.
         autoplay_cursor: usize,
@@ -508,7 +603,7 @@ mod playback {
                 }
                 std::thread::sleep(Duration::from_millis(5));
             };
-            let chart_zero_frame = clock.frame_at(monotonic_now_ns() + START_LEAD_NS);
+            let chart_zero_frame = clock.frame_at(monotonic_now_ns() + self.start_lead_ns);
             self.control
                 .send(MixerCommand::StartTimeline { chart_zero_frame });
             if let Some(sender) = self.start_sender.take() {
@@ -518,24 +613,54 @@ mod playback {
             Some(chart_zero_frame)
         }
 
-        fn drain_judge_events(&mut self) {
-            while let Ok(event) = self.judge_events.pop() {
-                self.score.apply(&event);
-                let is_long = matches!(
-                    self.chart.notes[event.note_index as usize].kind,
-                    NoteKind::Long { .. }
-                );
-                let progress = match (event.part, event.judgment) {
-                    (_, Judgment::EmptyPoor) => continue,
-                    (NotePart::Head, Judgment::PGreat | Judgment::Great | Judgment::Good)
-                        if is_long =>
-                    {
-                        NoteProgress::Holding
-                    }
-                    _ => NoteProgress::Done,
-                };
-                self.progress[event.note_index as usize] = progress;
+        fn drain_play_events(&mut self) {
+            while let Ok(event) = self.play_events.pop() {
+                match event {
+                    PlayEvent::Judge(event) => self.apply_judge_event(&event),
+                    PlayEvent::Lane {
+                        lane,
+                        pressed,
+                        time_ns,
+                    } => self.skin_state.on_key(lane.index(), pressed, time_ns),
+                }
             }
+        }
+
+        fn apply_judge_event(&mut self, event: &JudgeEvent) {
+            self.score.apply(event);
+            self.gauge.apply(event);
+            self.skin_state
+                .set_gauge_percent(self.gauge.value_percent());
+            let note = &self.chart.notes[event.note_index as usize];
+            let (note_time_ns, long_note) = match (event.part, note.kind) {
+                (NotePart::Tail, NoteKind::Long { end_time_ns, .. }) => (end_time_ns, true),
+                (_, NoteKind::Long { .. }) => (note.time_ns, true),
+                _ => (note.time_ns, false),
+            };
+            // 판정 시각에는 판정 오프셋이 들어 있으므로 빼서 화면 시계(차트 시각)에 맞춘다.
+            let time_ns = note_time_ns + event.offset_ns - JUDGE_OFFSET_NS;
+            let lane = note.lane.index();
+            self.skin_state.on_judge(
+                lane,
+                RecentJudge {
+                    kind: event.judgment.index(),
+                    combo: self.score.combo(),
+                    offset_ns: event.offset_ns,
+                },
+                time_ns,
+            );
+            let progress = match (event.part, event.judgment) {
+                (_, Judgment::EmptyPoor) => return,
+                (NotePart::Head, Judgment::PGreat | Judgment::Great | Judgment::Good)
+                    if long_note =>
+                {
+                    NoteProgress::Holding
+                }
+                _ => NoteProgress::Done,
+            };
+            self.skin_state
+                .on_hold(lane, progress == NoteProgress::Holding, time_ns);
+            self.progress[event.note_index as usize] = progress;
         }
 
         /// 오토플레이는 판정이 없으므로 시각으로 노트를 지운다.
@@ -577,7 +702,7 @@ mod playback {
                 );
                 self.warned_cycle = true;
             }
-            self.drain_judge_events();
+            self.drain_play_events();
             !(self.control.is_finished() && self.judge_complete.load(Ordering::Acquire))
         }
 
@@ -594,17 +719,17 @@ mod playback {
             if crate::AUTOPLAY {
                 self.update_autoplay_progress(now_ns);
             }
-            let Some(layout) = self.layout.as_mut() else {
+            let Some(skin) = self.skin.as_mut() else {
                 return;
             };
+            self.skin_state.update(now_ns);
             let current_beat = self.scroll.beat_at(now_ns);
-            let animation_ms = now_ns / NANOS_PER_MILLI;
-            layout.layout(
+            skin.draw(
+                &self.skin_state,
                 &self.chart.notes,
                 &self.progress,
                 now_ns,
                 current_beat,
-                animation_ms,
                 sprites,
             );
         }
@@ -643,7 +768,7 @@ mod playback {
         if let Err(error) = crate::window::run(
             &assets,
             crate::PRESENT_MODE,
-            crate::SPRITE_CAPACITY,
+            crate::skin_budget::sprite_capacity(skin, crate::NOTE_SPRITE_CAPACITY),
             &mut IdleScene,
         ) {
             log::error!("window: {error}");

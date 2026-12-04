@@ -307,3 +307,47 @@ fn scoreboard_counts_combo_and_ex_score() {
     board.apply(&event(Judgment::Poor));
     assert_eq!(board.combo(), 0);
 }
+
+fn event(judgment: Judgment) -> JudgeEvent {
+    JudgeEvent {
+        note_index: 0,
+        part: NotePart::Head,
+        judgment,
+        offset_ns: 0,
+    }
+}
+
+#[test]
+fn gauge_gain_is_total_over_notes_counting_charge_notes_twice() {
+    // 일반 노트 2개 + CN 1개(노트 2개) + 지뢰 1개 → 노트 수 4.
+    let chart = load("#TOTAL 200\n#LNTYPE 1\n#00111:0101\n#00152:01000100\n#001D3:01\n");
+    let gauge = GrooveGauge::new(&chart);
+    assert_eq!(gauge.value_percent(), 22.0);
+    assert_eq!(gauge.gain_percent(), 50.0);
+}
+
+#[test]
+fn gauge_without_total_uses_iidx_formula() {
+    let chart = load("#00111:01010101\n");
+    let expected_total = 7.605 * 4.0 / (0.01 * 4.0 + 6.5);
+    assert!((GrooveGauge::new(&chart).gain_percent() - expected_total / 4.0).abs() < 1e-12);
+}
+
+#[test]
+fn gauge_follows_iidx_normal_amounts_and_clamps() {
+    let mut gauge = GrooveGauge::new(&load("#TOTAL 300\n#00111:01010101\n"));
+    gauge.apply(&event(Judgment::Good));
+    assert_eq!(gauge.value_percent(), 22.0 + 37.5);
+    gauge.apply(&event(Judgment::PGreat));
+    assert_eq!(gauge.value_percent(), 100.0);
+    assert!(gauge.is_clear());
+    gauge.apply(&event(Judgment::Poor));
+    gauge.apply(&event(Judgment::Bad));
+    gauge.apply(&event(Judgment::EmptyPoor));
+    assert_eq!(gauge.value_percent(), 90.0);
+    for _ in 0..20 {
+        gauge.apply(&event(Judgment::Poor));
+    }
+    assert_eq!(gauge.value_percent(), 2.0);
+    assert!(!gauge.is_clear());
+}

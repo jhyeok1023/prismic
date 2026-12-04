@@ -242,7 +242,7 @@ fn elements_collect_keyframes_and_drop_without_destination_or_image() {
     let loaded = skin.load(&format!(
         "{HEADER}#IMAGE,.\\LR2files\\Theme\\T\\a.cim\n#IMAGE,.\\LR2files\\Theme\\T\\missing.cim\n\
          #SRC_IMAGE,0,0,1,2,-1,3,2,1,100,5,6,7,8\n\
-         #DST_IMAGE,0,0,10,20,30,40,1,255,128,64,32,2,1,90,5,1000,41,-42,43,0\n\
+         #DST_IMAGE,0,0,10,20,30,40,1,255,128,64,32,2,1,90,5,1000,41,-42,241,0\n\
          #DST_IMAGE,0,500,11,21,31,41,0,0,255,255,255\n\
          #SRC_IMAGE,0,0,0,0,1,1,1,1,0,0,0,0,0\n\
          #SRC_IMAGE,0,1,0,0,1,1,1,1,0,0,0,0,0\n#DST_IMAGE,0,0,0,0,1,1,0,255,255,255,255\n"
@@ -275,9 +275,10 @@ fn elements_collect_keyframes_and_drop_without_destination_or_image() {
     );
     assert_eq!(
         (first.loop_ms, first.timer, first.ops),
-        (1000, 41, [-42, 43, 0])
+        (1000, 41, [-42, 241, 0])
     );
     assert_eq!(element.keyframes[1].time_ms, 500);
+    assert_eq!(element.draw_ops, [241]);
 }
 
 #[test]
@@ -321,6 +322,82 @@ fn note_sources_map_to_lanes_and_first_definition_wins() {
             SkinObject::JudgeLine(_)
         ]
     ));
+}
+
+#[test]
+fn static_draw_ops_drop_elements_and_runtime_ops_are_kept() {
+    let skin = TempSkin::new();
+    skin.write_cim("a.cim", 4, 4);
+    let loaded = skin.load(&format!(
+        "{HEADER}#CUSTOMOPTION,Side,900,1P,2P\n#IMAGE,.\\LR2files\\Theme\\T\\a.cim\n\
+         #SRC_IMAGE,0,0,0,0,1,1,1,1,0,0,0,0,0\n#DST_IMAGE,0,0,1,0,1,1,0,255,255,255,255,0,0,0,0,0,0,901,0,0\n\
+         #SRC_IMAGE,0,0,0,0,1,1,1,1,0,0,0,0,0\n#DST_IMAGE,0,0,2,0,1,1,0,255,255,255,255,0,0,0,0,0,0,900,!1243,0\n\
+         #DST_IMAGE,0,10,2,0,1,1,0,255,255,255,255,0,0,0,0,0,0,901,0,0\n\
+         #SRC_IMAGE,0,0,0,0,1,1,1,1,0,0,0,0,0\n#DST_IMAGE,0,0,3,0,1,1,0,255,255,255,255,0,0,0,0,0,0,!77777,0,0\n"
+    ));
+    let elements = image_elements(&loaded);
+    let kept: Vec<(i32, &[i32])> = elements
+        .iter()
+        .map(|element| (element.keyframes[0].x, element.draw_ops.as_slice()))
+        .collect();
+    assert_eq!(kept, [(2, &[-1243][..]), (3, &[][..])]);
+}
+
+#[test]
+fn now_judge_and_combo_map_lr2_indices_to_judgments() {
+    let skin = TempSkin::new();
+    skin.write_cim("judge.cim", 100, 100);
+    let loaded = skin.load(&format!(
+        "{HEADER}#IMAGE,.\\LR2files\\Theme\\T\\judge.cim\n\
+         #SRC_IMAGE,0,0,0,0,1,1,1,1,0,0,0,0,0\n#DST_IMAGE,0,0,0,0,1,1,0,255,255,255,255\n\
+         #SRC_NOWJUDGE_1P,5,0,0,0,50,20,1,3,60,46,0,0,0\n\
+         #SRC_NOWJUDGE_1P,0,0,0,20,50,10,1,1,0,46,0,1,0\n\
+         #DST_NOWJUDGE_1P,5,0,200,500,50,20,0,255,255,255,255,0,0,0,0,-1,46,0,0,0\n\
+         #DST_NOWJUDGE_1P,5,500,200,500,50,20,0,255,255,255,255\n\
+         #SRC_NOWCOMBO_1P,5,0,0,40,100,20,10,1,0,46,0,1,4,,2\n\
+         #DST_NOWCOMBO_1P,5,0,60,0,10,20,0,255,255,255,255,0,0,0,0,-1,46,0,0,0\n\
+         #SRC_NOWJUDGE_1P,9,0,0,0,1,1,1,1,0,0,0,0,0\n\
+         #SRC_IMAGE,0,0,0,0,1,1,1,1,0,0,0,0,0\n#DST_IMAGE,0,0,0,0,1,1,0,255,255,255,255\n"
+    ));
+    let [
+        SkinObject::Image(_),
+        SkinObject::NowJudge(now_judge),
+        SkinObject::Image(_),
+    ] = loaded.objects.as_slice()
+    else {
+        panic!("unexpected objects: {:?}", loaded.objects);
+    };
+    assert!(now_judge.shift_by_combo);
+    let pgreat = now_judge.judgments[0].as_ref().unwrap();
+    assert_eq!((pgreat.source.div_y, pgreat.keyframes.len()), (3, 2));
+    assert!(now_judge.judgments[5].is_none(), "no DST for empty POOR");
+    let combo = now_judge.combos[0].as_ref().unwrap();
+    assert_eq!(
+        (
+            combo.digits,
+            combo.align,
+            combo.space_px,
+            combo.element.keyframes[0].x
+        ),
+        (4, NumberAlign::Center, 2, 60)
+    );
+}
+
+#[test]
+fn bar_line_is_kept_apart_from_draw_order() {
+    let skin = TempSkin::new();
+    skin.write_cim("line.cim", 10, 10);
+    let loaded = skin.load(&format!(
+        "{HEADER}#IMAGE,.\\LR2files\\Theme\\T\\line.cim\n\
+         #SRC_LINE,0,0,0,0,10,2,1,1,0,0,0,0,0\n#DST_LINE,0,0,75,720,431,3,0,255,255,255,255\n\
+         #SRC_LINE,2,0,0,0,10,2,1,1,0,0,0,0,0\n#DST_LINE,2,0,75,720,431,3,0,255,255,255,255\n"
+    ));
+    assert!(loaded.objects.is_empty());
+    let bar_line = loaded.bar_line.unwrap();
+    assert_eq!(
+        (bar_line.keyframes.len(), bar_line.keyframes[0].y),
+        (1, 720)
+    );
 }
 
 #[test]

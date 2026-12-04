@@ -5,17 +5,44 @@ use prismic_skin::{LANE_COUNT, LaneSprites, PlaySkin, Source};
 ///
 /// `dst_px`는 스킨 해상도 기준 `[x, y, w, h]`(왼쪽 위 원점, y는 아래로)이고,
 /// `uv`는 `[u0, v0, u1, v1]`(텍스처 왼쪽 위 원점, 0~1)이다.
+/// `color`는 텍스처 색에 곱하는 `[r, g, b, a]`(0~1)다.
+/// `rotation`은 `[각도(rad), 중심 x(px), 중심 y(px), 0]`이고 양수 각도는 화면에서 반시계 방향이다.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SpriteInstance {
     pub dst_px: [f32; 4],
     pub uv: [f32; 4],
+    pub color: [f32; 4],
+    pub rotation: [f32; 4],
 }
 
-/// `image`(`PlaySkin::images` 인덱스) 하나로 그리는 연속된 인스턴스 범위.
+impl SpriteInstance {
+    pub const WHITE: [f32; 4] = [1.0; 4];
+
+    /// 색을 바꾸지 않고 돌리지 않는 사각형.
+    pub fn plain(dst_px: [f32; 4], uv: [f32; 4]) -> Self {
+        Self {
+            dst_px,
+            uv,
+            color: Self::WHITE,
+            rotation: [0.0; 4],
+        }
+    }
+}
+
+/// 합성 방식. LR2 DST `blend` 2는 가산이고, 나머지는 일반 알파 합성으로 그린다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpriteBlend {
+    #[default]
+    Alpha,
+    Additive,
+}
+
+/// 같은 이미지(`PlaySkin::images` 인덱스)와 합성 방식으로 그리는 연속된 인스턴스 범위.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DrawBatch {
     pub image: usize,
+    pub blend: SpriteBlend,
     pub first_instance: u32,
     pub instance_count: u32,
 }
@@ -48,7 +75,7 @@ impl SpriteList {
         self.batches.clear();
     }
 
-    pub fn push(&mut self, image: usize, instance: SpriteInstance) {
+    pub fn push(&mut self, image: usize, blend: SpriteBlend, instance: SpriteInstance) {
         if self.instances.len() == self.instances.capacity() {
             self.dropped_count += 1;
             return;
@@ -56,9 +83,12 @@ impl SpriteList {
         let index = self.instances.len() as u32;
         self.instances.push(instance);
         match self.batches.last_mut() {
-            Some(batch) if batch.image == image => batch.instance_count += 1,
+            Some(batch) if batch.image == image && batch.blend == blend => {
+                batch.instance_count += 1;
+            }
             _ => self.batches.push(DrawBatch {
                 image,
+                blend,
                 first_instance: index,
                 instance_count: 1,
             }),
@@ -81,15 +111,15 @@ impl SpriteList {
 
 /// SRC 하나를 텍스처 좌표로 바꿀 수 있게 이미지 크기를 붙여 둔 것.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Sprite {
-    image: usize,
-    source: Source,
+pub(crate) struct Sprite {
+    pub(crate) image: usize,
+    pub(crate) source: Source,
     image_width_px: f32,
     image_height_px: f32,
 }
 
 impl Sprite {
-    fn resolve(source: Option<Source>, skin: &PlaySkin) -> Option<Self> {
+    pub(crate) fn resolve(source: Option<Source>, skin: &PlaySkin) -> Option<Self> {
         let source = source?;
         let image = skin.images.get(source.image)?.as_ref()?;
         Some(Self {
@@ -100,16 +130,26 @@ impl Sprite {
         })
     }
 
+    pub(crate) fn cell_count(&self) -> i64 {
+        i64::from(self.source.div_x) * i64::from(self.source.div_y)
+    }
+
     /// `animation_ms` 시점의 칸. SRC를 `div_x * div_y`칸으로 나눠 `cycle_ms` 동안 왼쪽 위부터 차례로 돈다.
     fn uv_at(&self, animation_ms: i64) -> [f32; 4] {
         let source = &self.source;
-        let cell_count = i64::from(source.div_x) * i64::from(source.div_y);
+        let cell_count = self.cell_count();
         let cell = if source.cycle_ms > 0 && cell_count > 1 {
             let cycle_ms = i64::from(source.cycle_ms);
             animation_ms.rem_euclid(cycle_ms) * cell_count / cycle_ms
         } else {
             0
         };
+        self.cell_uv(cell)
+    }
+
+    /// 왼쪽 위부터 행 우선으로 센 `cell`번 칸의 텍스처 좌표.
+    pub(crate) fn cell_uv(&self, cell: i64) -> [f32; 4] {
+        let source = &self.source;
         let cell_w = source.w as f32 / source.div_x as f32;
         let cell_h = source.h as f32 / source.div_y as f32;
         let x = source.x as f32 + (cell % i64::from(source.div_x)) as f32 * cell_w;
@@ -194,10 +234,11 @@ impl LaneLayout {
     ) {
         out.push(
             sprite.image,
-            SpriteInstance {
-                dst_px: [self.x_px, top_y_px, self.width_px, height_px],
-                uv: sprite.uv_at(animation_ms),
-            },
+            SpriteBlend::Alpha,
+            SpriteInstance::plain(
+                [self.x_px, top_y_px, self.width_px, height_px],
+                sprite.uv_at(animation_ms),
+            ),
         );
     }
 }
@@ -230,6 +271,17 @@ impl NoteLayout {
             visible_beats,
             first_unfinished: 0,
         }
+    }
+
+    /// 판정선에서 `beats_ahead`만큼 위에 있는 물체를 판정선 자리에서 옮길 거리(px, 위쪽이 음수).
+    /// 노트 레인이 하나도 없으면 `None`. 마디선처럼 레인과 상관없는 물체는 첫 레인의 길이를 쓴다.
+    pub(crate) fn scroll_offset_px(&self, beats_ahead: f64) -> Option<f32> {
+        let lane = self.lanes.iter().flatten().next()?;
+        Some(lane.bottom_y_px(beats_ahead, self.visible_beats) - lane.judge_y_px)
+    }
+
+    pub(crate) fn visible_beats(&self) -> f64 {
+        self.visible_beats
     }
 
     /// `notes`는 `Chart::notes`(시각순)이고 매 프레임 같은 슬라이스여야 한다.

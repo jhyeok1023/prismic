@@ -1,0 +1,688 @@
+//! LR2 스킨 오브젝트를 시각에 맞춰 스프라이트로 바꾼다. DST 해석은 beatoraja `SkinObject`와 같다.
+//! https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinObject.java
+
+use prismic_bms::Note;
+use prismic_skin::{
+    ComboNumber, Destination, Element, GrooveGauge, JUDGMENT_KIND_COUNT, NowJudge, NumberAlign,
+    PlaySkin, SkinObject,
+};
+
+use crate::layout::{NoteLayout, NoteProgress, Sprite, SpriteBlend, SpriteInstance, SpriteList};
+use crate::skin_state::SkinState;
+
+/// DST `center` 번호별 회전 중심(가로 비율, 위에서 잰 세로 비율). beatoraja `CENTERX`/`CENTERY`는
+/// 아래에서 잰 값이라 세로를 뒤집었다.
+const CENTER_X_RATIO: [f32; 10] = [0.5, 0.0, 0.5, 1.0, 0.0, 0.5, 1.0, 0.0, 0.5, 1.0];
+const CENTER_Y_RATIO_FROM_TOP: [f32; 10] = [0.5, 1.0, 1.0, 1.0, 0.5, 0.5, 0.5, 0.0, 0.0, 0.0];
+const LR2_ADDITIVE_BLEND: i32 = 2;
+/// DST `loop`가 이 값이면 마지막 키프레임 뒤에 숨긴다.
+const LOOP_HIDE_AFTER_END: i32 = -1;
+const ACCEL_EASE_IN: i32 = 1;
+const ACCEL_EASE_OUT: i32 = 2;
+/// 보간하지 않고 앞 키프레임 값을 그대로 쓴다.
+const ACCEL_STEP: i32 = 3;
+const COLOR_MAX: f32 = 255.0;
+
+/// 콤보 숫자 칸 수의 상한. `u32` 콤보는 10자리면 충분하고, 스킨이 더 큰 자릿수를 주면 앞쪽은 빈칸이다.
+const MAX_NUMBER_DIGITS: usize = 16;
+const DIGIT_CELLS: i32 = 10;
+/// 콤보 숫자는 PGREAT, GREAT, GOOD일 때만 그린다(beatoraja `SkinJudge.prepare`의 `judgenow < 3`).
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/play/SkinJudge.java
+const COMBO_KIND_COUNT: usize = 3;
+
+// 그루브 게이지 해석은 beatoraja `LR2SkinCSVLoader`(SRC/DST_GROOVEGAUGE)와 `SkinGauge`를 따른다.
+// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2SkinCSVLoader.java
+// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/play/SkinGauge.java
+/// `add_x`·`add_y`는 칸 50개 기준 한 칸 크기다(칸 수와 상관없이 50을 곱한다).
+const GAUGE_ADD_UNITS: i32 = 50;
+const DEFAULT_GAUGE_PARTS: i32 = 50;
+const DEFAULT_GAUGE_ANIMATION_RANGE: i32 = 3;
+const DEFAULT_GAUGE_ANIMATION_CYCLE_MS: i32 = 33;
+/// 한 프레임의 칸: 켜진 빨강, 켜진 파랑, 꺼진 빨강, 꺼진 파랑(+ 깜빡임 타입은 빛나는 빨강·파랑).
+const GAUGE_CELLS: i64 = 4;
+const GAUGE_EX_CELLS: i64 = 8;
+const GAUGE_FLICKER_CELLS: i64 = 6;
+const GAUGE_EX_FLICKER_CELLS: i64 = 12;
+const GAUGE_LIT_CELL: i64 = 0;
+const GAUGE_UNLIT_CELL: i64 = 2;
+const GAUGE_FLICKER_GLOW_CELL: i64 = 4;
+const GAUGE_EX_FLICKER_GLOW_CELL: i64 = 8;
+const GAUGE_RANDOM_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GaugeAnimation {
+    Random,
+    Increase,
+    Decrease,
+    Flicker,
+}
+
+impl GaugeAnimation {
+    fn from_lr2(value: i32) -> Self {
+        match value {
+            1 => Self::Increase,
+            2 => Self::Decrease,
+            3 => Self::Flicker,
+            _ => Self::Random,
+        }
+    }
+}
+
+/// 한 시점의 DST 값.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Placement {
+    rect_px: [f32; 4],
+    color: [f32; 4],
+    angle_deg: f32,
+}
+
+/// SRC 하나와 정렬된 DST 키프레임. 대표값(타이머, loop 등)은 0이 아닌 첫 키프레임 값을 쓴다
+/// (beatoraja `SkinObject.setDestination`).
+#[derive(Debug, Clone)]
+struct Animated {
+    sprite: Sprite,
+    keyframes: Vec<Destination>,
+    timer: i32,
+    loop_ms: i32,
+    accel: i32,
+    blend: SpriteBlend,
+    center_ratio: [f32; 2],
+    draw_ops: Vec<i32>,
+}
+
+impl Animated {
+    fn new(element: &Element, skin: &PlaySkin) -> Option<Self> {
+        let keyframes = element
+            .keyframes
+            .iter()
+            .map(|keyframe| normalized(*keyframe))
+            .collect();
+        Self::with_keyframes(element, keyframes, skin)
+    }
+
+    fn with_keyframes(
+        element: &Element,
+        mut keyframes: Vec<Destination>,
+        skin: &PlaySkin,
+    ) -> Option<Self> {
+        let sprite = Sprite::resolve(Some(element.source), skin)?;
+        if keyframes.is_empty() {
+            return None;
+        }
+        // 같은 시각이면 먼저 나온 키프레임이 앞에 온다(안정 정렬).
+        keyframes.sort_by_key(|keyframe| keyframe.time_ms);
+        let first_nonzero = |value: fn(&Destination) -> i32| {
+            keyframes.iter().map(value).find(|&v| v != 0).unwrap_or(0)
+        };
+        let center = keyframes
+            .iter()
+            .map(|keyframe| keyframe.center)
+            .find(|&center| center != 0 && (0..CENTER_X_RATIO.len() as i32).contains(&center))
+            .unwrap_or(0) as usize;
+        let blend = match first_nonzero(|keyframe| keyframe.blend) {
+            LR2_ADDITIVE_BLEND => SpriteBlend::Additive,
+            _ => SpriteBlend::Alpha,
+        };
+        Some(Self {
+            sprite,
+            timer: keyframes
+                .iter()
+                .map(|keyframe| keyframe.timer)
+                .find(|&timer| timer > 0)
+                .unwrap_or(0),
+            loop_ms: first_nonzero(|keyframe| keyframe.loop_ms),
+            accel: first_nonzero(|keyframe| keyframe.accel),
+            blend,
+            center_ratio: [CENTER_X_RATIO[center], CENTER_Y_RATIO_FROM_TOP[center]],
+            draw_ops: element.draw_ops.clone(),
+            keyframes,
+        })
+    }
+
+    /// 그리지 않는 시점(조건이 거짓, 타이머가 꺼짐, 첫 키프레임 전, loop -1인데 끝난 뒤)이면 `None`.
+    fn place(&self, state: &SkinState, now_ns: i64) -> Option<Placement> {
+        if !self.draw_ops.iter().all(|&op| state.op(op)) {
+            return None;
+        }
+        let mut time_ms = state.timer_ms(self.timer, now_ns)?;
+        let first = self.keyframes.first()?;
+        let last = self.keyframes.last()?;
+        let start_ms = i64::from(first.time_ms);
+        let end_ms = i64::from(last.time_ms);
+        let loop_ms = i64::from(self.loop_ms);
+        if self.loop_ms == LOOP_HIDE_AFTER_END {
+            if time_ms > end_ms {
+                return None;
+            }
+        } else if end_ms > 0 && time_ms > loop_ms && loop_ms < end_ms {
+            time_ms = (time_ms - loop_ms) % (end_ms - loop_ms) + loop_ms;
+        }
+        if time_ms < start_ms {
+            return None;
+        }
+        let index = self
+            .keyframes
+            .partition_point(|keyframe| i64::from(keyframe.time_ms) <= time_ms)
+            .saturating_sub(1);
+        let from = &self.keyframes[index];
+        let rate = match self.keyframes.get(index + 1) {
+            Some(to) if self.accel != ACCEL_STEP && to.time_ms > from.time_ms => {
+                let linear =
+                    (time_ms - i64::from(from.time_ms)) as f32 / (to.time_ms - from.time_ms) as f32;
+                let rate = match self.accel {
+                    ACCEL_EASE_IN => linear * linear,
+                    ACCEL_EASE_OUT => 1.0 - (linear - 1.0) * (linear - 1.0),
+                    _ => linear,
+                };
+                Some((to, rate))
+            }
+            _ => None,
+        };
+        let lerp = |a: i32, b: Option<(&Destination, f32)>, pick: fn(&Destination) -> i32| match b {
+            Some((to, rate)) => a as f32 + (pick(to) - a) as f32 * rate,
+            None => a as f32,
+        };
+        Some(Placement {
+            rect_px: [
+                lerp(from.x, rate, |k| k.x),
+                lerp(from.y, rate, |k| k.y),
+                lerp(from.w, rate, |k| k.w),
+                lerp(from.h, rate, |k| k.h),
+            ],
+            color: [
+                lerp(from.r, rate, |k| k.r) / COLOR_MAX,
+                lerp(from.g, rate, |k| k.g) / COLOR_MAX,
+                lerp(from.b, rate, |k| k.b) / COLOR_MAX,
+                lerp(from.a, rate, |k| k.a) / COLOR_MAX,
+            ],
+            angle_deg: lerp(from.angle, rate, |k| k.angle),
+        })
+    }
+
+    /// SRC 애니메이션 프레임. `cycle_ms` 동안 `frame_count`개를 돈다. SRC 타이머가 꺼져 있으면 첫 프레임이다
+    /// (beatoraja `SkinSourceImage.getImageIndex`).
+    fn source_frame(&self, state: &SkinState, now_ns: i64, frame_count: i64) -> i64 {
+        let cycle_ms = i64::from(self.sprite.source.cycle_ms);
+        if cycle_ms <= 0 || frame_count <= 1 {
+            return 0;
+        }
+        match state.timer_ms(self.sprite.source.timer, now_ns) {
+            Some(elapsed_ms) if elapsed_ms >= 0 => {
+                elapsed_ms * frame_count / cycle_ms % frame_count
+            }
+            _ => 0,
+        }
+    }
+
+    fn push(&self, placement: &Placement, rect_px: [f32; 4], cell: i64, out: &mut SpriteList) {
+        self.push_with_alpha(placement, rect_px, cell, placement.color[3], out);
+    }
+
+    fn push_with_alpha(
+        &self,
+        placement: &Placement,
+        rect_px: [f32; 4],
+        cell: i64,
+        alpha: f32,
+        out: &mut SpriteList,
+    ) {
+        if alpha <= 0.0 {
+            return;
+        }
+        let [x, y, w, h] = rect_px;
+        let pivot_x_px = x + w * self.center_ratio[0];
+        let pivot_y_px = y + h * self.center_ratio[1];
+        out.push(
+            self.sprite.image,
+            self.blend,
+            SpriteInstance {
+                dst_px: rect_px,
+                uv: self.sprite.cell_uv(cell),
+                color: [
+                    placement.color[0],
+                    placement.color[1],
+                    placement.color[2],
+                    alpha,
+                ],
+                rotation: [
+                    placement.angle_deg.to_radians(),
+                    pivot_x_px,
+                    pivot_y_px,
+                    0.0,
+                ],
+            },
+        );
+    }
+
+    /// 이미지 하나: SRC 전체 칸을 애니메이션 프레임으로 돈다.
+    fn draw_image(&self, state: &SkinState, now_ns: i64, out: &mut SpriteList) {
+        let Some(placement) = self.place(state, now_ns) else {
+            return;
+        };
+        let cell = self.source_frame(state, now_ns, self.sprite.cell_count());
+        self.push(&placement, placement.rect_px, cell, out);
+    }
+}
+
+/// 음수 폭·높이는 반대쪽 모서리 기준으로 바꾼다(beatoraja `LR2SkinCSVLoader` DST_IMAGE).
+fn normalized(mut keyframe: Destination) -> Destination {
+    if keyframe.w < 0 {
+        keyframe.x += keyframe.w;
+        keyframe.w = -keyframe.w;
+    }
+    if keyframe.h < 0 {
+        keyframe.y += keyframe.h;
+        keyframe.h = -keyframe.h;
+    }
+    keyframe
+}
+
+fn normalized_rect([x, y, w, h]: [f32; 4]) -> [f32; 4] {
+    let (x, w) = if w < 0.0 { (x + w, -w) } else { (x, w) };
+    let (y, h) = if h < 0.0 { (y + h, -h) } else { (y, h) };
+    [x, y, w, h]
+}
+
+#[derive(Debug, Clone)]
+struct ComboDraw {
+    animated: Animated,
+    digits: usize,
+    align: NumberAlign,
+    space_px: f32,
+}
+
+impl ComboDraw {
+    /// 한 행이 숫자 0~9인 SRC만 그릴 수 있다.
+    fn new(combo: &ComboNumber, skin: &PlaySkin) -> Option<Self> {
+        if combo.element.source.div_x < DIGIT_CELLS {
+            log::warn!("#SRC_NOWCOMBO_1P needs at least {DIGIT_CELLS} columns; combo not drawn");
+            return None;
+        }
+        Some(Self {
+            animated: Animated::new(&combo.element, skin)?,
+            digits: (combo.digits as usize).min(MAX_NUMBER_DIGITS),
+            align: combo.align,
+            space_px: combo.space_px as f32,
+        })
+    }
+
+    /// 판정 문자 자리 `judge_rect_px` 기준으로 숫자를 그리고, 그린 숫자 전체 길이(px)를 돌려준다.
+    /// 자릿수 배치는 beatoraja `SkinNumber.prepare`(빈칸 채움 없음)와 `LR2PlaySkinLoader.setDstNowCombo`를 따른다.
+    fn draw(
+        &self,
+        state: &SkinState,
+        now_ns: i64,
+        value: u32,
+        judge_rect_px: [f32; 4],
+        out: &mut SpriteList,
+    ) -> f32 {
+        let Some(placement) = self.animated.place(state, now_ns) else {
+            return 0.0;
+        };
+        let mut cells = [None::<u32>; MAX_NUMBER_DIGITS];
+        let cells = &mut cells[..self.digits];
+        let mut remaining = value;
+        let mut blank_count = 0;
+        for (position, cell) in cells.iter_mut().enumerate().rev() {
+            if remaining > 0 || position == self.digits - 1 {
+                *cell = Some(remaining % 10);
+            } else {
+                blank_count += 1;
+            }
+            remaining /= 10;
+        }
+        let [x, y, w, h] = placement.rect_px;
+        let step_px = w + self.space_px;
+        let shift_px = match self.align {
+            NumberAlign::Left => 0.0,
+            NumberAlign::Right => step_px * blank_count as f32,
+            NumberAlign::Center => step_px * 0.5 * blank_count as f32,
+        };
+        let centered_offset_px = match self.align {
+            NumberAlign::Center => self.digits as f32 * w / 2.0,
+            NumberAlign::Left | NumberAlign::Right => 0.0,
+        };
+        let [judge_x, judge_y, _, judge_h] = judge_rect_px;
+        let left_px = judge_x + x - centered_offset_px - shift_px;
+        let top_px = judge_y + judge_h + y - h;
+        let source = &self.animated.sprite.source;
+        let frame_count = i64::from(source.div_y);
+        let frame = self.animated.source_frame(state, now_ns, frame_count);
+        for (position, digit) in cells.iter().enumerate() {
+            if let Some(digit) = digit {
+                let cell = frame * i64::from(source.div_x) + i64::from(*digit);
+                let rect = [left_px + step_px * position as f32, top_px, w, h];
+                self.animated.push(&placement, rect, cell, out);
+            }
+        }
+        step_px * (self.digits - blank_count) as f32
+    }
+}
+
+#[derive(Debug, Clone)]
+struct NowJudgeDraw {
+    judgments: [Option<Animated>; JUDGMENT_KIND_COUNT],
+    combos: [Option<ComboDraw>; JUDGMENT_KIND_COUNT],
+    shift_by_combo: bool,
+}
+
+impl NowJudgeDraw {
+    fn new(now_judge: &NowJudge, skin: &PlaySkin) -> Self {
+        Self {
+            judgments: std::array::from_fn(|kind| {
+                now_judge.judgments[kind]
+                    .as_ref()
+                    .and_then(|element| Animated::new(element, skin))
+            }),
+            combos: std::array::from_fn(|kind| {
+                now_judge.combos[kind]
+                    .as_ref()
+                    .and_then(|combo| ComboDraw::new(combo, skin))
+            }),
+            shift_by_combo: now_judge.shift_by_combo,
+        }
+    }
+
+    /// 콤보 숫자를 먼저 그리고 판정 문자를 그 위에 그린다(beatoraja `SkinJudge.draw`).
+    fn draw(&self, state: &SkinState, now_ns: i64, out: &mut SpriteList) {
+        let Some(recent) = state.recent_judge() else {
+            return;
+        };
+        let Some(judge) = self.judgments.get(recent.kind).and_then(Option::as_ref) else {
+            return;
+        };
+        let Some(placement) = judge.place(state, now_ns) else {
+            return;
+        };
+        let mut judge_rect_px = placement.rect_px;
+        let combo = (recent.kind < COMBO_KIND_COUNT)
+            .then(|| self.combos[recent.kind].as_ref())
+            .flatten();
+        if let Some(combo) = combo {
+            let length_px = combo.draw(state, now_ns, recent.combo, judge_rect_px, out);
+            if self.shift_by_combo {
+                judge_rect_px[0] -= length_px / 2.0;
+            }
+        }
+        let cell = judge.source_frame(state, now_ns, judge.sprite.cell_count());
+        judge.push(&placement, judge_rect_px, cell, out);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct GaugeDraw {
+    animated: Animated,
+    parts: i32,
+    animation_kind: GaugeAnimation,
+    animation_range: i64,
+    animation_cycle_ms: i64,
+    cells_per_frame: i64,
+    glow_cell: i64,
+    animation: i64,
+    next_animation_ms: i64,
+    random_state: u64,
+}
+
+impl GaugeDraw {
+    fn new(gauge: &GrooveGauge, skin: &PlaySkin) -> Option<Self> {
+        let (parts, animation_type, range, cycle_ms) = if gauge.parts == 0 {
+            (
+                DEFAULT_GAUGE_PARTS,
+                0,
+                DEFAULT_GAUGE_ANIMATION_RANGE,
+                DEFAULT_GAUGE_ANIMATION_CYCLE_MS,
+            )
+        } else {
+            (
+                gauge.parts,
+                gauge.anim_type,
+                gauge.anim_range,
+                gauge.anim_cycle_ms,
+            )
+        };
+        if parts <= 0 {
+            return None;
+        }
+        let keyframes = gauge
+            .element
+            .keyframes
+            .iter()
+            .map(|keyframe| {
+                let mut keyframe = *keyframe;
+                if gauge.add_x.abs() >= 1 {
+                    keyframe.w = gauge.add_x * GAUGE_ADD_UNITS;
+                }
+                if gauge.add_y.abs() >= 1 {
+                    keyframe.h = gauge.add_y * GAUGE_ADD_UNITS;
+                }
+                if gauge.add_x < 0 {
+                    keyframe.x -= gauge.add_x;
+                }
+                keyframe
+            })
+            .collect();
+        let animated = Animated::with_keyframes(&gauge.element, keyframes, skin)?;
+        let animation_kind = GaugeAnimation::from_lr2(animation_type);
+        let cell_count = animated.sprite.cell_count();
+        let flicker_cells = if gauge.ex {
+            GAUGE_EX_FLICKER_CELLS
+        } else {
+            GAUGE_FLICKER_CELLS
+        };
+        let flicker_layout =
+            animation_kind == GaugeAnimation::Flicker && cell_count % flicker_cells == 0;
+        let (cells_per_frame, glow_cell) = match (flicker_layout, gauge.ex) {
+            (true, false) => (GAUGE_FLICKER_CELLS, GAUGE_FLICKER_GLOW_CELL),
+            (true, true) => (GAUGE_EX_FLICKER_CELLS, GAUGE_EX_FLICKER_GLOW_CELL),
+            (false, false) => (GAUGE_CELLS, GAUGE_LIT_CELL),
+            (false, true) => (GAUGE_EX_CELLS, GAUGE_LIT_CELL),
+        };
+        if cell_count < cells_per_frame {
+            log::warn!("groove gauge source has {cell_count} cells, needs {cells_per_frame}");
+            return None;
+        }
+        Some(Self {
+            animated,
+            parts,
+            animation_kind,
+            animation_range: i64::from(range.max(0)),
+            animation_cycle_ms: i64::from(cycle_ms.max(1)),
+            cells_per_frame,
+            glow_cell,
+            animation: 0,
+            next_animation_ms: i64::MIN,
+            random_state: GAUGE_RANDOM_SEED,
+        })
+    }
+
+    fn next_random(&mut self) -> u64 {
+        // xorshift64. 화면 효과용이라 재현성이 필요 없다.
+        let mut x = self.random_state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.random_state = x;
+        x
+    }
+
+    fn advance_animation(&mut self, scene_ms: i64) {
+        let span = self.animation_range + 1;
+        if self.animation_kind == GaugeAnimation::Flicker {
+            self.animation = scene_ms.rem_euclid(self.animation_cycle_ms);
+            return;
+        }
+        if self.next_animation_ms >= scene_ms {
+            return;
+        }
+        self.animation = match self.animation_kind {
+            GaugeAnimation::Random => (self.next_random() % span as u64) as i64,
+            GaugeAnimation::Increase => (self.animation + self.animation_range) % span,
+            GaugeAnimation::Decrease | GaugeAnimation::Flicker => (self.animation + 1) % span,
+        };
+        self.next_animation_ms = scene_ms + self.animation_cycle_ms;
+    }
+
+    fn draw(&mut self, state: &SkinState, now_ns: i64, out: &mut SpriteList) {
+        let Some(placement) = self.animated.place(state, now_ns) else {
+            return;
+        };
+        self.advance_animation(state.scene_ms(now_ns));
+        let (value, scale) = state.gauge();
+        let max = scale.max_percent;
+        let parts = i64::from(self.parts);
+        let lit_parts = if value > 0.0 {
+            ((value * parts as f64 / max) as i64).max(1)
+        } else {
+            0
+        };
+        let frame_count = self.animated.sprite.cell_count() / self.cells_per_frame;
+        let frame = self.animated.source_frame(state, now_ns, frame_count);
+        let base_cell = frame * self.cells_per_frame;
+        let [x, y, w, h] = placement.rect_px;
+        let part_w = w / self.parts as f32;
+        for part in 1..=parts {
+            let part_top_percent = part as f64 * max / parts as f64;
+            let below_clear = i64::from(part_top_percent < scale.clear_percent);
+            let state_cell = match self.animation_kind {
+                GaugeAnimation::Flicker if lit_parts >= part => GAUGE_LIT_CELL,
+                GaugeAnimation::Flicker => GAUGE_UNLIT_CELL,
+                _ if lit_parts == part => GAUGE_LIT_CELL,
+                _ if lit_parts - self.animation > part => GAUGE_LIT_CELL,
+                _ => GAUGE_UNLIT_CELL,
+            };
+            let rect = normalized_rect([x + part_w * (part - 1) as f32, y, part_w, h]);
+            self.animated
+                .push(&placement, rect, base_cell + state_cell + below_clear, out);
+            if self.animation_kind == GaugeAnimation::Flicker && part == lit_parts {
+                let half_cycle = self.animation_cycle_ms as f32 / 2.0 - 1.0;
+                let phase = self.animation as f32;
+                let glow = if phase < self.animation_cycle_ms as f32 / 2.0 {
+                    phase / half_cycle
+                } else {
+                    (self.animation_cycle_ms as f32 - 1.0 - phase) / half_cycle
+                };
+                self.animated.push_with_alpha(
+                    &placement,
+                    rect,
+                    base_cell + self.glow_cell + below_clear,
+                    placement.color[3] * glow,
+                    out,
+                );
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum DrawObject {
+    Image(Animated),
+    Notes,
+    Gauge(Box<GaugeDraw>),
+    NowJudge(Box<NowJudgeDraw>),
+}
+
+/// 플레이 스킨 전체를 CSV 순서대로 그린다. 생성할 때만 할당하고 `draw`는 할당하지 않는다.
+#[derive(Debug, Clone)]
+pub struct SkinRenderer {
+    objects: Vec<DrawObject>,
+    notes: NoteLayout,
+    bar_line: Option<Animated>,
+    bar_line_beats: Vec<f64>,
+    next_bar_line: usize,
+}
+
+impl SkinRenderer {
+    /// `visible_beats`는 레인 전체 길이에 해당하는 beat 수로 양수여야 한다.
+    /// `bar_line_beats`는 마디선 위치(beat)를 오름차순으로 둔 것이다.
+    pub fn new(skin: &PlaySkin, visible_beats: f64, bar_line_beats: Vec<f64>) -> Self {
+        let objects = skin
+            .objects
+            .iter()
+            .filter_map(|object| match object {
+                SkinObject::Image(element) | SkinObject::JudgeLine(element) => {
+                    Animated::new(element, skin).map(DrawObject::Image)
+                }
+                SkinObject::Notes => Some(DrawObject::Notes),
+                SkinObject::GrooveGauge(gauge) => {
+                    GaugeDraw::new(gauge, skin).map(|gauge| DrawObject::Gauge(Box::new(gauge)))
+                }
+                SkinObject::NowJudge(now_judge) => Some(DrawObject::NowJudge(Box::new(
+                    NowJudgeDraw::new(now_judge, skin),
+                ))),
+            })
+            .collect();
+        Self {
+            objects,
+            notes: NoteLayout::new(skin, visible_beats),
+            bar_line: skin
+                .bar_line
+                .as_ref()
+                .and_then(|element| Animated::new(element, skin)),
+            bar_line_beats,
+            next_bar_line: 0,
+        }
+    }
+
+    /// `notes`·`progress`는 `NoteLayout::layout`과 같은 약속을 따른다. `now_ns`는 디스플레이 오프셋을 더한 차트 시각이고
+    /// 호출마다 줄어들면 안 된다. `current_beat`는 그 시각의 스크롤 위치다.
+    pub fn draw(
+        &mut self,
+        state: &SkinState,
+        notes: &[Note],
+        progress: &[NoteProgress],
+        now_ns: i64,
+        current_beat: f64,
+        out: &mut SpriteList,
+    ) {
+        let animation_ms = state.scene_ms(now_ns);
+        for index in 0..self.objects.len() {
+            match &mut self.objects[index] {
+                DrawObject::Image(animated) => animated.draw_image(state, now_ns, out),
+                DrawObject::Gauge(gauge) => gauge.draw(state, now_ns, out),
+                DrawObject::NowJudge(now_judge) => now_judge.draw(state, now_ns, out),
+                DrawObject::Notes => {
+                    self.draw_bar_lines(state, now_ns, current_beat, out);
+                    self.notes
+                        .layout(notes, progress, now_ns, current_beat, animation_ms, out);
+                }
+            }
+        }
+    }
+
+    /// 마디선 DST는 판정선 위치의 마디선 하나이고, 마디선마다 판정선까지 남은 거리만큼 위로 옮긴다
+    /// (beatoraja `LaneRenderer`의 section line 처리). 지나간 마디선은 그리지 않는다.
+    fn draw_bar_lines(
+        &mut self,
+        state: &SkinState,
+        now_ns: i64,
+        current_beat: f64,
+        out: &mut SpriteList,
+    ) {
+        while self
+            .bar_line_beats
+            .get(self.next_bar_line)
+            .is_some_and(|&beat| beat < current_beat)
+        {
+            self.next_bar_line += 1;
+        }
+        let Some(bar_line) = &self.bar_line else {
+            return;
+        };
+        let Some(placement) = bar_line.place(state, now_ns) else {
+            return;
+        };
+        let cell = bar_line.source_frame(state, now_ns, bar_line.sprite.cell_count());
+        let visible_beats = self.notes.visible_beats();
+        for &beat in &self.bar_line_beats[self.next_bar_line..] {
+            let beats_ahead = beat - current_beat;
+            if beats_ahead > visible_beats {
+                break;
+            }
+            let Some(offset_px) = self.notes.scroll_offset_px(beats_ahead) else {
+                return;
+            };
+            let [x, y, w, h] = placement.rect_px;
+            bar_line.push(&placement, [x, y + offset_px, w, h], cell, out);
+        }
+    }
+}

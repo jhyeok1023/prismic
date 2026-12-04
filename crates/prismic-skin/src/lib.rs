@@ -5,6 +5,7 @@ mod csv;
 mod element;
 mod header;
 mod image;
+pub mod ops;
 mod path;
 mod play;
 mod text;
@@ -16,7 +17,10 @@ use std::rc::Rc;
 pub use element::{Destination, Element, Source};
 pub use header::{CustomFile, CustomOption, SkinHeader, SkinResolution};
 pub use image::SkinImage;
-pub use play::{GrooveGauge, LANE_COUNT, LaneSprites, PlaySkin, SceneTimes, SkinObject};
+pub use play::{
+    ComboNumber, GrooveGauge, JUDGMENT_KIND_COUNT, LANE_COUNT, LaneSprites, NowJudge, NumberAlign,
+    PlaySkin, SceneTimes, SkinObject,
+};
 
 /// LR2 `#INFORMATION`에서 7K 플레이 스킨을 뜻하는 종류 번호.
 const SEVEN_KEY_PLAY_SKIN_TYPE: i32 = 0;
@@ -61,6 +65,7 @@ pub struct SkinSettings {
 }
 
 /// 로드 시점에 참인 LR2 시스템 op(커스텀 옵션이 아닌 op). 여기 없는 op는 거짓으로 본다.
+/// `#IF`와 DST 그리기 조건에 쓴다. 플레이 중에 바뀌는 op(`ops` 모듈)는 여기서 보지 않는다.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SystemOps {
     pub enabled: BTreeSet<i32>,
@@ -138,10 +143,11 @@ pub fn load_play_skin(
     };
 
     let lines = condition::Expander::new(&mut ops, &resolver).expand_file(skin_path)?;
+    let skin = play::assemble(header, &lines, &resolver, &mut ops);
     if !ops.unknown.is_empty() {
         log::warn!("unknown skin ops treated as false: {:?}", ops.unknown);
     }
-    Ok(play::assemble(header, &lines, &resolver))
+    Ok(skin)
 }
 
 #[cfg(test)]

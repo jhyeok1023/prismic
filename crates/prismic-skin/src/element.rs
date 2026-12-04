@@ -2,7 +2,7 @@ use crate::csv::Line;
 
 /// SRC 줄. `x, y, w, h`는 원본 이미지 픽셀 좌표이고, 로드 후 `w`·`h`는 항상 양수다
 /// (LR2의 `-1` = 이미지 전체는 로드 때 실제 크기로 바꾼다). 이미지를 `div_x * div_y`칸으로 나눠 `cycle_ms` 동안 돌린다.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Source {
     pub image: usize,
     pub x: i32,
@@ -39,11 +39,14 @@ pub struct Destination {
     pub ops: [i32; 3],
 }
 
-/// SRC 하나와 그 뒤에 이어지는 DST 키프레임들.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// SRC 하나와 그 뒤에 이어지는 DST 키프레임들(시각순이 아닐 수 있다).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Element {
     pub source: Source,
     pub keyframes: Vec<Destination>,
+    /// 플레이 중에 평가해야 하는 그리기 조건 op(음수는 부정). 모두 참일 때만 그린다.
+    /// 로드 때 값이 정해지는 op는 이미 평가했고, 거짓이면 오브젝트를 만들지 않았다.
+    pub draw_ops: Vec<i32>,
 }
 
 /// 열 순서는 beatoraja `LR2SkinCSVLoader`의 SRC_IMAGE 처리와 같다:

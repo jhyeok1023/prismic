@@ -109,7 +109,7 @@ pub struct StopEvent {
     pub duration_ns: i64,
 }
 
-/// `#RANK`, `#DEFEXRANK`, `#TOTAL`은 반영 여부가 정해지지 않아서 원값만 보관한다.
+/// `#RANK`, `#DEFEXRANK`는 판정에 쓰지 않고 원값만 보관한다. `#TOTAL`은 게이지 회복량에 쓴다(`prismic-judge`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ChartMeta {
     pub title: Option<String>,

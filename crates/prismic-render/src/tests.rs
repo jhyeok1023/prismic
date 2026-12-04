@@ -1,6 +1,7 @@
 use prismic_bms::{Lane, Note, NoteKind, TimingSegment};
 use prismic_skin::{
-    Destination, LaneSprites, PlaySkin, SceneTimes, SkinHeader, SkinImage, SkinResolution, Source,
+    ComboNumber, Destination, Element, GrooveGauge, LaneSprites, NowJudge, NumberAlign, PlaySkin,
+    SceneTimes, SkinHeader, SkinImage, SkinObject, SkinResolution, Source,
 };
 
 use super::*;
@@ -141,6 +142,7 @@ fn skin() -> PlaySkin {
                 LaneSprites::default()
             }
         }),
+        bar_line: None,
     }
 }
 
@@ -315,18 +317,20 @@ fn animated_source_steps_through_cells() {
 fn sprite_list_merges_same_image_and_counts_overflow() {
     let mut sprites = SpriteList::with_capacity(3);
     for image in [0, 0, 1, 1] {
-        sprites.push(image, SpriteInstance::default());
+        sprites.push(image, SpriteBlend::Alpha, SpriteInstance::default());
     }
     assert_eq!(
         sprites.batches(),
         [
             DrawBatch {
                 image: 0,
+                blend: SpriteBlend::Alpha,
                 first_instance: 0,
                 instance_count: 2
             },
             DrawBatch {
                 image: 1,
+                blend: SpriteBlend::Alpha,
                 first_instance: 2,
                 instance_count: 1
             },
@@ -334,4 +338,313 @@ fn sprite_list_merges_same_image_and_counts_overflow() {
     );
     assert_eq!(sprites.dropped_count(), 1);
     assert_eq!(sprites.capacity(), 3);
+}
+
+const NANOS_PER_MILLI: i64 = 1_000_000;
+const GAUGE_SCALE: GaugeScale = GaugeScale {
+    clear_percent: 80.0,
+    max_percent: 100.0,
+};
+
+fn ms(value: i64) -> i64 {
+    value * NANOS_PER_MILLI
+}
+
+/// 씬 시작이 차트 시각 −1초인 상태.
+fn skin_state() -> SkinState {
+    SkinState::new(ms(-1000), ms(60_000), 22.0, GAUGE_SCALE)
+}
+
+fn keyframe(time_ms: i32, x: i32) -> Destination {
+    Destination {
+        time_ms,
+        x,
+        y: 0,
+        w: 10,
+        h: 10,
+        ..note_area()
+    }
+}
+
+fn image_skin(element: Element) -> PlaySkin {
+    PlaySkin {
+        objects: vec![SkinObject::Image(element)],
+        ..skin()
+    }
+}
+
+/// 노트 없이 스킨 오브젝트만 그린다.
+fn draw_skin(renderer: &mut SkinRenderer, state: &SkinState, now_ns: i64) -> Vec<SpriteInstance> {
+    let mut sprites = SpriteList::with_capacity(256);
+    renderer.draw(state, &[], &[], now_ns, 0.0, &mut sprites);
+    sprites.instances().to_vec()
+}
+
+#[test]
+fn image_interpolates_keyframes_and_loops_from_loop_time() {
+    let element = Element {
+        source: source(0),
+        keyframes: vec![
+            Destination {
+                loop_ms: 100,
+                ..keyframe(0, 0)
+            },
+            keyframe(200, 100),
+        ],
+        draw_ops: Vec::new(),
+    };
+    let mut renderer = SkinRenderer::new(&image_skin(element), 1.0, Vec::new());
+    let state = skin_state();
+    // 씬 시작(−1000ms) 기준 50ms → x 25.
+    assert_eq!(
+        draw_skin(&mut renderer, &state, ms(-950))[0].dst_px[0],
+        25.0
+    );
+    // 250ms는 loop 구간(100~200ms)에서 150ms → x 75.
+    assert_eq!(
+        draw_skin(&mut renderer, &state, ms(-750))[0].dst_px[0],
+        75.0
+    );
+}
+
+#[test]
+fn timer_off_hides_and_loop_minus_one_hides_after_end() {
+    let element = Element {
+        source: source(0),
+        keyframes: vec![
+            Destination {
+                timer: 46,
+                loop_ms: -1,
+                ..keyframe(0, 0)
+            },
+            keyframe(500, 0),
+        ],
+        draw_ops: Vec::new(),
+    };
+    let mut renderer = SkinRenderer::new(&image_skin(element), 1.0, Vec::new());
+    let mut state = skin_state();
+    assert!(draw_skin(&mut renderer, &state, 0).is_empty());
+    let judge = RecentJudge {
+        kind: 1,
+        combo: 1,
+        offset_ns: ms(-10),
+    };
+    state.on_judge(3, judge, ms(1000));
+    assert_eq!(draw_skin(&mut renderer, &state, ms(1400)).len(), 1);
+    assert!(draw_skin(&mut renderer, &state, ms(1501)).is_empty());
+}
+
+#[test]
+fn runtime_ops_follow_recent_judgment_timing() {
+    let element = Element {
+        source: source(0),
+        keyframes: vec![keyframe(0, 0)],
+        draw_ops: vec![prismic_skin::ops::NOW_JUDGE_1P_FAST],
+    };
+    let mut renderer = SkinRenderer::new(&image_skin(element), 1.0, Vec::new());
+    let mut state = skin_state();
+    let fast_great = RecentJudge {
+        kind: 1,
+        combo: 1,
+        offset_ns: ms(-10),
+    };
+    state.on_judge(1, fast_great, 0);
+    assert_eq!(draw_skin(&mut renderer, &state, 0).len(), 1);
+    state.on_judge(
+        1,
+        RecentJudge {
+            kind: 0,
+            ..fast_great
+        },
+        0,
+    );
+    assert!(
+        draw_skin(&mut renderer, &state, 0).is_empty(),
+        "PGREAT has no FAST/SLOW"
+    );
+}
+
+#[test]
+fn key_beam_timer_runs_while_pressed() {
+    let element = Element {
+        source: source(0),
+        keyframes: vec![Destination {
+            timer: 102,
+            ..keyframe(0, 0)
+        }],
+        draw_ops: Vec::new(),
+    };
+    let mut renderer = SkinRenderer::new(&image_skin(element), 1.0, Vec::new());
+    let mut state = skin_state();
+    state.on_key(2, true, 0);
+    assert_eq!(draw_skin(&mut renderer, &state, ms(10)).len(), 1);
+    state.on_key(2, false, ms(20));
+    assert!(draw_skin(&mut renderer, &state, ms(30)).is_empty());
+}
+
+fn now_judge_skin(digits: u32) -> PlaySkin {
+    let judge = Element {
+        source: source(0),
+        keyframes: vec![Destination {
+            timer: 46,
+            x: 200,
+            y: 300,
+            w: 50,
+            h: 20,
+            ..note_area()
+        }],
+        draw_ops: Vec::new(),
+    };
+    let combo = ComboNumber {
+        element: Element {
+            source: Source {
+                w: 100,
+                div_x: 10,
+                ..source(0)
+            },
+            keyframes: vec![Destination {
+                timer: 46,
+                x: 60,
+                y: 0,
+                w: 10,
+                h: 20,
+                ..note_area()
+            }],
+            draw_ops: Vec::new(),
+        },
+        digits,
+        align: NumberAlign::Center,
+        space_px: 0,
+    };
+    let mut now_judge = NowJudge {
+        shift_by_combo: true,
+        ..NowJudge::default()
+    };
+    now_judge.judgments[0] = Some(judge.clone());
+    now_judge.judgments[3] = Some(judge);
+    now_judge.combos[0] = Some(combo.clone());
+    now_judge.combos[3] = Some(combo);
+    PlaySkin {
+        objects: vec![SkinObject::NowJudge(Box::new(now_judge))],
+        ..skin()
+    }
+}
+
+#[test]
+fn now_judge_draws_combo_digits_centered_and_shifts_judge() {
+    let mut renderer = SkinRenderer::new(&now_judge_skin(4), 1.0, Vec::new());
+    let mut state = skin_state();
+    state.on_judge(
+        0,
+        RecentJudge {
+            kind: 0,
+            combo: 42,
+            offset_ns: 0,
+        },
+        0,
+    );
+    let sprites = draw_skin(&mut renderer, &state, ms(10));
+    let xs: Vec<f32> = sprites.iter().map(|sprite| sprite.dst_px[0]).collect();
+    // 숫자: 왼쪽 끝 200 + 60 − 4×10/2 = 240, 빈칸 2개 → 10만큼 오른쪽으로. 판정 문자는 숫자 길이 20의 절반만큼 왼쪽.
+    assert_eq!(xs, [250.0, 260.0, 190.0]);
+    // 숫자 4 → 칸 4, 숫자 2 → 칸 2. 칸 폭은 10px(이미지 100px의 0.1).
+    assert_eq!(sprites[0].uv[0], 0.4);
+    assert_eq!(sprites[1].uv[0], 0.2);
+    // 판정 문자와 숫자 바닥이 같다.
+    assert_eq!(sprites[0].dst_px[1], 300.0);
+}
+
+#[test]
+fn bad_judgment_shows_no_combo() {
+    let mut renderer = SkinRenderer::new(&now_judge_skin(4), 1.0, Vec::new());
+    let mut state = skin_state();
+    state.on_judge(
+        0,
+        RecentJudge {
+            kind: 3,
+            combo: 0,
+            offset_ns: 0,
+        },
+        0,
+    );
+    let sprites = draw_skin(&mut renderer, &state, ms(10));
+    assert_eq!(sprites.len(), 1);
+    assert_eq!(sprites[0].dst_px[0], 200.0);
+}
+
+#[test]
+fn groove_gauge_lights_parts_and_uses_clear_cells_from_80_percent() {
+    let gauge = GrooveGauge {
+        element: Element {
+            source: Source {
+                w: 40,
+                div_x: 4,
+                ..source(0)
+            },
+            keyframes: vec![Destination {
+                x: 0,
+                y: 0,
+                w: 10,
+                h: 30,
+                ..note_area()
+            }],
+            draw_ops: Vec::new(),
+        },
+        ex: false,
+        add_x: 1,
+        add_y: 0,
+        parts: 10,
+        anim_type: 1,
+        anim_range: 0,
+        anim_cycle_ms: 33,
+    };
+    let skin = PlaySkin {
+        objects: vec![SkinObject::GrooveGauge(gauge)],
+        ..skin()
+    };
+    let mut renderer = SkinRenderer::new(&skin, 1.0, Vec::new());
+    let mut state = skin_state();
+    state.set_gauge_percent(84.0);
+    let sprites = draw_skin(&mut renderer, &state, 0);
+    assert_eq!(sprites.len(), 10);
+    // 폭 = add_x × 50 = 50px, 10칸.
+    assert_eq!(sprites[9].dst_px, [45.0, 0.0, 5.0, 30.0]);
+    let cells: Vec<f32> = sprites.iter().map(|sprite| sprite.uv[0] * 10.0).collect();
+    // 칸 i의 윗값 i×10%: 80% 미만이면 +1(파랑). 8칸이 켜짐(84% → 8칸).
+    assert_eq!(
+        cells,
+        [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 2.0, 2.0],
+        "parts 1-7 lit blue, part 8 lit red, parts 9-10 unlit red"
+    );
+}
+
+#[test]
+fn bar_lines_scroll_with_notes_and_vanish_after_passing() {
+    let bar_line = Element {
+        source: source(0),
+        keyframes: vec![Destination {
+            x: 10,
+            y: JUDGE_Y_PX as i32,
+            w: 40,
+            h: 2,
+            ..note_area()
+        }],
+        draw_ops: Vec::new(),
+    };
+    let skin = PlaySkin {
+        objects: vec![SkinObject::Notes],
+        bar_line: Some(bar_line),
+        ..skin()
+    };
+    let mut renderer = SkinRenderer::new(&skin, 4.0, vec![0.0, 2.0, 8.0]);
+    let state = skin_state();
+    let mut sprites = SpriteList::with_capacity(16);
+    renderer.draw(&state, &[], &[], 0, 1.0, &mut sprites);
+    // beat 0은 지났고, beat 2는 1beat 앞(레인 400px의 1/4 위), beat 8은 화면 밖.
+    let ys: Vec<f32> = sprites
+        .instances()
+        .iter()
+        .map(|sprite| sprite.dst_px[1])
+        .collect();
+    assert_eq!(ys, [JUDGE_Y_PX - 100.0]);
 }
