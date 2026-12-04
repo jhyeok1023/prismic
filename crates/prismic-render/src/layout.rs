@@ -224,6 +224,8 @@ impl LaneLayout {
         }
     }
 
+    /// 판정선 아래로 나간 부분은 잘라 낸다. LR2 스킨은 판정선 아래에 레인 공간이 없고
+    /// 기어를 `#DST_NOTE`보다 먼저 그려서, 놓친 노트를 그대로 그리면 기어 위에 겹친다.
     fn push_rect(
         &self,
         sprite: Sprite,
@@ -232,13 +234,18 @@ impl LaneLayout {
         animation_ms: i64,
         out: &mut SpriteList,
     ) {
+        let visible_height_px = (top_y_px + height_px).min(self.judge_y_px) - top_y_px;
+        if visible_height_px <= 0.0 {
+            return;
+        }
+        let mut uv = sprite.uv_at(animation_ms);
+        if visible_height_px < height_px {
+            uv[3] = uv[1] + (uv[3] - uv[1]) * (visible_height_px / height_px);
+        }
         out.push(
             sprite.image,
             SpriteBlend::Alpha,
-            SpriteInstance::plain(
-                [self.x_px, top_y_px, self.width_px, height_px],
-                sprite.uv_at(animation_ms),
-            ),
+            SpriteInstance::plain([self.x_px, top_y_px, self.width_px, visible_height_px], uv),
         );
     }
 }
@@ -246,7 +253,7 @@ impl LaneLayout {
 /// 노트 하나의 판정 진행 상태. 지뢰는 판정하지 않으므로 상태와 상관없이 시각이 지나면 사라진다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NoteProgress {
-    /// 아직 판정하지 않았다. 판정 시각이 지나도 판정선 아래로 계속 내려간다.
+    /// 아직 판정하지 않았다. 판정 시각이 지나도 계속 내려가고, 판정선 아래로 나간 부분은 잘려 보이지 않는다.
     #[default]
     Pending,
     /// CN 시작을 쳤고 누르고 있다. 시작 노트를 판정선에 붙여 그린다.

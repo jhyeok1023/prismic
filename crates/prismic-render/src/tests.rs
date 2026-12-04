@@ -276,12 +276,35 @@ fn held_long_note_pins_start_to_judge_line_and_stretches_body() {
 }
 
 #[test]
-fn pending_note_keeps_falling_below_judge_line() {
+fn pending_note_sinks_into_judge_line() {
     let skin = skin();
     let mut layout = NoteLayout::new(&skin, VISIBLE_BEATS);
     let notes = [note(0.5, 1.0, NoteKind::Normal)];
     let mut sprites = SpriteList::with_capacity(8);
 
+    // 0.0625beat 지남 = 바닥이 판정선 6.25px 아래, 노트 10px 중 3.75px만 보인다.
+    layout.layout(
+        &notes,
+        &[NoteProgress::Pending],
+        NANOS_PER_SECOND / 2,
+        1.0625,
+        0,
+        &mut sprites,
+    );
+    let [instance] = sprites.instances() else {
+        panic!("expected one sprite, got {:?}", sprites.instances());
+    };
+    let top_y_px = JUDGE_Y_PX + 6.25 - NOTE_HEIGHT_PX as f32;
+    assert_eq!(instance.dst_px[1], top_y_px);
+    assert_eq!(instance.dst_px[3], JUDGE_Y_PX - top_y_px);
+    let full_v1 = NOTE_HEIGHT_PX as f32 / IMAGE_SIZE_PX as f32;
+    assert!(
+        (instance.uv[3] - full_v1 * 0.375).abs() < 1e-6,
+        "{instance:?}"
+    );
+
+    // 1beat 지남 = 노트 전체가 판정선 아래.
+    sprites.clear();
     layout.layout(
         &notes,
         &[NoteProgress::Pending],
@@ -290,14 +313,41 @@ fn pending_note_keeps_falling_below_judge_line() {
         0,
         &mut sprites,
     );
-    let [instance] = sprites.instances() else {
-        panic!("expected one sprite, got {:?}", sprites.instances());
-    };
-    // 1beat 지남 = 판정선 100px 아래.
-    assert_eq!(
-        instance.dst_px[1],
-        JUDGE_Y_PX + 100.0 - NOTE_HEIGHT_PX as f32
+    assert!(sprites.instances().is_empty(), "{:?}", sprites.instances());
+}
+
+#[test]
+fn pending_long_note_body_is_cut_at_judge_line() {
+    let skin = skin();
+    let mut layout = NoteLayout::new(&skin, VISIBLE_BEATS);
+    let notes = [note(
+        0.5,
+        1.0,
+        NoteKind::Long {
+            end_time_ns: 3 * NANOS_PER_SECOND / 2,
+            end_beat: 3.0,
+            end_keysound: None,
+        },
+    )];
+    let mut sprites = SpriteList::with_capacity(8);
+
+    // 시작 노트는 판정선 25px 아래로 다 잘리고, 몸통은 판정선까지만 남는다.
+    layout.layout(
+        &notes,
+        &[NoteProgress::Pending],
+        NANOS_PER_SECOND * 5 / 8,
+        1.25,
+        0,
+        &mut sprites,
     );
+    let [body, end] = sprites.instances() else {
+        panic!("expected body and end; got {:?}", sprites.instances());
+    };
+    let end_bottom_y_px = JUDGE_Y_PX - 175.0;
+    assert_eq!(body.dst_px[1], end_bottom_y_px);
+    assert_eq!(body.dst_px[3], JUDGE_Y_PX - end_bottom_y_px);
+    assert_eq!(end.dst_px[1], end_bottom_y_px - NOTE_HEIGHT_PX as f32);
+    assert_eq!([body.uv[0], end.uv[0]], [source_u0(80), source_u0(60)]);
 }
 
 #[test]
