@@ -5,6 +5,7 @@ use std::time::Duration;
 use prismic_gpu::{FrameStatus, ImageRgba8, PresentMode, SpriteRenderer, TextureUploader};
 use prismic_render::SpriteList;
 use sdl3::event::Event;
+use sdl3::keyboard::Keycode;
 
 const WINDOW_TITLE: &str = "prismic";
 /// 스킨 없이 그릴 때 쓰는 좌표계 크기.
@@ -39,6 +40,9 @@ pub(crate) trait Scene {
     /// swapchain 텍스처를 받은 직후에 부른다. vsync 대기가 끝난 뒤이므로 화면에 쓸 시각은 여기서 잰다.
     /// 스트리밍 텍스처(`SceneAssets::streaming_sizes_px`)는 `uploader`로 갱신한다.
     fn draw(&mut self, sprites: &mut SpriteList, uploader: &mut TextureUploader<'_>);
+
+    /// 창이 받은 키 누름. 키 반복도 들어온다. 플레이 입력은 이 경로가 아니라 입력 스레드로 받는다.
+    fn on_key_down(&mut self, _key: Keycode) {}
 }
 
 /// GPU에 올릴 이미지와 그 이미지를 쓰는 좌표계 크기.
@@ -98,8 +102,12 @@ pub(crate) fn run(
 
     'frames: loop {
         for event in event_pump.poll_iter() {
-            if matches!(event, Event::Quit { .. }) {
-                break 'frames;
+            match event {
+                Event::Quit { .. } => break 'frames,
+                Event::KeyDown {
+                    keycode: Some(key), ..
+                } => scene.on_key_down(key),
+                _ => {}
             }
         }
         if !scene.is_running() {

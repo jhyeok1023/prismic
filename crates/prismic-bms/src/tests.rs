@@ -340,3 +340,43 @@ fn random_branches_are_fixed_for_a_given_seed() {
         .collect();
     assert_eq!(lanes, vec![Lane::Key4, Lane::Key2, Lane::Key3, Lane::Key2]);
 }
+
+#[test]
+fn header_reads_metadata_without_notes() {
+    let source = "#PLAYER 1\n#TITLE Song\n#ARTIST someone\n#PLAYLEVEL 10\n#DIFFICULTY 3\n\
+                  #BPM 150\n#STAGEFILE s.png\n#WAV01 a.wav\n#00111:01\n";
+    let meta = chart_header(source.as_bytes(), 0).unwrap();
+    assert_eq!(meta.title.as_deref(), Some("Song"));
+    assert_eq!(meta.artist.as_deref(), Some("someone"));
+    assert_eq!(meta.play_level, Some(10));
+    assert_eq!(meta.difficulty, Some(3));
+    assert_eq!(meta.initial_bpm, 150.0);
+    assert_eq!(meta.stage_file, Some(std::path::PathBuf::from("s.png")));
+}
+
+#[test]
+fn header_applies_random_blocks() {
+    let source = "#RANDOM 1\n#IF 1\n#TITLE inside\n#ENDIF\n#ENDRANDOM\n#00116:01\n";
+    let meta = chart_header(source.as_bytes(), 0).unwrap();
+    assert_eq!(meta.title.as_deref(), Some("inside"));
+    assert_eq!(meta.initial_bpm, 130.0);
+}
+
+#[test]
+fn header_accepts_only_single_play_charts() {
+    let header = |body: &str| chart_header(format!("#TITLE t\n{body}").as_bytes(), 0);
+    assert!(header("#00151:01\n").is_ok());
+    assert!(header("#001D9:01\n").is_ok());
+    assert!(matches!(
+        header("#00101:01\n#00117:01\n"),
+        Err(LoadError::NoPlayableNotes)
+    ));
+    assert!(matches!(
+        header("#00111:01\n#00121:01\n"),
+        Err(LoadError::NotSinglePlay)
+    ));
+    assert!(matches!(
+        header("#00111:01\n#001E2:01\n"),
+        Err(LoadError::NotSinglePlay)
+    ));
+}

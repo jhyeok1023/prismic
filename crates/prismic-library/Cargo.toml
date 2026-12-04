@@ -1,0 +1,8 @@
+[package]
+name = "prismic-library"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+log = "0.4"
+prismic-bms = { path = "../prismic-bms" }

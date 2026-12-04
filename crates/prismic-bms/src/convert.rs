@@ -21,7 +21,7 @@ const LANES: [Lane; LANE_COUNT] = [
     Lane::Key7,
 ];
 // https://hitkey.bms.ms/cmds.htm#BPM : #BPM을 생략하면 130이다.
-const DEFAULT_BPM: f64 = 130.0;
+pub(crate) const DEFAULT_BPM: f64 = 130.0;
 
 pub(crate) fn convert(raw: &RawChart, random_seed: u64) -> Result<Chart, LoadError> {
     let initial_bpm = raw.bpm.unwrap_or_else(|| {
@@ -218,7 +218,7 @@ fn densify(paths: &[Option<String>]) -> (Vec<Option<u16>>, Vec<PathBuf>) {
     (index, dense_paths)
 }
 
-fn meta_of(raw: &RawChart, initial_bpm: f64) -> ChartMeta {
+pub(crate) fn meta_of(raw: &RawChart, initial_bpm: f64) -> ChartMeta {
     ChartMeta {
         title: raw.title.clone(),
         subtitle: raw.subtitle.clone(),

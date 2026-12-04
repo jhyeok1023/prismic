@@ -2863,9 +2863,11 @@ dependencies = [
  "prismic-gpu",
  "prismic-input",
  "prismic-judge",
+ "prismic-library",
  "prismic-pipewire",
  "prismic-render",
  "prismic-skin",
+ "prismic-text",
  "rtrb",
  "sdl3",
 ]
@@ -2950,6 +2952,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "prismic-library"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "prismic-bms",
+]
+
+[[package]]
 name = "prismic-pipewire"
 version = "0.1.0"
 dependencies = [
@@ -2976,6 +2986,15 @@ dependencies = [
  "image",
  "log",
  "miniz_oxide 0.9.1",
+]
+
+[[package]]
+name = "prismic-text"
+version = "0.1.0"
+dependencies = [
+ "ab_glyph",
+ "log",
+ "prismic-render",
 ]
 
 [[package]]

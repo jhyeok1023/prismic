@@ -140,35 +140,38 @@ impl std::fmt::Display for OutOfScope {
     }
 }
 
+/// 헤더만 읽은 결과. 노트는 채널 종류만 본다.
+#[derive(Debug, Default)]
+pub(crate) struct RawHeader {
+    /// 메타데이터 필드만 채워져 있다.
+    pub(crate) chart: RawChart,
+    pub(crate) has_1p_notes: bool,
+    pub(crate) has_2p_notes: bool,
+}
+
 struct Parser {
     chart: RawChart,
+    /// `true`면 메타데이터 헤더만 해석하고, 채널 줄은 1P·2P 노트 채널인지만 본다. 경고도 메타데이터 값 오류만 남긴다.
+    header_only: bool,
+    has_1p_notes: bool,
+    has_2p_notes: bool,
     ln_type_supported: bool,
     /// 같은 항목은 횟수로 묶는다. 2P 채널이 수백 줄 있어도 로그가 넘치지 않게 하기 위해서다.
     out_of_scope: Vec<(OutOfScope, usize)>,
 }
 
 pub(crate) fn parse(lines: &[Line<'_>]) -> RawChart {
-    let mut parser = Parser {
-        chart: RawChart {
+    let mut parser = Parser::new(
+        RawChart {
             wav_paths: vec![None; ID_COUNT],
             bmp_paths: vec![None; ID_COUNT],
             bpm_defs: vec![None; ID_COUNT],
             stop_defs: vec![None; ID_COUNT],
             ..RawChart::default()
         },
-        ln_type_supported: true,
-        out_of_scope: Vec::new(),
-    };
-    for line in lines {
-        match &line.kind {
-            LineKind::Header { name, args } => parser.header(line.line_no, name, args),
-            LineKind::Message {
-                measure,
-                channel,
-                data,
-            } => parser.message(line.line_no, *measure, *channel, data),
-        }
-    }
+        false,
+    );
+    parser.feed(lines);
     if !parser.ln_type_supported {
         parser.chart.objects.retain(|obj| {
             !matches!(
@@ -185,6 +188,17 @@ pub(crate) fn parse(lines: &[Line<'_>]) -> RawChart {
     }
     merge_same_slot(&mut parser.chart.objects);
     parser.chart
+}
+
+/// 곡 목록용. 노트 위치와 키음·BGA 정의는 만들지 않는다.
+pub(crate) fn parse_header(lines: &[Line<'_>]) -> RawHeader {
+    let mut parser = Parser::new(RawChart::default(), true);
+    parser.feed(lines);
+    RawHeader {
+        chart: parser.chart,
+        has_1p_notes: parser.has_1p_notes,
+        has_2p_notes: parser.has_2p_notes,
+    }
 }
 
 /// https://hitkey.bms.ms/cmds.htm#BEHAVIOR-IN-GENERAL-IMPLEMENTATION :
@@ -210,6 +224,30 @@ fn merge_same_slot(objects: &mut Vec<RawObject>) {
 }
 
 impl Parser {
+    fn new(chart: RawChart, header_only: bool) -> Self {
+        Self {
+            chart,
+            header_only,
+            has_1p_notes: false,
+            has_2p_notes: false,
+            ln_type_supported: true,
+            out_of_scope: Vec::new(),
+        }
+    }
+
+    fn feed(&mut self, lines: &[Line<'_>]) {
+        for line in lines {
+            match &line.kind {
+                LineKind::Header { name, args } => self.header(line.line_no, name, args),
+                LineKind::Message {
+                    measure,
+                    channel,
+                    data,
+                } => self.message(line.line_no, *measure, *channel, data),
+            }
+        }
+    }
+
     fn warn_out_of_scope(&mut self, item: OutOfScope) {
         match self
             .out_of_scope
@@ -227,7 +265,7 @@ impl Parser {
         let chart = &mut self.chart;
         match name {
             "PLAYER" => {
-                if args != SUPPORTED_PLAYER {
+                if args != SUPPORTED_PLAYER && !self.header_only {
                     log::warn!(
                         "line {line_no}: #PLAYER {args} is not supported; reading only 1P 7K lanes"
                     );
@@ -246,6 +284,7 @@ impl Parser {
             "BPM" => chart.bpm = parse_positive(line_no, name, args).or(chart.bpm),
             "STAGEFILE" => chart.stage_file = Some(args.to_string()),
             "BANNER" => chart.banner = Some(args.to_string()),
+            _ if self.header_only => {}
             "LNTYPE" => {
                 self.ln_type_supported = args == SUPPORTED_LN_TYPE;
                 if !self.ln_type_supported {
@@ -294,6 +333,15 @@ impl Parser {
     }
 
     fn message(&mut self, line_no: usize, measure: u16, channel: [u8; 2], data: &str) {
+        if self.header_only {
+            // 노트가 모두 `00`인 줄도 노트가 있다고 본다. 목록에서 거르는 용도라 이 정도로 충분하다.
+            match note_side(channel) {
+                Some(PlayerSide::One) => self.has_1p_notes = true,
+                Some(PlayerSide::Two) => self.has_2p_notes = true,
+                None => {}
+            }
+            return;
+        }
         if &channel == b"02" {
             match data.parse::<f64>() {
                 // https://hitkey.bms.ms/cmds.htm#BEHAVIOR-IN-GENERAL-IMPLEMENTATION : #xxx02도 뒤 줄이 이긴다.
@@ -360,6 +408,25 @@ fn split_id_header(name: &str) -> Option<(&str, ObjId)> {
     let split_at = name.len().checked_sub(OBJ_PAIR_LEN)?;
     let (prefix, id) = name.split_at_checked(split_at)?;
     Some((prefix, ObjId::parse(id)?))
+}
+
+enum PlayerSide {
+    One,
+    Two,
+}
+
+/// https://hitkey.bms.ms/cmds.htm#KEYMAP-TABLE : 1P는 1x(보이는 노트)·3x(숨은 노트)·5x(롱노트)·Dx(지뢰),
+/// 2P는 2x·4x·6x·Ex다. 건반 번호 x 중 7은 7K SP에서 쓰지 않는다(`classify_channel`과 같다).
+fn note_side(channel: [u8; 2]) -> Option<PlayerSide> {
+    let [kind, key] = channel;
+    if !matches!(key, b'1'..=b'6' | b'8' | b'9') {
+        return None;
+    }
+    match kind {
+        b'1' | b'3' | b'5' | b'D' => Some(PlayerSide::One),
+        b'2' | b'4' | b'6' | b'E' => Some(PlayerSide::Two),
+        _ => None,
+    }
 }
 
 /// https://hitkey.bms.ms/cmds.htm#KEYMAP-TABLE : BME 7K는 16이 스크래치, 11-15가 1-5번, 18·19가 6·7번 건반이다.
@@ -492,11 +559,7 @@ mod tests {
 
     #[test]
     fn out_of_scope_items_are_counted_once() {
-        let mut parser = Parser {
-            chart: RawChart::default(),
-            ln_type_supported: true,
-            out_of_scope: Vec::new(),
-        };
+        let mut parser = Parser::new(RawChart::default(), false);
         for line in lex("#00121:01\n#00221:01\n#VOLWAV 80\n#PREVIEW a.ogg\n") {
             if let LineKind::Header { name, args } = &line.kind {
                 parser.header(line.line_no, name, args);

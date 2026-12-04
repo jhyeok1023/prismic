@@ -21,6 +21,8 @@ pub use chart::{
 pub enum LoadError {
     Io(std::io::Error),
     NoPlayableNotes,
+    /// 2P 노트 채널이 있다(DP 차트). `load_chart_header`만 돌려준다.
+    NotSinglePlay,
 }
 
 impl std::fmt::Display for LoadError {
@@ -28,6 +30,7 @@ impl std::fmt::Display for LoadError {
         match self {
             Self::Io(error) => write!(f, "failed to read chart file: {error}"),
             Self::NoPlayableNotes => write!(f, "chart has no playable 7K SP notes"),
+            Self::NotSinglePlay => write!(f, "chart has 2P notes (DP)"),
         }
     }
 }
@@ -58,6 +61,42 @@ pub fn load_chart_with_seed(bytes: &[u8], seed: u64) -> Result<Chart, LoadError>
     let active_lines = control::evaluate(lines, &mut rng::SplitMix64::new(seed));
     let raw = parse::parse(&active_lines);
     convert::convert(&raw, seed)
+}
+
+/// 곡 목록용으로 헤더만 읽는다. 노트 시각과 키음·BGA 정의는 만들지 않아 `load_chart`보다 훨씬 빠르다.
+/// `#RANDOM`은 새 시드로 평가한다(`#IF` 안의 제목도 읽기 위해서다). `#BPM`이 없으면 `initial_bpm`은 기본값 130이다.
+/// STAGEFILE·BANNER 경로는 `load_chart_file`처럼 차트 폴더 기준으로 합친다.
+/// 범위 밖 커맨드·채널 경고는 남기지 않는다.
+///
+/// # Errors
+///
+/// 파일을 읽지 못하면 `LoadError::Io`, 1P 노트 채널이 없으면 `LoadError::NoPlayableNotes`,
+/// 2P 노트 채널이 있으면 `LoadError::NotSinglePlay`를 돌려준다.
+pub fn load_chart_header(path: &Path) -> Result<ChartMeta, LoadError> {
+    let bytes = std::fs::read(path).map_err(LoadError::Io)?;
+    let mut meta = chart_header(&bytes, rng::fresh_seed())?;
+    if let Some(chart_dir) = path.parent() {
+        for path in meta.stage_file.iter_mut().chain(meta.banner.iter_mut()) {
+            *path = chart_dir.join(&*path);
+        }
+    }
+    Ok(meta)
+}
+
+/// 7K SP만 받는다. DP를 지원하면 2P 채널이 있는 차트도 돌려준다.
+fn chart_header(bytes: &[u8], seed: u64) -> Result<ChartMeta, LoadError> {
+    let source = decode::decode_chart_text(bytes);
+    let lines = lex::lex(&source);
+    let active_lines = control::evaluate(lines, &mut rng::SplitMix64::new(seed));
+    let header = parse::parse_header(&active_lines);
+    if header.has_2p_notes {
+        return Err(LoadError::NotSinglePlay);
+    }
+    if !header.has_1p_notes {
+        return Err(LoadError::NoPlayableNotes);
+    }
+    let initial_bpm = header.chart.bpm.unwrap_or(convert::DEFAULT_BPM);
+    Ok(convert::meta_of(&header.chart, initial_bpm))
 }
 
 /// 파일을 읽어 `load_chart`로 로드하고, 키음·BGA·STAGEFILE·BANNER 경로를 차트 파일이 있는 폴더 기준으로 합친다.

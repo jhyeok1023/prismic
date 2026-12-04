@@ -14,13 +14,14 @@ use prismic_render::GreenNumber;
 use prismic_skin::{PlaySkin, SkinObject, SkinSettings, SystemOps, load_play_skin};
 
 mod bga_assets;
+mod menu;
 mod skin_budget;
 
 mod window;
 
 use window::{WindowMode, WindowSettings};
 
-const USAGE: &str = "usage: prismic [--fullscreen] <chart path> [play skin .lr2skin path]";
+const USAGE: &str = "usage: prismic [--fullscreen] [<chart path> [play skin .lr2skin path]]";
 const FULLSCREEN_FLAG: &str = "--fullscreen";
 const NANOS_PER_SECOND: i64 = 1_000_000_000;
 const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
@@ -50,7 +51,7 @@ fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
     let Some(Args {
-        chart_path: path,
+        chart_path,
         skin_path,
         force_fullscreen,
     }) = parse_args(std::env::args_os().skip(1))
@@ -66,6 +67,9 @@ fn main() -> ExitCode {
         }
     };
     let window_settings = window_settings(&config, force_fullscreen);
+    let Some(path) = chart_path else {
+        return menu::run(&config, window_settings);
+    };
     let skin_path = skin_path.or_else(|| {
         config
             .skin
@@ -153,7 +157,8 @@ fn main() -> ExitCode {
 
 #[derive(Debug, PartialEq, Eq)]
 struct Args {
-    chart_path: PathBuf,
+    /// 없으면 부팅(곡 스캔)과 곡 선택 화면으로 시작한다.
+    chart_path: Option<PathBuf>,
     /// 없으면 설정 파일의 플레이 스킨을 쓴다.
     skin_path: Option<PathBuf>,
     /// `true`면 설정 파일과 상관없이 전체화면이다.
@@ -201,7 +206,7 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Option<Args> {
         }
     }
     Some(Args {
-        chart_path: chart_path?,
+        chart_path,
         skin_path,
         force_fullscreen,
     })
@@ -1006,7 +1011,7 @@ mod tests {
 
     fn expected(chart: &str, skin: Option<&str>, force_fullscreen: bool) -> Option<Args> {
         Some(Args {
-            chart_path: PathBuf::from(chart),
+            chart_path: Some(PathBuf::from(chart)),
             skin_path: skin.map(PathBuf::from),
             force_fullscreen,
         })
@@ -1030,9 +1035,20 @@ mod tests {
     }
 
     #[test]
+    fn no_chart_starts_the_menu() {
+        let menu = |force_fullscreen| {
+            Some(Args {
+                chart_path: None,
+                skin_path: None,
+                force_fullscreen,
+            })
+        };
+        assert_eq!(parse(&[]), menu(false));
+        assert_eq!(parse(&["--fullscreen"]), menu(true));
+    }
+
+    #[test]
     fn rejects_bad_arguments() {
-        assert_eq!(parse(&[]), None);
-        assert_eq!(parse(&["--fullscreen"]), None);
         assert_eq!(parse(&["--window", "a.bms"]), None);
         assert_eq!(parse(&["a.bms", "s.lr2skin", "extra"]), None);
     }

@@ -20,7 +20,7 @@
 ## 결정
 
 - `crates/prismic-config`: 설정 구조체와 읽기·쓰기만 둔다. SDL·GPU·오디오·스킨 크레이트에 의존하지 않는다. 파일은 `<실행 파일 폴더>/config.toml`이고, 없으면 기본값이다. 빠진 항목은 기본값으로 채우고, 범위 밖 값(목록에 없는 버퍼 크기, 0 크기 창)은 경고하고 기본값으로 바꾼다. 저장은 임시 파일에 쓴 뒤 이름을 바꾼다.
-- `crates/prismic-launcher`: Iced 0.14 바이너리. 폴더 선택은 `rfd`(Linux는 xdg-desktop-portal)로 한다. 실행 버튼은 설정을 저장하고 옆에 있는 `prismic`을 인자 없이 띄운다. 곡 선택은 게임 쪽에 나중에 만든다.
+- `crates/prismic-launcher`: Iced 0.14 바이너리. 폴더 선택은 `rfd`(Linux는 xdg-desktop-portal)로 한다. 실행 버튼은 설정을 저장하고 옆에 있는 `prismic`을 인자 없이 띄운다. 곡 선택은 게임 쪽에 둔다(ADR 0006).
 - 게임은 시작할 때 설정을 읽는다. CLI 스킨 인자와 `--fullscreen`이 설정보다 우선한다.
 - 오디오 버퍼 크기(`quantum_frames`)는 런타임 값이 된다. `MixerConfig`가 들고 있고, 입력 키음 예약 지연은 `input_schedule_delay_ns(quantum_frames)`로 계산하며, `PlaybackStream`은 `node.latency`에 같은 값을 요청한다. 고를 수 있는 값은 64·128·256·512·1024 프레임이다.
 - 출력 장치는 PipeWire 싱크의 `node.name`으로 저장하고 스트림 속성 `target.object`로 넘긴다. 장치 목록은 `prismic_pipewire::list_output_devices`가 레지스트리를 한 번 왕복해서 읽는다.
@@ -29,7 +29,7 @@
 ## 결과
 
 - 게임 바이너리에는 GUI 툴킷 의존성이 없다. 런처는 wgpu 기반이라 빌드 시간과 바이너리 크기가 크다.
-- 곡 선택이 생기기 전까지 런처로 실행하면 게임은 차트 인자가 없어 usage를 출력하고 끝난다.
+- 런처로 실행하면(차트 인자 없음) 게임은 부팅(곡 스캔)과 곡 선택 화면으로 시작한다(ADR 0006).
 - 버퍼 크기를 키우면 입력 키음 지연도 그만큼 늘어난다(256프레임이면 약 6.3ms).
 - 저장한 출력 장치가 없어지면 세션 매니저가 기본 장치로 연결한다. 런처는 그 장치를 "연결 안 됨"으로 보여준다.
 - Windows에서는 출력 장치 목록이 비어 있고 "시스템 기본"만 고를 수 있다. Windows 오디오 백엔드를 정할 때 다시 본다.

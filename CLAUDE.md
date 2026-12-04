@@ -86,6 +86,8 @@
 - DST 그리기 조건 op는 로드 때 평가해 거짓이면 오브젝트를 버리고, 플레이 중에 바뀌는 op(`prismic_skin::ops`)만 남긴다.
 - 입력 스레드는 판정 결과와 레인 누름·뗌을 같은 SPSC 큐(`PlayEvent`)로 메인 스레드에 보낸다. 메인 스레드는 이것으로 점수·게이지·스킨 타이머를 갱신한다.
 - 설정은 `prismic-config`가 실행 파일 옆 `config.toml`(TOML)로 읽고 쓴다. 설정 UI는 별도 바이너리 `prismic-launcher`(Iced)이고, 게임은 시작할 때 설정을 읽기만 한다. CLI 인자가 설정보다 우선한다(docs/adr/0005-launcher-and-config.md).
+- 인자 없이 실행하면 부팅 화면에서 `config.bms.folders`를 전부 스캔하고(`prismic-library`, 캐시 없음, 폴더 하나 = 곡 하나) 곡 선택 화면으로 간다. 스캔은 별도 스레드에서 `prismic_bms::load_chart_header`로 헤더만 읽는다. 1P 노트 채널이 있고 2P 노트 채널이 없는 차트만 목록에 넣는다(DP를 지원할 때까지의 임시 규칙)(docs/adr/0006-boot-and-song-select.md).
+- 게임 안 텍스트는 `prismic-text`가 그린다. ab_glyph로 글리프를 래스터화해 아틀라스(RGBA8 스트리밍 텍스처 하나)에 쌓고 글자마다 스프라이트를 낸다. 가변 폰트는 `wght` 400으로 맞춘다(Fedora 기본 CJK 폰트가 가변 폰트이고 기본 인스턴스가 Thin이다). fontdue는 가변 축을 못 바꿔서 쓰지 않는다.
 - BGA 파일 찾기와 디코딩은 `prismic-bga`가 맡는다. SDL·GPU에 의존하지 않는다. 동영상은 Linux와 Windows 모두 FFmpeg(`ffmpeg-next`, LGPL 공유 빌드)로 디코딩한다(docs/adr/0004-bga-ffmpeg-streaming.md).
 - BGA 이미지는 로드 때 전부 디코딩해 GPU에 올린다. 레이어(07)용 검은색 투명 사본도 로드 때 만든다.
 - BGA 동영상은 로드 때 열고 첫 프레임들을 채운다. 플레이 중에는 디코드 스레드 하나가 화면 차트 시각을 따라 앞서 디코딩한다. 메인 스레드는 미리 만든 프레임을 꺼내 업로드만 하고, 디코더를 기다리지 않는다. 동영상 끝은 컨테이너 길이가 아니라 디코더의 EOF로 안다.
