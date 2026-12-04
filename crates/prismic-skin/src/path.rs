@@ -28,6 +28,22 @@ impl PathResolver<'_> {
         pick_wildcard_file(&dir, file_pattern, choice)
     }
 
+    /// 와일드카드 경로 `raw`에 맞는 파일을 정렬 순서로 돌려준다. 와일드카드가 없거나 폴더가 없으면 빈 목록이다.
+    pub(crate) fn wildcard_candidates(&self, raw: &str) -> Vec<PathBuf> {
+        let normalized = normalize(raw);
+        let Some((dir_part, file_pattern)) = normalized.rsplit_once('/') else {
+            return Vec::new();
+        };
+        let Some(dir) = find_case_insensitive(&self.base_path(dir_part)) else {
+            return Vec::new();
+        };
+        wildcard_matches(&dir, file_pattern)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .collect()
+    }
+
     fn resolve_without_wildcard(&self, normalized: &str) -> Option<PathBuf> {
         find_case_insensitive(&self.base_path(normalized))
     }
@@ -85,22 +101,7 @@ pub(crate) fn find_case_insensitive(path: &Path) -> Option<PathBuf> {
 ///
 /// beatoraja는 선택이 없을 때 후보 중 무작위로 고르지만, 로드 결과가 매번 같도록 정렬 후 첫 파일을 쓴다.
 fn pick_wildcard_file(dir: &Path, file_pattern: &str, choice: Option<&str>) -> Option<PathBuf> {
-    let (prefix, after_star) = file_pattern.rsplit_once('*')?;
-    let extension = strip_pipe_section(after_star);
-    let prefix = prefix.to_lowercase();
-    let extension = extension.to_lowercase();
-    let candidates: Vec<(PathBuf, String)> = sorted_entries(dir)?
-        .into_iter()
-        .filter(|entry| entry.is_file())
-        .filter_map(|entry| {
-            let name = file_name_lower(&entry);
-            let middle = name
-                .strip_prefix(prefix.as_str())?
-                .strip_suffix(extension.as_str())?
-                .to_owned();
-            Some((entry, middle))
-        })
-        .collect();
+    let candidates = wildcard_matches(dir, file_pattern)?;
     let chosen = choice
         .map(str::to_lowercase)
         .filter(|choice| choice != RANDOM_CHOICE)
@@ -112,6 +113,27 @@ fn pick_wildcard_file(dir: &Path, file_pattern: &str, choice: Option<&str>) -> O
     chosen
         .or(candidates.first())
         .map(|(entry, _)| entry.clone())
+}
+
+/// (파일, `*`에 해당하는 소문자 부분)을 정렬 순서로 돌려준다.
+fn wildcard_matches(dir: &Path, file_pattern: &str) -> Option<Vec<(PathBuf, String)>> {
+    let (prefix, after_star) = file_pattern.rsplit_once('*')?;
+    let extension = strip_pipe_section(after_star);
+    let prefix = prefix.to_lowercase();
+    let extension = extension.to_lowercase();
+    let candidates = sorted_entries(dir)?
+        .into_iter()
+        .filter(|entry| entry.is_file())
+        .filter_map(|entry| {
+            let name = file_name_lower(&entry);
+            let middle = name
+                .strip_prefix(prefix.as_str())?
+                .strip_suffix(extension.as_str())?
+                .to_owned();
+            Some((entry, middle))
+        })
+        .collect();
+    Some(candidates)
 }
 
 fn strip_pipe_section(after_star: &str) -> String {

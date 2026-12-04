@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/prismic-audio", "crates/prismic-bga", "crates/prismic-bms", "crates/prismic-gpu", "crates/prismic-input", "crates/prismic-judge", "crates/prismic-pipewire", "crates/prismic-render", "crates/prismic-skin"]
+members = ["crates/prismic-audio", "crates/prismic-bga", "crates/prismic-bms", "crates/prismic-config", "crates/prismic-gpu", "crates/prismic-input", "crates/prismic-judge", "crates/prismic-launcher", "crates/prismic-pipewire", "crates/prismic-render", "crates/prismic-skin"]
 
 [package]
 name = "prismic"
@@ -10,6 +10,7 @@ edition = "2024"
 prismic-audio = { path = "crates/prismic-audio" }
 prismic-bga = { path = "crates/prismic-bga" }
 prismic-bms = { path = "crates/prismic-bms" }
+prismic-config = { path = "crates/prismic-config" }
 prismic-gpu = { path = "crates/prismic-gpu" }
 prismic-render = { path = "crates/prismic-render" }
 prismic-skin = { path = "crates/prismic-skin" }

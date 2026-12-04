@@ -23,8 +23,8 @@ pub use mixer::{
     chart_ns_from_frame, create_mixer, frame_from_chart_ns,
 };
 pub use tuning::{
-    DEFAULT_VOICE_COUNT, INPUT_SCHEDULE_DELAY_NS, MAX_VOICE_COUNT, MIN_VOICE_COUNT,
-    REQUESTED_QUANTUM_FRAMES,
+    DEFAULT_QUANTUM_FRAMES, DEFAULT_VOICE_COUNT, MAX_QUANTUM_FRAMES, MAX_VOICE_COUNT,
+    MIN_QUANTUM_FRAMES, MIN_VOICE_COUNT, input_schedule_delay_ns,
 };
 
 /// 믹서 출력 샘플레이트. 모든 `Keysound`는 이 레이트로 변환돼 있다.

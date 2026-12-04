@@ -127,8 +127,11 @@ fn oldest_voice_is_stolen_when_pool_is_full() {
     let long = vec![0.0; 100];
     let mut sounds: Vec<Keysound> = (0..MIN_VOICE_COUNT).map(|_| mono(&long)).collect();
     sounds.push(mono(&[0.5; 100]));
-    let (mut control, _input, mut render) =
-        create_mixer(MixerConfig::new(MIN_VOICE_COUNT), bank(sounds), Vec::new());
+    let (mut control, _input, mut render) = create_mixer(
+        MixerConfig::new(MIN_VOICE_COUNT, DEFAULT_QUANTUM_FRAMES),
+        bank(sounds),
+        Vec::new(),
+    );
     for keysound in 0..=MIN_VOICE_COUNT as u16 {
         control.send(MixerCommand::PlayAt { keysound, frame: 0 });
     }
@@ -139,9 +142,43 @@ fn oldest_voice_is_stolen_when_pool_is_full() {
 
 #[test]
 fn invalid_voice_count_falls_back_to_default() {
-    assert_eq!(MixerConfig::new(8).voice_count(), DEFAULT_VOICE_COUNT);
-    assert_eq!(MixerConfig::new(4096).voice_count(), DEFAULT_VOICE_COUNT);
-    assert_eq!(MixerConfig::new(64).voice_count(), 64);
+    assert_eq!(
+        MixerConfig::new(8, DEFAULT_QUANTUM_FRAMES).voice_count(),
+        DEFAULT_VOICE_COUNT
+    );
+    assert_eq!(
+        MixerConfig::new(4096, DEFAULT_QUANTUM_FRAMES).voice_count(),
+        DEFAULT_VOICE_COUNT
+    );
+    assert_eq!(
+        MixerConfig::new(64, DEFAULT_QUANTUM_FRAMES).voice_count(),
+        64
+    );
+}
+
+#[test]
+fn invalid_quantum_falls_back_to_default() {
+    let quantum = |frames| MixerConfig::new(DEFAULT_VOICE_COUNT, frames).quantum_frames();
+    assert_eq!(quantum(0), DEFAULT_QUANTUM_FRAMES);
+    assert_eq!(quantum(MAX_QUANTUM_FRAMES + 1), DEFAULT_QUANTUM_FRAMES);
+    assert_eq!(quantum(256), 256);
+}
+
+#[test]
+fn input_keysound_delay_follows_quantum() {
+    let (control, mut input, mut render) = create_mixer(
+        MixerConfig::new(DEFAULT_VOICE_COUNT, 256),
+        bank(vec![mono(&ONE)]),
+        Vec::new(),
+    );
+    let input_ns = 2_000_000_000;
+    render.publish_clock(0, input_ns);
+    assert!(input.play_for_input(0, input_ns));
+    let out = render_frames(&mut render, 1_000);
+    let first_sound = left(&out).iter().position(|&sample| sample != 0.0);
+    // 256프레임(한 사이클) + 48프레임(1ms 여유).
+    assert_eq!(first_sound, Some(256 + 48));
+    assert_eq!(control.counters().late_plays, 0);
 }
 
 #[test]
@@ -275,7 +312,11 @@ fn input_play_starts_schedule_delay_after_input_time() {
 
 #[test]
 fn input_schedule_delay_is_quantum_plus_wake_margin() {
-    assert_eq!(INPUT_SCHEDULE_DELAY_NS, 2_666_666 + 1_000_000);
+    assert_eq!(
+        input_schedule_delay_ns(DEFAULT_QUANTUM_FRAMES),
+        2_666_666 + 1_000_000
+    );
+    assert_eq!(input_schedule_delay_ns(256), 5_333_333 + 1_000_000);
 }
 
 #[test]

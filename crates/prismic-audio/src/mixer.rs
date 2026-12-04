@@ -3,8 +3,9 @@ use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use crate::clock::{AudioClock, ClockSnapshot};
 use crate::tuning::{
-    COMMAND_QUEUE_CAPACITY, DEFAULT_VOICE_COUNT, INPUT_SCHEDULE_DELAY_NS, MAX_VOICE_COUNT,
-    MIN_VOICE_COUNT, PENDING_PLAY_CAPACITY,
+    COMMAND_QUEUE_CAPACITY, DEFAULT_QUANTUM_FRAMES, DEFAULT_VOICE_COUNT, MAX_QUANTUM_FRAMES,
+    MAX_VOICE_COUNT, MIN_QUANTUM_FRAMES, MIN_VOICE_COUNT, PENDING_PLAY_CAPACITY,
+    input_schedule_delay_ns,
 };
 use crate::{KeysoundBank, KeysoundChannels, MIXER_SAMPLE_RATE_HZ, MixerCommand};
 
@@ -38,22 +39,43 @@ pub struct TimelineEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MixerConfig {
     voice_count: usize,
+    quantum_frames: u32,
 }
 
 impl MixerConfig {
-    /// `voice_count`가 `MIN_VOICE_COUNT..=MAX_VOICE_COUNT` 밖이면 경고하고 `DEFAULT_VOICE_COUNT`를 쓴다.
-    pub fn new(voice_count: usize) -> Self {
-        if (MIN_VOICE_COUNT..=MAX_VOICE_COUNT).contains(&voice_count) {
-            return Self { voice_count };
+    /// `quantum_frames`는 출력 백엔드에 요청하는 한 사이클 길이(프레임)이고 입력 키음 예약 지연을 정한다.
+    /// `voice_count`가 `MIN_VOICE_COUNT..=MAX_VOICE_COUNT` 밖이면 경고하고 `DEFAULT_VOICE_COUNT`를,
+    /// `quantum_frames`가 `MIN_QUANTUM_FRAMES..=MAX_QUANTUM_FRAMES` 밖이면 경고하고 `DEFAULT_QUANTUM_FRAMES`를 쓴다.
+    pub fn new(voice_count: usize, quantum_frames: u32) -> Self {
+        let voice_count = if (MIN_VOICE_COUNT..=MAX_VOICE_COUNT).contains(&voice_count) {
+            voice_count
+        } else {
+            log::warn!(
+                "voice count {voice_count} is outside {MIN_VOICE_COUNT}..={MAX_VOICE_COUNT}; using default {DEFAULT_VOICE_COUNT}"
+            );
+            DEFAULT_VOICE_COUNT
+        };
+        let quantum_frames = if (MIN_QUANTUM_FRAMES..=MAX_QUANTUM_FRAMES).contains(&quantum_frames)
+        {
+            quantum_frames
+        } else {
+            log::warn!(
+                "quantum {quantum_frames} is outside {MIN_QUANTUM_FRAMES}..={MAX_QUANTUM_FRAMES}; using default {DEFAULT_QUANTUM_FRAMES}"
+            );
+            DEFAULT_QUANTUM_FRAMES
+        };
+        Self {
+            voice_count,
+            quantum_frames,
         }
-        log::warn!(
-            "voice count {voice_count} is outside {MIN_VOICE_COUNT}..={MAX_VOICE_COUNT}; using default {DEFAULT_VOICE_COUNT}"
-        );
-        Self::default()
     }
 
     pub fn voice_count(&self) -> usize {
         self.voice_count
+    }
+
+    pub fn quantum_frames(&self) -> u32 {
+        self.quantum_frames
     }
 }
 
@@ -61,6 +83,7 @@ impl Default for MixerConfig {
     fn default() -> Self {
         Self {
             voice_count: DEFAULT_VOICE_COUNT,
+            quantum_frames: DEFAULT_QUANTUM_FRAMES,
         }
     }
 }
@@ -146,6 +169,7 @@ pub fn create_mixer(
     let input = MixerInput {
         commands: input_producer,
         shared,
+        schedule_delay_ns: input_schedule_delay_ns(config.quantum_frames()),
     };
     (control, input, render)
 }
@@ -199,14 +223,15 @@ impl MixerControl {
 pub struct MixerInput {
     commands: rtrb::Producer<MixerCommand>,
     shared: Arc<SharedState>,
+    schedule_delay_ns: i64,
 }
 
 impl MixerInput {
-    /// CLOCK_MONOTONIC `input_ns`에 들어온 입력의 키음을 `INPUT_SCHEDULE_DELAY_NS` 뒤 프레임에 예약한다.
+    /// CLOCK_MONOTONIC `input_ns`에 들어온 입력의 키음을 `input_schedule_delay_ns(quantum)` 뒤 프레임에 예약한다.
     /// 출력이 아직 시계를 게시하지 않았으면 바로 재생한다. 큐가 가득 차면 버리고 `false`를 돌려준다.
     pub fn play_for_input(&mut self, keysound: u16, input_ns: i64) -> bool {
         let frame = self.clock().map_or(0, |clock| {
-            clock.frame_at(input_ns.saturating_add(INPUT_SCHEDULE_DELAY_NS))
+            clock.frame_at(input_ns.saturating_add(self.schedule_delay_ns))
         });
         push_command(
             &mut self.commands,

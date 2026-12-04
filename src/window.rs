@@ -7,8 +7,8 @@ use prismic_render::SpriteList;
 use sdl3::event::Event;
 
 const WINDOW_TITLE: &str = "prismic";
-const WINDOW_WIDTH_PX: u32 = 1280;
-const WINDOW_HEIGHT_PX: u32 = 720;
+/// 스킨 없이 그릴 때 쓰는 좌표계 크기.
+const UNSKINNED_COORDINATE_SIZE_PX: [u32; 2] = [1280, 720];
 /// 창이 최소화돼 swapchain 텍스처가 없을 때 바쁜 대기를 피하려고 쉬는 시간.
 const SKIPPED_FRAME_SLEEP: Duration = Duration::from_millis(10);
 
@@ -21,6 +21,14 @@ pub(crate) enum WindowMode {
     /// 보더리스 데스크톱 전체화면. 독점 모드는 Wayland에서 viewport 확대로 흉내 내므로
     /// 버퍼가 출력 크기와 달라져 컴포지터의 direct scanout을 막을 수 있어 쓰지 않는다.
     Fullscreen,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WindowSettings {
+    pub mode: WindowMode,
+    /// 창 모드일 때의 크기(논리 픽셀). 전체화면이면 쓰지 않는다.
+    pub size_px: [u32; 2],
+    pub present_mode: PresentMode,
 }
 
 /// 창에 그리는 장면.
@@ -46,7 +54,7 @@ impl SceneAssets<'_> {
         Self {
             images: Vec::new(),
             streaming_sizes_px: Vec::new(),
-            coordinate_size_px: [WINDOW_WIDTH_PX, WINDOW_HEIGHT_PX],
+            coordinate_size_px: UNSKINNED_COORDINATE_SIZE_PX,
         }
     }
 }
@@ -54,8 +62,7 @@ impl SceneAssets<'_> {
 /// 창을 띄우고 `scene`이 끝나거나 창이 닫힐 때까지 그린다.
 pub(crate) fn run(
     assets: &SceneAssets<'_>,
-    window_mode: WindowMode,
-    present_mode: PresentMode,
+    settings: WindowSettings,
     sprite_capacity: usize,
     scene: &mut impl Scene,
 ) -> Result<(), String> {
@@ -65,20 +72,21 @@ pub(crate) fn run(
     let sdl = sdl3::init().map_err(|error| error.to_string())?;
     let video = sdl.video().map_err(|error| error.to_string())?;
     // high pixel density가 없으면 Wayland 컴포지터가 논리 크기 화면을 확대해서 흐려진다.
-    let mut builder = video.window(WINDOW_TITLE, WINDOW_WIDTH_PX, WINDOW_HEIGHT_PX);
+    let [width_px, height_px] = settings.size_px;
+    let mut builder = video.window(WINDOW_TITLE, width_px, height_px);
     builder.high_pixel_density().vulkan();
-    if window_mode == WindowMode::Fullscreen {
+    if settings.mode == WindowMode::Fullscreen {
         builder.fullscreen();
     }
     let window = builder.build().map_err(|error| error.to_string())?;
     // Wayland는 전체화면 전환이 비동기다. 기다리지 않으면 창 크기로 swapchain을 만든 뒤
     // 곡 시작 대기 중에 다시 만든다. 시간이 넘어도 SDL GPU가 크기 변화에 맞춰 다시 만들므로 경고만 한다.
-    if window_mode == WindowMode::Fullscreen && !window.sync() {
+    if settings.mode == WindowMode::Fullscreen && !window.sync() {
         log::warn!("fullscreen was not applied before creating the swapchain");
     }
     let mut renderer = SpriteRenderer::new(
         &window,
-        present_mode,
+        settings.present_mode,
         &assets.images,
         &assets.streaming_sizes_px,
         assets.coordinate_size_px,

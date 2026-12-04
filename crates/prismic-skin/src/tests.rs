@@ -236,6 +236,28 @@ fn wildcard_uses_custom_file_default_then_sorted_first() {
 }
 
 #[test]
+fn custom_file_candidates_list_wildcard_matches_by_stem() {
+    let skin = TempSkin::new();
+    skin.write_cim("notes/Red.cim", 1, 1);
+    skin.write_cim("notes/Blue.cim", 1, 1);
+    skin.write_cim("notes/readme.txt", 1, 1);
+    let file = CustomFile {
+        title: "Notes".into(),
+        path: ".\\LR2files\\Theme\\T\\NOTES\\*.cim".into(),
+        default_name: None,
+    };
+    assert_eq!(
+        custom_file_candidates(&file, &skin.skins_root()),
+        ["Blue", "Red"]
+    );
+    let missing = CustomFile {
+        path: ".\\LR2files\\Theme\\T\\none\\*.cim".into(),
+        ..file
+    };
+    assert!(custom_file_candidates(&missing, &skin.skins_root()).is_empty());
+}
+
+#[test]
 fn elements_collect_keyframes_and_drop_without_destination_or_image() {
     let skin = TempSkin::new();
     skin.write_cim("a.cim", 8, 6);

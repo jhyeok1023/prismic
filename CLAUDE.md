@@ -63,7 +63,7 @@
 - 차트 변환과 판정 로직은 SDL3와 오디오 출력 코드에 의존하지 않는다. 창 없이 테스트할 수 있어야 한다.
 - 창과 렌더링은 SDL3를 사용한다. Linux 입력은 `prismic-input`이 evdev(`input-linux`)로 받고, 장치 클럭을 CLOCK_MONOTONIC으로 바꾼다. Windows 입력은 정하지 않았다(docs/adr/0002-evdev-input-thread.md).
 - 판정(`prismic-judge`)은 입력 스레드에서 한다. 입력을 받는 즉시 판정하고 입력 전용 SPSC 큐(`MixerInput`)로 키음을 예약한다. 판정 결과(`JudgeEvent`)는 SPSC 큐로 메인 스레드에 보낸다. 메인(렌더) 스레드에서 판정하지 않는다.
-- Linux 오디오 출력은 `prismic-pipewire` 크레이트에서 PipeWire를 직접 호출한다(SDL3 오디오를 거치지 않는다). 곡마다 스트림을 만들고 파괴하며, `node.latency`로 `REQUESTED_QUANTUM_FRAMES`/48000을 요청한다. Windows 출력 백엔드는 정하지 않았다. 믹서와 명령 큐는 백엔드에 의존하지 않는다.
+- Linux 오디오 출력은 `prismic-pipewire` 크레이트에서 PipeWire를 직접 호출한다(SDL3 오디오를 거치지 않는다). 곡마다 스트림을 만들고 파괴하며, `node.latency`로 설정의 버퍼 크기(`quantum_frames`, 기본 128)/48000을 요청하고, 설정에 출력 장치가 있으면 `target.object`로 지정한다. Windows 출력 백엔드는 정하지 않았다. 믹서와 명령 큐는 백엔드에 의존하지 않는다.
 - 키음 믹싱은 직접 구현한다.
 - 믹서 샘플레이트는 48kHz 고정(`MIXER_SAMPLE_RATE_HZ`)이다. 장치 레이트가 다르면 출력 쪽(PipeWire) 변환에 맡긴다.
 - 키음은 로드 때 디코딩·리샘플링(48kHz)·채널 정리(모노는 모노, 3채널 이상은 스테레오 다운믹스)를 마치고 f32 인터리브로 들고 있는다. 플레이 중에는 디코딩·리샘플링하지 않는다.
@@ -71,7 +71,7 @@
 - 같은 키음 ID가 다시 시작되면 이전 보이스를 새 시작 프레임에서 끊는다. BGM과 건반을 구분하지 않는다. IIDX 자료를 찾지 못해 beatoraja(`AbstractAudioDriver.play0`) 관례를 따른 것이다.
 - 보이스 풀은 시작 시 고정 크기로 할당한다(기본 256, 32~1024). 가득 차면 가장 오래된 보이스를 교체하고 카운터를 올린다.
 - BGM·오토플레이처럼 미리 정해진 재생은 곡 시작 전에 정렬된 타임라인으로 믹서에 넘긴다. 실제 플레이 타임라인에는 BGM만 넣고, 놓친 노트의 키음은 재생하지 않는다. 타임라인과 믹서 상태는 콜백이 아닌 스레드에서 해제한다.
-- 출력 백엔드는 매 사이클 "믹서 프레임 F가 들리는 CLOCK_MONOTONIC ns"를 게시한다. 입력 시각(MONOTONIC ns)은 이 스냅샷으로 프레임으로 바꾸고, 입력 키음은 `INPUT_SCHEDULE_DELAY_NS` 뒤 프레임에 샘플 단위로 예약한다. 판정도 같은 스냅샷을 쓴다. 믹서와 시계는 입력 출처(SDL, evdev)를 모른다.
+- 출력 백엔드는 매 사이클 "믹서 프레임 F가 들리는 CLOCK_MONOTONIC ns"를 게시한다. 입력 시각(MONOTONIC ns)은 이 스냅샷으로 프레임으로 바꾸고, 입력 키음은 `input_schedule_delay_ns(quantum_frames)` 뒤 프레임에 샘플 단위로 예약한다. 판정도 같은 스냅샷을 쓴다. 믹서와 시계는 입력 출처(SDL, evdev)를 모른다.
 - Linux는 Wayland만 지원한다. SDL 비디오 드라이버를 `wayland`로 고정하고 X11/XWayland 폴백은 막는다(실패하면 에러로 종료).
 - (SDL 입력을 쓸 때) SDL 입력 타임스탬프 → MONOTONIC 변환 오프셋 K(`MONOTONIC 지금 − event.timestamp`)는 최근 N개 이벤트의 최솟값 필터로 추정하고, 변화량을 경과 시간 × 500ppm으로 제한한다. 곡 시작 전부터 추정하고 곡 시작 때 초기화하지 않는다. RAW↔MONOTONIC을 매 프레임 다시 재지 않는다. 근거: SDL 3.4.x `Wayland_AdjustEventTimestampBase`는 오프셋을 첫 이벤트에서 한 번 정하고 미래 쪽으로만 깎으므로 이벤트 시각은 대체로 컴포지터 MONOTONIC을 따른다. KWin은 input-timestamps 미지원이라 입력 해상도는 1ms로 본다.
 - 판정 기준 시각은 믹서가 출력한 샘플 수에서 계산한다. 프레임 간격(`SDL_GetTicks` 차이 등)을 누적해서 쓰지 않는다.
@@ -85,6 +85,7 @@
 - 스킨 타이머는 디스플레이 시각과 같은 차트 시각 축에 둔다. READY(40)는 차트 시각 −max(시작 대기, `#PLAYSTART`), PLAY(41)는 차트 시각 0이다.
 - DST 그리기 조건 op는 로드 때 평가해 거짓이면 오브젝트를 버리고, 플레이 중에 바뀌는 op(`prismic_skin::ops`)만 남긴다.
 - 입력 스레드는 판정 결과와 레인 누름·뗌을 같은 SPSC 큐(`PlayEvent`)로 메인 스레드에 보낸다. 메인 스레드는 이것으로 점수·게이지·스킨 타이머를 갱신한다.
+- 설정은 `prismic-config`가 실행 파일 옆 `config.toml`(TOML)로 읽고 쓴다. 설정 UI는 별도 바이너리 `prismic-launcher`(Iced)이고, 게임은 시작할 때 설정을 읽기만 한다. CLI 인자가 설정보다 우선한다(docs/adr/0005-launcher-and-config.md).
 - BGA 파일 찾기와 디코딩은 `prismic-bga`가 맡는다. SDL·GPU에 의존하지 않는다. 동영상은 Linux와 Windows 모두 FFmpeg(`ffmpeg-next`, LGPL 공유 빌드)로 디코딩한다(docs/adr/0004-bga-ffmpeg-streaming.md).
 - BGA 이미지는 로드 때 전부 디코딩해 GPU에 올린다. 레이어(07)용 검은색 투명 사본도 로드 때 만든다.
 - BGA 동영상은 로드 때 열고 첫 프레임들을 채운다. 플레이 중에는 디코드 스레드 하나가 화면 차트 시각을 따라 앞서 디코딩한다. 메인 스레드는 미리 만든 프레임을 꺼내 업로드만 하고, 디코더를 기다리지 않는다. 동영상 끝은 컨테이너 길이가 아니라 디코더의 EOF로 안다.

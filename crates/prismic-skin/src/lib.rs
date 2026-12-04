@@ -22,8 +22,8 @@ pub use play::{
     NumberAlign, PlaySkin, SceneTimes, SkinObject,
 };
 
-/// LR2 `#INFORMATION`에서 7K 플레이 스킨을 뜻하는 종류 번호.
-const SEVEN_KEY_PLAY_SKIN_TYPE: i32 = 0;
+/// LR2 `#INFORMATION`에서 7K 플레이 스킨을 뜻하는 종류 번호(`SkinHeader::skin_type`).
+pub const SEVEN_KEY_PLAY_SKIN_TYPE: i32 = 0;
 
 #[derive(Debug)]
 pub enum SkinError {
@@ -86,6 +86,21 @@ pub fn read_skin_header(skin_path: &Path) -> Result<SkinHeader, SkinError> {
         &Rc::new(skin_path.to_path_buf()),
     );
     Ok(header::parse_header(&lines))
+}
+
+/// `file`의 와일드카드에 맞는 파일 이름(확장자 뺀 것)을 정렬 순서로 돌려준다.
+/// 돌려준 값은 `SkinSettings::file_choices`에 그대로 넣을 수 있다. `skins_root`는 `load_play_skin`과 같다.
+pub fn custom_file_candidates(file: &CustomFile, skins_root: &Path) -> Vec<String> {
+    let resolver = path::PathResolver {
+        skins_root,
+        file_choices: Vec::new(),
+    };
+    resolver
+        .wildcard_candidates(&file.path)
+        .iter()
+        .filter_map(|candidate| candidate.file_stem())
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// LR2 7K 플레이 스킨을 읽는다. 스킨 속 `LR2files\Theme\...` 경로는 `skins_root` 아래로 바꿔 찾는다.

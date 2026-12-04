@@ -2,18 +2,21 @@ use crate::MIXER_SAMPLE_RATE_HZ;
 
 const NANOS_PER_SECOND: i64 = 1_000_000_000;
 
-/// 출력 백엔드가 요청하는 한 사이클 길이(프레임). 128/48000 ≈ 2.67ms.
-pub const REQUESTED_QUANTUM_FRAMES: u32 = 128;
+/// 출력 백엔드가 요청하는 한 사이클 길이(프레임)의 기본값. 128/48000 ≈ 2.67ms.
+pub const DEFAULT_QUANTUM_FRAMES: u32 = 128;
+pub const MIN_QUANTUM_FRAMES: u32 = 32;
+pub const MAX_QUANTUM_FRAMES: u32 = 8192;
 
 // 입력 스레드가 epoll에서 깨어나 판정하고 명령을 넣기까지 걸리는 시간의 여유.
 const INPUT_THREAD_WAKE_MARGIN_NS: i64 = 1_000_000;
 
-/// 입력 시각에서 키음 시작까지의 고정 지연.
+/// 한 사이클이 `quantum_frames`일 때 입력 시각에서 키음 시작까지의 고정 지연(ns).
 /// 입력 스레드가 이벤트를 받는 즉시 예약하므로 출력 한 사이클 + 스레드 깨어남 여유면 명령이 대부분 제때 도착한다.
 /// 실측 전 초기값이다. 늦은 명령 카운터를 보고 조정한다.
-pub const INPUT_SCHEDULE_DELAY_NS: i64 = REQUESTED_QUANTUM_FRAMES as i64 * NANOS_PER_SECOND
-    / MIXER_SAMPLE_RATE_HZ as i64
-    + INPUT_THREAD_WAKE_MARGIN_NS;
+pub const fn input_schedule_delay_ns(quantum_frames: u32) -> i64 {
+    quantum_frames as i64 * NANOS_PER_SECOND / MIXER_SAMPLE_RATE_HZ as i64
+        + INPUT_THREAD_WAKE_MARGIN_NS
+}
 
 pub(crate) const COMMAND_QUEUE_CAPACITY: usize = 1024;
 

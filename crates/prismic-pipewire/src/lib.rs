@@ -1,4 +1,7 @@
+mod devices;
 mod ffi;
+
+pub use devices::{OutputDevice, list_output_devices};
 
 use pipewire as pw;
 use pw::context::ContextRc;
@@ -10,7 +13,7 @@ use pw::thread_loop::ThreadLoopRc;
 use spa::pod::Pod;
 use spa::sys as spa_sys;
 
-use prismic_audio::{MIXER_SAMPLE_RATE_HZ, MixerRender, REQUESTED_QUANTUM_FRAMES};
+use prismic_audio::{MIXER_SAMPLE_RATE_HZ, MixerRender};
 
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
 const CHANNEL_COUNT: usize = 2;
@@ -37,6 +40,15 @@ impl From<pw::Error> for OutputError {
     }
 }
 
+/// 스트림을 열 때 PipeWire에 요청하는 값.
+#[derive(Debug, Clone, Copy)]
+pub struct StreamOptions<'a> {
+    /// 한 사이클 길이(48kHz 프레임). 믹서의 `MixerConfig::quantum_frames`와 같아야 한다.
+    pub quantum_frames: u32,
+    /// 출력 장치의 `node.name`(`OutputDevice::node_name`). `None`이면 세션 매니저 기본 장치다.
+    pub target_device: Option<&'a str>,
+}
+
 struct CallbackState {
     mixer: MixerRender,
     scratch: Vec<f32>,
@@ -56,29 +68,30 @@ pub struct PlaybackStream {
 
 impl PlaybackStream {
     /// 48kHz f32 스테레오 출력 스트림을 열고 `mixer`로 채우기 시작한다.
-    /// 한 사이클 길이로 `REQUESTED_QUANTUM_FRAMES`를 요청하지만, 실제 값은 그래프가 정한다.
+    /// 한 사이클 길이로 `options.quantum_frames`를 요청하지만, 실제 값은 그래프가 정한다.
+    /// `options.target_device`가 없어진 장치면 세션 매니저가 기본 장치로 연결한다.
     ///
     /// # Errors
     ///
     /// PipeWire 데몬에 연결하지 못하거나 스트림을 만들지 못하면 에러를 돌려준다.
-    pub fn start(mixer: MixerRender) -> Result<Self, OutputError> {
+    pub fn start(mixer: MixerRender, options: StreamOptions<'_>) -> Result<Self, OutputError> {
         let thread_loop = ffi::new_thread_loop(NODE_NAME)?;
         let lock = thread_loop.lock();
         let context = ContextRc::new(&thread_loop, None)?;
         let core: CoreRc = context.connect_rc(None)?;
-        let stream = StreamRc::new(
-            core,
-            NODE_NAME,
-            properties! {
-                *pw::keys::MEDIA_TYPE => "Audio",
-                *pw::keys::MEDIA_CATEGORY => "Playback",
-                *pw::keys::MEDIA_ROLE => "Game",
-                *pw::keys::NODE_NAME => NODE_NAME,
-                *pw::keys::NODE_LATENCY => format!("{REQUESTED_QUANTUM_FRAMES}/{MIXER_SAMPLE_RATE_HZ}"),
-                *pw::keys::NODE_RATE => format!("1/{MIXER_SAMPLE_RATE_HZ}"),
-                *pw::keys::AUDIO_CHANNELS => CHANNEL_COUNT.to_string(),
-            },
-        )?;
+        let mut stream_properties = properties! {
+            *pw::keys::MEDIA_TYPE => "Audio",
+            *pw::keys::MEDIA_CATEGORY => "Playback",
+            *pw::keys::MEDIA_ROLE => "Game",
+            *pw::keys::NODE_NAME => NODE_NAME,
+            *pw::keys::NODE_LATENCY => format!("{}/{MIXER_SAMPLE_RATE_HZ}", options.quantum_frames),
+            *pw::keys::NODE_RATE => format!("1/{MIXER_SAMPLE_RATE_HZ}"),
+            *pw::keys::AUDIO_CHANNELS => CHANNEL_COUNT.to_string(),
+        };
+        if let Some(device) = options.target_device {
+            stream_properties.insert(*pw::keys::TARGET_OBJECT, device);
+        }
+        let stream = StreamRc::new(core, NODE_NAME, stream_properties)?;
         let state = CallbackState {
             mixer,
             scratch: vec![0.0; SCRATCH_FRAMES * CHANNEL_COUNT],

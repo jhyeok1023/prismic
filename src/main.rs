@@ -1,13 +1,14 @@
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
 use prismic_audio::{TimelineEvent, frame_from_chart_ns, load_keysounds};
 use prismic_bga::BgaAsset;
 use prismic_bms::{Chart, NoteKind, load_chart_file};
+use prismic_config::{Config, PresentModeSetting};
 use prismic_gpu::{ImageRgba8, PresentMode};
 use prismic_render::GreenNumber;
 use prismic_skin::{PlaySkin, SkinObject, SkinSettings, SystemOps, load_play_skin};
@@ -17,20 +18,18 @@ mod skin_budget;
 
 mod window;
 
-use window::WindowMode;
+use window::{WindowMode, WindowSettings};
 
 const USAGE: &str = "usage: prismic [--fullscreen] <chart path> [play skin .lr2skin path]";
 const FULLSCREEN_FLAG: &str = "--fullscreen";
 const NANOS_PER_SECOND: i64 = 1_000_000_000;
 const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
-const SKINS_DIR_NAME: &str = "Skins";
-// 설정 파일 형식이 정해지기 전까지 쓰는 플레이 설정.
+// 설정 파일에 아직 넣지 않은 플레이 설정.
 const GREEN_NUMBER: GreenNumber = GreenNumber(300);
 const DISPLAY_OFFSET_MS: i64 = 0;
 const JUDGE_OFFSET_MS: i64 = 0;
 /// `true`면 노트 키음을 타임라인으로 재생하고 입력을 받지 않는다.
 const AUTOPLAY: bool = false;
-const PRESENT_MODE: PresentMode = PresentMode::Vsync;
 /// 한 프레임에 노트와 마디선에 쓰는 최대 스프라이트 수. 노트 하나는 최대 3개(LN 몸통·시작·끝)다.
 /// 스킨 오브젝트 몫은 `skin_budget::sprite_capacity`가 더한다.
 const NOTE_SPRITE_CAPACITY: usize = 4096;
@@ -53,12 +52,27 @@ fn main() -> ExitCode {
     let Some(Args {
         chart_path: path,
         skin_path,
-        window_mode,
+        force_fullscreen,
     }) = parse_args(std::env::args_os().skip(1))
     else {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     };
+    let (config, skins_dir) = match load_config() {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            log::error!("config: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let window_settings = window_settings(&config, force_fullscreen);
+    let skin_path = skin_path.or_else(|| {
+        config
+            .skin
+            .play_skin
+            .as_ref()
+            .map(|path| skins_dir.join(path))
+    });
     let chart = match load_chart_file(&path) {
         Ok(chart) => chart,
         Err(error) => {
@@ -68,7 +82,7 @@ fn main() -> ExitCode {
     };
     // 스킨의 BGA 영역은 차트에 BGA가 있는지(op 170/171)에 따라 로드 때 남거나 버려지므로 차트를 먼저 읽는다.
     let skin = match skin_path {
-        Some(skin_path) => match load_and_report_skin(&skin_path, &chart) {
+        Some(skin_path) => match load_and_report_skin(&skin_path, &skins_dir, &config, &chart) {
             Ok(skin) => Some(skin),
             Err(error) => {
                 log::error!("{}: {error}", skin_path.display());
@@ -132,25 +146,50 @@ fn main() -> ExitCode {
         &chart,
         skin.as_ref(),
         bga,
-        window_mode,
+        window_settings,
+        &config.audio,
     )
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct Args {
     chart_path: PathBuf,
+    /// 없으면 설정 파일의 플레이 스킨을 쓴다.
     skin_path: Option<PathBuf>,
-    window_mode: WindowMode,
+    /// `true`면 설정 파일과 상관없이 전체화면이다.
+    force_fullscreen: bool,
+}
+
+fn load_config() -> Result<(Config, PathBuf), Box<dyn std::error::Error>> {
+    let config = prismic_config::load(&prismic_config::config_path()?)?;
+    Ok((config, prismic_config::skins_dir()?))
+}
+
+fn window_settings(config: &Config, force_fullscreen: bool) -> WindowSettings {
+    let video = &config.video;
+    WindowSettings {
+        mode: if force_fullscreen || video.fullscreen {
+            WindowMode::Fullscreen
+        } else {
+            WindowMode::Windowed
+        },
+        size_px: [video.window_size.width_px, video.window_size.height_px],
+        present_mode: match video.present_mode {
+            PresentModeSetting::Vsync => PresentMode::Vsync,
+            PresentModeSetting::Mailbox => PresentMode::Mailbox,
+            PresentModeSetting::Immediate => PresentMode::Immediate,
+        },
+    }
 }
 
 /// 플래그는 위치와 상관없다. 모르는 플래그나 위치 인자 개수가 맞지 않으면 `None`이다.
 fn parse_args(args: impl Iterator<Item = OsString>) -> Option<Args> {
-    let mut window_mode = WindowMode::Windowed;
+    let mut force_fullscreen = false;
     let mut chart_path = None;
     let mut skin_path = None;
     for arg in args {
         if arg == FULLSCREEN_FLAG {
-            window_mode = WindowMode::Fullscreen;
+            force_fullscreen = true;
         } else if arg.to_string_lossy().starts_with("--") {
             return None;
         } else if chart_path.is_none() {
@@ -164,20 +203,17 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Option<Args> {
     Some(Args {
         chart_path: chart_path?,
         skin_path,
-        window_mode,
+        force_fullscreen,
     })
 }
 
-/// 스킨 속 `LR2files\\Theme` 경로는 실행 파일 옆 `Skins` 폴더를 가리킨다.
+/// 스킨 속 `LR2files\\Theme` 경로는 `skins_dir`을 가리킨다.
 fn load_and_report_skin(
-    skin_path: &std::path::Path,
+    skin_path: &Path,
+    skins_dir: &Path,
+    config: &Config,
     chart: &Chart,
 ) -> Result<PlaySkin, Box<dyn std::error::Error>> {
-    let exe_dir = std::env::current_exe()?
-        .parent()
-        .map(std::path::Path::to_path_buf)
-        .unwrap_or_default();
-    let skins_root = exe_dir.join(SKINS_DIR_NAME);
     let started = Instant::now();
     let autoplay_op = if AUTOPLAY {
         OPTION_AUTOPLAY_ON
@@ -200,12 +236,11 @@ fn load_and_report_skin(
         .into_iter()
         .collect(),
     };
-    let skin = load_play_skin(
-        skin_path,
-        &skins_root,
-        &SkinSettings::default(),
-        &system_ops,
-    )?;
+    let settings = SkinSettings {
+        option_choices: config.skin.option_choices.clone(),
+        file_choices: config.skin.file_choices.clone(),
+    };
+    let skin = load_play_skin(skin_path, skins_dir, &settings, &system_ops)?;
     print_skin_summary(&skin, started.elapsed().as_secs_f64());
     Ok(skin)
 }
@@ -345,22 +380,23 @@ mod playback {
     use std::time::{Duration, Instant};
 
     use prismic_audio::{
-        ClockSnapshot, KeysoundBank, MixerCommand, MixerConfig, MixerControl, MixerInput,
-        REQUESTED_QUANTUM_FRAMES, TimelineEvent, chart_ns_from_frame, create_mixer,
+        ClockSnapshot, DEFAULT_VOICE_COUNT, KeysoundBank, MixerCommand, MixerConfig, MixerControl,
+        MixerInput, TimelineEvent, chart_ns_from_frame, create_mixer,
     };
     use prismic_bga::{BgaLoadResult, FrameUpdate, VideoFrames};
     use prismic_bms::{Chart, Lane, NoteKind};
+    use prismic_config::AudioConfig;
     use prismic_gpu::TextureUploader;
     use prismic_input::{DEFAULT_KEYBOARD_BINDINGS, EvdevInput, LaneEvent};
     use prismic_judge::{GrooveGauge, Judge, JudgeEvent, Judgment, NotePart, ScoreBoard};
-    use prismic_pipewire::{PlaybackStream, monotonic_now_ns};
+    use prismic_pipewire::{PlaybackStream, StreamOptions, monotonic_now_ns};
     use prismic_render::{
         BgaState, GaugeScale, NoteProgress, PlayObjects, RecentJudge, ScrollMap, SkinRenderer,
         SkinState, SpriteList, visible_beats,
     };
     use prismic_skin::PlaySkin;
 
-    use crate::window::{Scene, WindowMode};
+    use crate::window::{Scene, WindowSettings};
 
     const START_LEAD_NS: i64 = 500_000_000;
     const FIRST_CYCLE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -426,7 +462,8 @@ mod playback {
         chart: &Chart,
         skin: Option<&PlaySkin>,
         bga: Option<BgaLoadResult>,
-        window_mode: WindowMode,
+        window_settings: WindowSettings,
+        audio: &AudioConfig,
     ) -> ExitCode {
         let keyboard = if crate::AUTOPLAY {
             None
@@ -439,9 +476,13 @@ mod playback {
                 }
             }
         };
-        let (control, mixer_input, render) =
-            create_mixer(MixerConfig::default(), Arc::new(bank), timeline);
-        let stream = match PlaybackStream::start(render) {
+        let mixer_config = MixerConfig::new(DEFAULT_VOICE_COUNT, audio.quantum_frames);
+        let (control, mixer_input, render) = create_mixer(mixer_config, Arc::new(bank), timeline);
+        let stream_options = StreamOptions {
+            quantum_frames: mixer_config.quantum_frames(),
+            target_device: audio.output_device.as_deref(),
+        };
+        let stream = match PlaybackStream::start(render, stream_options) {
             Ok(stream) => stream,
             Err(error) => {
                 log::error!("{error}");
@@ -540,11 +581,11 @@ mod playback {
                 bga,
                 failed: false,
                 warned_cycle: false,
+                requested_quantum_frames: mixer_config.quantum_frames(),
             };
             let window_result = crate::window::run(
                 &assets,
-                window_mode,
-                crate::PRESENT_MODE,
+                window_settings,
                 crate::skin_budget::sprite_capacity(skin, crate::NOTE_SPRITE_CAPACITY),
                 &mut scene,
             );
@@ -749,6 +790,7 @@ mod playback {
         bga: Option<BgaPlayback>,
         failed: bool,
         warned_cycle: bool,
+        requested_quantum_frames: u32,
     }
 
     impl PlayScene<'_> {
@@ -859,9 +901,10 @@ mod playback {
                 }
             }
             let cycle_frames = self.control.counters().last_cycle_frames;
-            if !self.warned_cycle && cycle_frames > REQUESTED_QUANTUM_FRAMES {
+            let requested_frames = self.requested_quantum_frames;
+            if !self.warned_cycle && cycle_frames > requested_frames {
                 log::warn!(
-                    "actual cycle is {cycle_frames} frames, longer than the requested {REQUESTED_QUANTUM_FRAMES}; input schedule delay may be too short"
+                    "actual cycle is {cycle_frames} frames, longer than the requested {requested_frames}; input schedule delay may be too short"
                 );
                 self.warned_cycle = true;
             }
@@ -912,11 +955,12 @@ mod playback {
     use prismic_audio::{KeysoundBank, TimelineEvent};
     use prismic_bga::BgaLoadResult;
     use prismic_bms::Chart;
+    use prismic_config::AudioConfig;
     use prismic_gpu::TextureUploader;
     use prismic_render::SpriteList;
     use prismic_skin::PlaySkin;
 
-    use crate::window::{Scene, WindowMode};
+    use crate::window::{Scene, WindowSettings};
 
     struct IdleScene;
 
@@ -934,14 +978,14 @@ mod playback {
         _chart: &Chart,
         skin: Option<&PlaySkin>,
         _bga: Option<BgaLoadResult>,
-        window_mode: WindowMode,
+        window_settings: WindowSettings,
+        _audio: &AudioConfig,
     ) -> ExitCode {
         println!("audio output is not available on this platform yet");
         let (assets, _) = crate::scene_assets(skin, None);
         if let Err(error) = crate::window::run(
             &assets,
-            window_mode,
-            crate::PRESENT_MODE,
+            window_settings,
             crate::skin_budget::sprite_capacity(skin, crate::NOTE_SPRITE_CAPACITY),
             &mut IdleScene,
         ) {
@@ -960,29 +1004,26 @@ mod tests {
         parse_args(args.iter().map(OsString::from))
     }
 
-    fn expected(chart: &str, skin: Option<&str>, window_mode: WindowMode) -> Option<Args> {
+    fn expected(chart: &str, skin: Option<&str>, force_fullscreen: bool) -> Option<Args> {
         Some(Args {
             chart_path: PathBuf::from(chart),
             skin_path: skin.map(PathBuf::from),
-            window_mode,
+            force_fullscreen,
         })
     }
 
     #[test]
-    fn positional_only_is_windowed() {
+    fn positional_only_does_not_force_fullscreen() {
         assert_eq!(
             parse(&["a.bms", "s.lr2skin"]),
-            expected("a.bms", Some("s.lr2skin"), WindowMode::Windowed)
+            expected("a.bms", Some("s.lr2skin"), false)
         );
-        assert_eq!(
-            parse(&["a.bms"]),
-            expected("a.bms", None, WindowMode::Windowed)
-        );
+        assert_eq!(parse(&["a.bms"]), expected("a.bms", None, false));
     }
 
     #[test]
     fn fullscreen_flag_anywhere() {
-        let want = expected("a.bms", Some("s.lr2skin"), WindowMode::Fullscreen);
+        let want = expected("a.bms", Some("s.lr2skin"), true);
         assert_eq!(parse(&["--fullscreen", "a.bms", "s.lr2skin"]), want);
         assert_eq!(parse(&["a.bms", "--fullscreen", "s.lr2skin"]), want);
         assert_eq!(parse(&["a.bms", "s.lr2skin", "--fullscreen"]), want);
@@ -994,5 +1035,22 @@ mod tests {
         assert_eq!(parse(&["--fullscreen"]), None);
         assert_eq!(parse(&["--window", "a.bms"]), None);
         assert_eq!(parse(&["a.bms", "s.lr2skin", "extra"]), None);
+    }
+
+    #[test]
+    fn fullscreen_flag_overrides_config() {
+        let mut config = Config::default();
+        assert_eq!(window_settings(&config, false).mode, WindowMode::Windowed);
+        assert_eq!(window_settings(&config, true).mode, WindowMode::Fullscreen);
+        config.video.fullscreen = true;
+        assert_eq!(window_settings(&config, false).mode, WindowMode::Fullscreen);
+    }
+
+    #[test]
+    fn config_default_quantum_matches_mixer_default() {
+        assert_eq!(
+            prismic_config::DEFAULT_QUANTUM_FRAMES,
+            prismic_audio::DEFAULT_QUANTUM_FRAMES
+        );
     }
 }
