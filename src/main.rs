@@ -6,19 +6,27 @@ use std::time::Instant;
 
 use prismic_audio::{TimelineEvent, frame_from_chart_ns, load_keysounds};
 use prismic_bms::{Chart, NoteKind, load_chart_file};
+use prismic_skin::{PlaySkin, SkinObject, SkinSettings, SystemOps, load_play_skin};
 
 mod window;
 
 const NANOS_PER_SECOND: i64 = 1_000_000_000;
 const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
+const SKINS_DIR_NAME: &str = "Skins";
 
 fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
     let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) else {
-        eprintln!("usage: prismic <chart path>");
+        eprintln!("usage: prismic <chart path> [play skin .lr2skin path]");
         return ExitCode::FAILURE;
     };
+    if let Some(skin_path) = std::env::args_os().nth(2).map(PathBuf::from)
+        && let Err(error) = load_and_report_skin(&skin_path)
+    {
+        log::error!("{}: {error}", skin_path.display());
+        return ExitCode::FAILURE;
+    }
     let chart = match load_chart_file(&path) {
         Ok(chart) => chart,
         Err(error) => {
@@ -70,6 +78,70 @@ fn main() -> ExitCode {
 
     let timeline = autoplay_timeline(&chart);
     playback::play(keysounds.bank, timeline)
+}
+
+/// 스킨 속 `LR2files\\Theme` 경로는 실행 파일 옆 `Skins` 폴더를 가리킨다.
+fn load_and_report_skin(skin_path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let exe_dir = std::env::current_exe()?
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_default();
+    let skins_root = exe_dir.join(SKINS_DIR_NAME);
+    let started = Instant::now();
+    let skin = load_play_skin(
+        skin_path,
+        &skins_root,
+        &SkinSettings::default(),
+        &SystemOps::default(),
+    )?;
+    print_skin_summary(&skin, started.elapsed().as_secs_f64());
+    Ok(())
+}
+
+fn print_skin_summary(skin: &PlaySkin, load_sec: f64) {
+    let decoded: Vec<_> = skin.images.iter().flatten().collect();
+    let decoded_bytes: usize = decoded.iter().map(|image| image.rgba.len()).sum();
+    println!(
+        "skin: {} ({}x{}), {} objects, {}/{} images decoded ({:.1} MiB), {load_sec:.2} s",
+        skin.header.title,
+        skin.header.resolution.width_px,
+        skin.header.resolution.height_px,
+        skin.objects.len(),
+        decoded.len(),
+        skin.images.len(),
+        decoded_bytes as f64 / BYTES_PER_MIB,
+    );
+    for (lane, sprites) in skin.lanes.iter().enumerate() {
+        let defined =
+            |source: Option<prismic_skin::Source>| if source.is_some() { "o" } else { "-" };
+        println!(
+            "  lane {lane}: note {} mine {} ln {}{}{}{} hcn {}{}{}{}{} area {:?}",
+            defined(sprites.note),
+            defined(sprites.mine),
+            defined(sprites.ln_start),
+            defined(sprites.ln_end),
+            defined(sprites.ln_body_active),
+            defined(sprites.ln_body_inactive),
+            defined(sprites.hcn_start),
+            defined(sprites.hcn_end),
+            defined(sprites.hcn_body),
+            defined(sprites.hcn_damage),
+            defined(sprites.hcn_reactive),
+            sprites
+                .note_area
+                .map(|area| (area.x, area.y, area.w, area.h)),
+        );
+    }
+    let count = |matches: fn(&SkinObject) -> bool| {
+        skin.objects.iter().filter(|object| matches(object)).count()
+    };
+    println!(
+        "  bar line {}, judge line {}, groove gauge {}, images {}",
+        count(|object| matches!(object, SkinObject::BarLine(_))),
+        count(|object| matches!(object, SkinObject::JudgeLine(_))),
+        count(|object| matches!(object, SkinObject::GrooveGauge(_))),
+        count(|object| matches!(object, SkinObject::Image(_))),
+    );
 }
 
 /// 오토플레이: BGM과 칠 수 있는 노트의 키음을 차트 시각에 재생한다. 지뢰는 밟지 않으므로 넣지 않는다.

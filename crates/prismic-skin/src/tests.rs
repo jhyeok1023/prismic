@@ -1,0 +1,340 @@
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::*;
+use crate::image::decode_cim;
+
+static NEXT_DIR_ID: AtomicUsize = AtomicUsize::new(0);
+
+/// `<tmp>/Skins/T/` 아래에 스킨 파일을 만든다. 끝나면 지운다.
+struct TempSkin {
+    root: PathBuf,
+}
+
+impl TempSkin {
+    fn new() -> Self {
+        let id = NEXT_DIR_ID.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("prismic-skin-test-{}-{id}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Skins/T")).unwrap();
+        Self { root }
+    }
+
+    fn skins_root(&self) -> PathBuf {
+        self.root.join("Skins")
+    }
+
+    fn write(&self, relative: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.skins_root().join("T").join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn write_cim(&self, relative: &str, width: u32, height: u32) -> PathBuf {
+        self.write(relative, &cim_bytes(width, height, 4, &[]))
+    }
+
+    fn load(&self, skin: &str) -> PlaySkin {
+        self.load_with(skin, &SkinSettings::default())
+    }
+
+    fn load_with(&self, skin: &str, settings: &SkinSettings) -> PlaySkin {
+        let path = self.write("play.lr2skin", skin.as_bytes());
+        load_play_skin(&path, &self.skins_root(), settings, &SystemOps::default()).unwrap()
+    }
+}
+
+impl Drop for TempSkin {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn cim_bytes(width: u32, height: u32, bytes_per_pixel: u32, pixels: &[u8]) -> Vec<u8> {
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&width.to_be_bytes());
+    raw.extend_from_slice(&height.to_be_bytes());
+    raw.extend_from_slice(&bytes_per_pixel.to_be_bytes());
+    if pixels.is_empty() {
+        raw.resize(raw.len() + (width * height * bytes_per_pixel) as usize, 0);
+    } else {
+        raw.extend_from_slice(pixels);
+    }
+    miniz_oxide::deflate::compress_to_vec_zlib(&raw, 1)
+}
+
+fn image_sizes(skin: &PlaySkin) -> Vec<Option<(u32, u32)>> {
+    skin.images
+        .iter()
+        .map(|image| image.as_ref().map(|image| (image.width, image.height)))
+        .collect()
+}
+
+fn image_elements(skin: &PlaySkin) -> Vec<&Element> {
+    skin.objects
+        .iter()
+        .filter_map(|object| match object {
+            SkinObject::Image(element) => Some(element),
+            _ => None,
+        })
+        .collect()
+}
+
+const HEADER: &str = "#INFORMATION,0,Test,maker\n#RESOLUTION,1\n";
+
+#[test]
+fn cim_rgb_gets_opaque_alpha_and_rgba_is_kept() {
+    let rgb = decode_cim(&cim_bytes(2, 1, 3, &[1, 2, 3, 4, 5, 6])).unwrap();
+    assert_eq!(rgb.rgba, vec![1, 2, 3, 255, 4, 5, 6, 255]);
+    let rgba = decode_cim(&cim_bytes(1, 1, 4, &[9, 8, 7, 6])).unwrap();
+    assert_eq!(
+        (rgba.width, rgba.height, rgba.rgba),
+        (1, 1, vec![9, 8, 7, 6])
+    );
+}
+
+#[test]
+fn cim_with_wrong_pixel_count_is_rejected() {
+    assert!(decode_cim(&cim_bytes(2, 2, 4, &[0; 4])).is_err());
+}
+
+#[test]
+fn header_reads_resolution_custom_options_and_built_ins() {
+    let skin = TempSkin::new();
+    let path = skin.write(
+        "play.lr2skin",
+        b"#INFORMATION,0,Title,Maker\n#RESOLUTION,2\n#CUSTOMOPTION_ADDITION_SETTING,1,0,1,0\n\
+          #CUSTOMOPTION,Side,900,1P,2P,,\n#CUSTOMFILE,Notes,.\\LR2files\\Theme\\T\\n\\*.cim,Blue\n",
+    );
+    let header = read_skin_header(&path).unwrap();
+    assert_eq!(
+        (header.title.as_str(), header.maker.as_str()),
+        ("Title", "Maker")
+    );
+    assert_eq!(
+        header.resolution,
+        SkinResolution {
+            width_px: 1920,
+            height_px: 1080
+        }
+    );
+    let titles: Vec<&str> = header
+        .custom_options
+        .iter()
+        .map(|option| option.title.as_str())
+        .collect();
+    assert_eq!(titles, ["Side", "BGA Size", "Score Graph"]);
+    assert_eq!(header.custom_options[0].ops, [900, 901]);
+    assert_eq!(header.custom_files[0].default_name.as_deref(), Some("Blue"));
+}
+
+#[test]
+fn only_active_branch_images_take_indices() {
+    let skin = TempSkin::new();
+    skin.write_cim("a.cim", 1, 1);
+    skin.write_cim("b.cim", 2, 2);
+    skin.write_cim("c.cim", 3, 3);
+    let loaded = skin.load(&format!(
+        "{HEADER}#CUSTOMOPTION,Side,900,1P,2P\n\
+         #IF,901\n#IMAGE,.\\LR2files\\Theme\\T\\a.cim\n\
+         #ELSEIF,!901,900\n#IMAGE,.\\LR2files\\Theme\\T\\b.cim\n\
+         #ELSE\n#IMAGE,.\\LR2files\\Theme\\T\\a.cim\n#ENDIF\n\
+         #IMAGE,.\\LR2files\\Theme\\T\\c.cim\n\
+         #SRC_IMAGE,0,0,0,0,-1,-1,1,1,0,0,0,0,0\n#DST_IMAGE,0,0,10,20,30,40,0,255,255,255,255\n\
+         #SRC_IMAGE,0,1,0,0,-1,-1,1,1,0,0,0,0,0\n#DST_IMAGE,0,0,0,0,1,1,0,255,255,255,255\n"
+    ));
+    assert_eq!(image_sizes(&loaded), [Some((2, 2)), Some((3, 3))]);
+}
+
+#[test]
+fn option_choice_switches_branch() {
+    let skin = TempSkin::new();
+    skin.write_cim("a.cim", 1, 1);
+    skin.write_cim("b.cim", 2, 2);
+    let source = format!(
+        "{HEADER}#CUSTOMOPTION,Side,900,1P,2P\n\
+         #IF,900\n#IMAGE,.\\LR2files\\Theme\\T\\a.cim\n#ENDIF\n\
+         #IF,901\n#IMAGE,.\\LR2files\\Theme\\T\\b.cim\n#ENDIF\n\
+         #SRC_IMAGE,0,0,0,0,-1,-1,1,1,0,0,0,0,0\n#DST_IMAGE,0,0,0,0,1,1,0,255,255,255,255\n"
+    );
+    let mut settings = SkinSettings::default();
+    settings.option_choices.insert("Side".to_owned(), 1);
+    assert_eq!(
+        image_sizes(&skin.load_with(&source, &settings)),
+        [Some((2, 2))]
+    );
+}
+
+#[test]
+fn nested_if_inside_false_branch_stays_inactive() {
+    let skin = TempSkin::new();
+    skin.write_cim("a.cim", 1, 1);
+    let loaded = skin.load(&format!(
+        "{HEADER}#CUSTOMOPTION,Side,900,1P,2P\n\
+         #IF,901\n#IF,900\n#IMAGE,.\\LR2files\\Theme\\T\\a.cim\n#ENDIF\n#ENDIF\n"
+    ));
+    assert!(loaded.images.is_empty());
+}
+
+#[test]
+fn include_shares_condition_state_and_resolves_case_insensitively() {
+    let skin = TempSkin::new();
+    skin.write_cim("Parts/Img.cim", 4, 4);
+    skin.write(
+        "CSV/Body.csv",
+        b"#IMAGE,.\\LR2files\\Theme\\T\\parts\\img.CIM\n\
+          #SRC_IMAGE,0,0,0,0,-1,-1,1,1,0,0,0,0,0\n#DST_IMAGE,0,0,0,0,1,1,0,255,255,255,255\n",
+    );
+    let loaded = skin.load(&format!(
+        "{HEADER}#CUSTOMOPTION,Side,900,1P,2P\n\
+         #IF,900\n#INCLUDE,.\\LR2files\\Theme\\T\\csv\\body.csv\n#ENDIF\n\
+         #IF,901\n#INCLUDE,.\\LR2files\\Theme\\T\\csv\\missing.csv\n#ENDIF\n"
+    ));
+    assert_eq!(image_sizes(&loaded), [Some((4, 4))]);
+}
+
+#[test]
+fn include_cycle_is_an_error() {
+    let skin = TempSkin::new();
+    skin.write("loop.csv", b"#INCLUDE,.\\LR2files\\Theme\\T\\loop.csv\n");
+    let path = skin.write(
+        "play.lr2skin",
+        format!("{HEADER}#INCLUDE,.\\LR2files\\Theme\\T\\loop.csv\n").as_bytes(),
+    );
+    let result = load_play_skin(
+        &path,
+        &skin.skins_root(),
+        &SkinSettings::default(),
+        &SystemOps::default(),
+    );
+    assert!(matches!(result, Err(SkinError::IncludeCycle(_))));
+}
+
+#[test]
+fn wildcard_uses_custom_file_default_then_sorted_first() {
+    let skin = TempSkin::new();
+    skin.write_cim("notes/Blue.cim", 1, 1);
+    skin.write_cim("notes/Red.cim", 2, 2);
+    skin.write_cim("bg/B.png.cim", 3, 3);
+    skin.write_cim("bg/A.cim", 4, 4);
+    skin.write_cim("cover/X.cim", 5, 5);
+    let loaded = skin.load(&format!(
+        "{HEADER}#CUSTOMFILE,Notes,.\\LR2files\\Theme\\T\\notes\\*.cim,red\n\
+         #IMAGE,.\\LR2files\\Theme\\T\\notes\\*.cim\n\
+         #IMAGE,.\\LR2files\\Theme\\T\\bg\\*.cim\n\
+         #IMAGE,.\\LR2files\\Theme\\T\\cover\\*|1P|.cim\n\
+         #SRC_IMAGE,0,0,0,0,-1,-1,1,1,0,0,0,0,0\n#DST_IMAGE,0,0,0,0,1,1,0,255,255,255,255\n\
+         #SRC_IMAGE,0,1,0,0,-1,-1,1,1,0,0,0,0,0\n#DST_IMAGE,0,0,0,0,1,1,0,255,255,255,255\n\
+         #SRC_IMAGE,0,2,0,0,-1,-1,1,1,0,0,0,0,0\n#DST_IMAGE,0,0,0,0,1,1,0,255,255,255,255\n"
+    ));
+    assert_eq!(
+        image_sizes(&loaded),
+        [Some((2, 2)), Some((4, 4)), Some((5, 5))]
+    );
+}
+
+#[test]
+fn elements_collect_keyframes_and_drop_without_destination_or_image() {
+    let skin = TempSkin::new();
+    skin.write_cim("a.cim", 8, 6);
+    let loaded = skin.load(&format!(
+        "{HEADER}#IMAGE,.\\LR2files\\Theme\\T\\a.cim\n#IMAGE,.\\LR2files\\Theme\\T\\missing.cim\n\
+         #SRC_IMAGE,0,0,1,2,-1,3,2,1,100,5,6,7,8\n\
+         #DST_IMAGE,0,0,10,20,30,40,1,255,128,64,32,2,1,90,5,1000,41,-42,43,0\n\
+         #DST_IMAGE,0,500,11,21,31,41,0,0,255,255,255\n\
+         #SRC_IMAGE,0,0,0,0,1,1,1,1,0,0,0,0,0\n\
+         #SRC_IMAGE,0,1,0,0,1,1,1,1,0,0,0,0,0\n#DST_IMAGE,0,0,0,0,1,1,0,255,255,255,255\n"
+    ));
+    let elements = image_elements(&loaded);
+    assert_eq!(elements.len(), 1);
+    let element = elements[0];
+    assert_eq!(
+        element.source,
+        Source {
+            image: 0,
+            x: 0,
+            y: 2,
+            w: 8,
+            h: 3,
+            div_x: 2,
+            div_y: 1,
+            cycle_ms: 100,
+            timer: 5,
+            ops: [6, 7, 8],
+        }
+    );
+    assert_eq!(element.keyframes.len(), 2);
+    let first = element.keyframes[0];
+    assert_eq!((first.x, first.y, first.w, first.h), (10, 20, 30, 40));
+    assert_eq!((first.a, first.r, first.g, first.b), (255, 128, 64, 32));
+    assert_eq!(
+        (first.blend, first.filter, first.angle, first.center),
+        (2, 1, 90, 5)
+    );
+    assert_eq!(
+        (first.loop_ms, first.timer, first.ops),
+        (1000, 41, [-42, 43, 0])
+    );
+    assert_eq!(element.keyframes[1].time_ms, 500);
+}
+
+#[test]
+fn note_sources_map_to_lanes_and_first_definition_wins() {
+    let skin = TempSkin::new();
+    skin.write_cim("notes.cim", 100, 100);
+    let loaded = skin.load(&format!(
+        "{HEADER}#IMAGE,.\\LR2files\\Theme\\T\\notes.cim\n\
+         #SRC_IMAGE,0,0,0,0,1,1,1,1,0,0,0,0,0\n#DST_IMAGE,0,0,0,0,1,1,0,255,255,255,255\n\
+         #SRC_NOTE,0,0,0,0,90,36,1,1,0,0,0,0,0\n\
+         #SRC_NOTE,0,0,5,5,1,1,1,1,0,0,0,0,0\n\
+         #SRC_NOTE,7,0,10,0,50,36,1,1,0,0,0,0,0\n\
+         #SRC_NOTE,17,0,10,0,50,36,1,1,0,0,0,0,0\n\
+         #SRC_LN_BODY,3,0,20,0,50,1,1,1,0,0,0,0,0\n\
+         #SRC_LN_BODY_ACTIVE,3,0,30,0,50,1,1,1,0,0,0,0,0\n\
+         #DST_NOTE,0,0,75,699,90,36,0,255,255,255,255\n\
+         #DST_NOTE,0,0,999,699,90,36,0,255,255,255,255\n\
+         #SRC_JUDGELINE,0,0,0,0,10,10,1,1,0,0,0,0,0\n#DST_JUDGELINE,0,0,0,713,431,10,0,255,255,255,255\n"
+    ));
+    assert_eq!(
+        loaded.lanes[0].note.map(|source| (source.x, source.w)),
+        Some((0, 90))
+    );
+    assert_eq!(loaded.lanes[7].note.map(|source| source.x), Some(10));
+    assert!(loaded.lanes[1].note.is_none());
+    assert_eq!(
+        loaded.lanes[3].ln_body_active.map(|source| source.x),
+        Some(20)
+    );
+    assert_eq!(
+        loaded.lanes[3].ln_body_inactive.map(|source| source.x),
+        Some(20)
+    );
+    let area = loaded.lanes[0].note_area.unwrap();
+    assert_eq!((area.x, area.y, area.w, area.h), (75, 699, 90, 36));
+    assert!(matches!(
+        loaded.objects.as_slice(),
+        [
+            SkinObject::Image(_),
+            SkinObject::Notes,
+            SkinObject::JudgeLine(_)
+        ]
+    ));
+}
+
+#[test]
+fn non_play_skin_is_rejected() {
+    let skin = TempSkin::new();
+    let path = skin.write("select.lr2skin", b"#INFORMATION,5,Select,maker\n");
+    let result = load_play_skin(
+        Path::new(&path),
+        &skin.skins_root(),
+        &SkinSettings::default(),
+        &SystemOps::default(),
+    );
+    assert!(matches!(
+        result,
+        Err(SkinError::NotSevenKeyPlaySkin { skin_type: 5 })
+    ));
+}

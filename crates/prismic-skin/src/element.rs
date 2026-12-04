@@ -1,0 +1,89 @@
+use crate::csv::Line;
+
+/// SRC 줄. `x, y, w, h`는 원본 이미지 픽셀 좌표이고, 로드 후 `w`·`h`는 항상 양수다
+/// (LR2의 `-1` = 이미지 전체는 로드 때 실제 크기로 바꾼다). 이미지를 `div_x * div_y`칸으로 나눠 `cycle_ms` 동안 돌린다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Source {
+    pub image: usize,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub div_x: i32,
+    pub div_y: i32,
+    pub cycle_ms: i32,
+    pub timer: i32,
+    pub ops: [i32; 3],
+}
+
+/// DST 줄 하나(키프레임). 좌표는 `SkinResolution` 기준, 왼쪽 위 원점이다.
+/// `timer`·`loop_ms`·`ops`·`blend` 등은 줄마다 원값 그대로 둔다. 해석은 렌더링 쪽에서 한다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Destination {
+    pub time_ms: i32,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub accel: i32,
+    pub a: i32,
+    pub r: i32,
+    pub g: i32,
+    pub b: i32,
+    pub blend: i32,
+    pub filter: i32,
+    pub angle: i32,
+    pub center: i32,
+    pub loop_ms: i32,
+    pub timer: i32,
+    pub ops: [i32; 3],
+}
+
+/// SRC 하나와 그 뒤에 이어지는 DST 키프레임들.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Element {
+    pub source: Source,
+    pub keyframes: Vec<Destination>,
+}
+
+/// 열 순서는 beatoraja `LR2SkinCSVLoader`의 SRC_IMAGE 처리와 같다:
+/// `#SRC_X, index, gr, x, y, w, h, div_x, div_y, cycle, timer, op1, op2, op3`.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2SkinCSVLoader.java
+pub(crate) fn parse_source(line: &Line, image: usize) -> Source {
+    Source {
+        image,
+        x: line.int(3),
+        y: line.int(4),
+        w: line.int(5),
+        h: line.int(6),
+        div_x: line.int(7).max(1),
+        div_y: line.int(8).max(1),
+        cycle_ms: line.int(9),
+        timer: line.int(10),
+        ops: [line.int(11), line.int(12), line.int(13)],
+    }
+}
+
+/// 열 순서: `#DST_X, index, time, x, y, w, h, acc, a, r, g, b, blend, filter, angle, center, loop, timer, op1, op2, op3`.
+/// 21번째 열부터는 `#CUSTOMOFFSET` 번호인데 아직 지원하지 않아 읽지 않는다.
+pub(crate) fn parse_destination(line: &Line) -> Destination {
+    Destination {
+        time_ms: line.int(2),
+        x: line.int(3),
+        y: line.int(4),
+        w: line.int(5),
+        h: line.int(6),
+        accel: line.int(7),
+        a: line.int(8),
+        r: line.int(9),
+        g: line.int(10),
+        b: line.int(11),
+        blend: line.int(12),
+        filter: line.int(13),
+        angle: line.int(14),
+        center: line.int(15),
+        loop_ms: line.int(16),
+        timer: line.int(17),
+        ops: [line.int(18), line.int(19), line.int(20)],
+    }
+}
