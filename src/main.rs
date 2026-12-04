@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -16,6 +17,10 @@ mod skin_budget;
 
 mod window;
 
+use window::WindowMode;
+
+const USAGE: &str = "usage: prismic [--fullscreen] <chart path> [play skin .lr2skin path]";
+const FULLSCREEN_FLAG: &str = "--fullscreen";
 const NANOS_PER_SECOND: i64 = 1_000_000_000;
 const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
 const SKINS_DIR_NAME: &str = "Skins";
@@ -45,8 +50,13 @@ const OPTION_CHART_WITH_BGA: i32 = 171;
 fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
-    let Some(path) = std::env::args_os().nth(1).map(PathBuf::from) else {
-        eprintln!("usage: prismic <chart path> [play skin .lr2skin path]");
+    let Some(Args {
+        chart_path: path,
+        skin_path,
+        window_mode,
+    }) = parse_args(std::env::args_os().skip(1))
+    else {
+        eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     };
     let chart = match load_chart_file(&path) {
@@ -57,7 +67,7 @@ fn main() -> ExitCode {
         }
     };
     // 스킨의 BGA 영역은 차트에 BGA가 있는지(op 170/171)에 따라 로드 때 남거나 버려지므로 차트를 먼저 읽는다.
-    let skin = match std::env::args_os().nth(2).map(PathBuf::from) {
+    let skin = match skin_path {
         Some(skin_path) => match load_and_report_skin(&skin_path, &chart) {
             Ok(skin) => Some(skin),
             Err(error) => {
@@ -116,7 +126,46 @@ fn main() -> ExitCode {
     } else {
         bgm_timeline(&chart)
     };
-    playback::play(keysounds.bank, timeline, &chart, skin.as_ref(), bga)
+    playback::play(
+        keysounds.bank,
+        timeline,
+        &chart,
+        skin.as_ref(),
+        bga,
+        window_mode,
+    )
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Args {
+    chart_path: PathBuf,
+    skin_path: Option<PathBuf>,
+    window_mode: WindowMode,
+}
+
+/// 플래그는 위치와 상관없다. 모르는 플래그나 위치 인자 개수가 맞지 않으면 `None`이다.
+fn parse_args(args: impl Iterator<Item = OsString>) -> Option<Args> {
+    let mut window_mode = WindowMode::Windowed;
+    let mut chart_path = None;
+    let mut skin_path = None;
+    for arg in args {
+        if arg == FULLSCREEN_FLAG {
+            window_mode = WindowMode::Fullscreen;
+        } else if arg.to_string_lossy().starts_with("--") {
+            return None;
+        } else if chart_path.is_none() {
+            chart_path = Some(PathBuf::from(arg));
+        } else if skin_path.is_none() {
+            skin_path = Some(PathBuf::from(arg));
+        } else {
+            return None;
+        }
+    }
+    Some(Args {
+        chart_path: chart_path?,
+        skin_path,
+        window_mode,
+    })
 }
 
 /// 스킨 속 `LR2files\\Theme` 경로는 실행 파일 옆 `Skins` 폴더를 가리킨다.
@@ -311,7 +360,7 @@ mod playback {
     };
     use prismic_skin::PlaySkin;
 
-    use crate::window::Scene;
+    use crate::window::{Scene, WindowMode};
 
     const START_LEAD_NS: i64 = 500_000_000;
     const FIRST_CYCLE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -377,6 +426,7 @@ mod playback {
         chart: &Chart,
         skin: Option<&PlaySkin>,
         bga: Option<BgaLoadResult>,
+        window_mode: WindowMode,
     ) -> ExitCode {
         let keyboard = if crate::AUTOPLAY {
             None
@@ -493,6 +543,7 @@ mod playback {
             };
             let window_result = crate::window::run(
                 &assets,
+                window_mode,
                 crate::PRESENT_MODE,
                 crate::skin_budget::sprite_capacity(skin, crate::NOTE_SPRITE_CAPACITY),
                 &mut scene,
@@ -865,7 +916,7 @@ mod playback {
     use prismic_render::SpriteList;
     use prismic_skin::PlaySkin;
 
-    use crate::window::Scene;
+    use crate::window::{Scene, WindowMode};
 
     struct IdleScene;
 
@@ -883,11 +934,13 @@ mod playback {
         _chart: &Chart,
         skin: Option<&PlaySkin>,
         _bga: Option<BgaLoadResult>,
+        window_mode: WindowMode,
     ) -> ExitCode {
         println!("audio output is not available on this platform yet");
         let (assets, _) = crate::scene_assets(skin, None);
         if let Err(error) = crate::window::run(
             &assets,
+            window_mode,
             crate::PRESENT_MODE,
             crate::skin_budget::sprite_capacity(skin, crate::NOTE_SPRITE_CAPACITY),
             &mut IdleScene,
@@ -896,5 +949,50 @@ mod playback {
             return ExitCode::FAILURE;
         }
         ExitCode::SUCCESS
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Option<Args> {
+        parse_args(args.iter().map(OsString::from))
+    }
+
+    fn expected(chart: &str, skin: Option<&str>, window_mode: WindowMode) -> Option<Args> {
+        Some(Args {
+            chart_path: PathBuf::from(chart),
+            skin_path: skin.map(PathBuf::from),
+            window_mode,
+        })
+    }
+
+    #[test]
+    fn positional_only_is_windowed() {
+        assert_eq!(
+            parse(&["a.bms", "s.lr2skin"]),
+            expected("a.bms", Some("s.lr2skin"), WindowMode::Windowed)
+        );
+        assert_eq!(
+            parse(&["a.bms"]),
+            expected("a.bms", None, WindowMode::Windowed)
+        );
+    }
+
+    #[test]
+    fn fullscreen_flag_anywhere() {
+        let want = expected("a.bms", Some("s.lr2skin"), WindowMode::Fullscreen);
+        assert_eq!(parse(&["--fullscreen", "a.bms", "s.lr2skin"]), want);
+        assert_eq!(parse(&["a.bms", "--fullscreen", "s.lr2skin"]), want);
+        assert_eq!(parse(&["a.bms", "s.lr2skin", "--fullscreen"]), want);
+    }
+
+    #[test]
+    fn rejects_bad_arguments() {
+        assert_eq!(parse(&[]), None);
+        assert_eq!(parse(&["--fullscreen"]), None);
+        assert_eq!(parse(&["--window", "a.bms"]), None);
+        assert_eq!(parse(&["a.bms", "s.lr2skin", "extra"]), None);
     }
 }

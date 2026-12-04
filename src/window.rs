@@ -15,6 +15,14 @@ const SKIPPED_FRAME_SLEEP: Duration = Duration::from_millis(10);
 #[cfg(target_os = "linux")]
 const HINT_VIDEO_DRIVER: &str = "SDL_VIDEO_DRIVER";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowMode {
+    Windowed,
+    /// 보더리스 데스크톱 전체화면. 독점 모드는 Wayland에서 viewport 확대로 흉내 내므로
+    /// 버퍼가 출력 크기와 달라져 컴포지터의 direct scanout을 막을 수 있어 쓰지 않는다.
+    Fullscreen,
+}
+
 /// 창에 그리는 장면.
 pub(crate) trait Scene {
     /// 매 프레임 처음에 부른다. `false`면 창을 닫는다.
@@ -46,6 +54,7 @@ impl SceneAssets<'_> {
 /// 창을 띄우고 `scene`이 끝나거나 창이 닫힐 때까지 그린다.
 pub(crate) fn run(
     assets: &SceneAssets<'_>,
+    window_mode: WindowMode,
     present_mode: PresentMode,
     sprite_capacity: usize,
     scene: &mut impl Scene,
@@ -56,12 +65,17 @@ pub(crate) fn run(
     let sdl = sdl3::init().map_err(|error| error.to_string())?;
     let video = sdl.video().map_err(|error| error.to_string())?;
     // high pixel density가 없으면 Wayland 컴포지터가 논리 크기 화면을 확대해서 흐려진다.
-    let window = video
-        .window(WINDOW_TITLE, WINDOW_WIDTH_PX, WINDOW_HEIGHT_PX)
-        .high_pixel_density()
-        .vulkan()
-        .build()
-        .map_err(|error| error.to_string())?;
+    let mut builder = video.window(WINDOW_TITLE, WINDOW_WIDTH_PX, WINDOW_HEIGHT_PX);
+    builder.high_pixel_density().vulkan();
+    if window_mode == WindowMode::Fullscreen {
+        builder.fullscreen();
+    }
+    let window = builder.build().map_err(|error| error.to_string())?;
+    // Wayland는 전체화면 전환이 비동기다. 기다리지 않으면 창 크기로 swapchain을 만든 뒤
+    // 곡 시작 대기 중에 다시 만든다. 시간이 넘어도 SDL GPU가 크기 변화에 맞춰 다시 만들므로 경고만 한다.
+    if window_mode == WindowMode::Fullscreen && !window.sync() {
+        log::warn!("fullscreen was not applied before creating the swapchain");
+    }
     let mut renderer = SpriteRenderer::new(
         &window,
         present_mode,
