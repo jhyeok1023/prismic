@@ -1,0 +1,11 @@
+[package]
+name = "prismic-bga"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", "format", "software-scaling"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tga"] }
+log = "0.4"
+prismic-bms = { path = "../prismic-bms" }
+rtrb = "0.4"

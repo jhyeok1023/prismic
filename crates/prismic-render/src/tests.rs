@@ -1,12 +1,17 @@
-use prismic_bms::{Lane, Note, NoteKind, TimingSegment};
+use prismic_bms::{BgaEvent, BgaImageId, BgaLayer, Lane, Note, NoteKind, TimingSegment};
 use prismic_skin::{
-    ComboNumber, Destination, Element, GrooveGauge, LaneSprites, NowJudge, NumberAlign, PlaySkin,
-    SceneTimes, SkinHeader, SkinImage, SkinObject, SkinResolution, Source,
+    BgaArea, ComboNumber, Destination, Element, GrooveGauge, LaneSprites, NowJudge, NumberAlign,
+    PlaySkin, SceneTimes, SkinHeader, SkinImage, SkinObject, SkinResolution, Source,
 };
 
 use super::*;
 
 const NANOS_PER_SECOND: i64 = 1_000_000_000;
+const NO_OBJECTS: PlayObjects<'static> = PlayObjects {
+    notes: &[],
+    progress: &[],
+    bga: None,
+};
 const EPSILON: f64 = 1e-9;
 
 fn segment(time_sec: f64, beat: f64, bpm: f64) -> TimingSegment {
@@ -376,7 +381,7 @@ fn image_skin(element: Element) -> PlaySkin {
 /// 노트 없이 스킨 오브젝트만 그린다.
 fn draw_skin(renderer: &mut SkinRenderer, state: &SkinState, now_ns: i64) -> Vec<SpriteInstance> {
     let mut sprites = SpriteList::with_capacity(256);
-    renderer.draw(state, &[], &[], now_ns, 0.0, &mut sprites);
+    renderer.draw(state, NO_OBJECTS, now_ns, 0.0, &mut sprites);
     sprites.instances().to_vec()
 }
 
@@ -639,7 +644,7 @@ fn bar_lines_scroll_with_notes_and_vanish_after_passing() {
     let mut renderer = SkinRenderer::new(&skin, 4.0, vec![0.0, 2.0, 8.0]);
     let state = skin_state();
     let mut sprites = SpriteList::with_capacity(16);
-    renderer.draw(&state, &[], &[], 0, 1.0, &mut sprites);
+    renderer.draw(&state, NO_OBJECTS, 0, 1.0, &mut sprites);
     // beat 0은 지났고, beat 2는 1beat 앞(레인 400px의 1/4 위), beat 8은 화면 밖.
     let ys: Vec<f32> = sprites
         .instances()
@@ -647,4 +652,168 @@ fn bar_lines_scroll_with_notes_and_vanish_after_passing() {
         .map(|sprite| sprite.dst_px[1])
         .collect();
     assert_eq!(ys, [JUDGE_Y_PX - 100.0]);
+}
+
+const BGA_AREA_PX: [f32; 4] = [10.0, 20.0, 200.0, 100.0];
+const BLANK_IMAGE: usize = 0;
+const BASE_IMAGE: usize = 1;
+const BASE_KEYED_IMAGE: usize = 2;
+const LAYER_IMAGE: usize = 3;
+const VIDEO_IMAGE: usize = 4;
+
+fn bga_texture(image: usize, width_px: u32, height_px: u32) -> BgaTexture {
+    BgaTexture {
+        image,
+        width_px,
+        height_px,
+    }
+}
+
+fn bga_event(time_ms: i64, layer: BgaLayer, image: u16) -> BgaEvent {
+    BgaEvent {
+        time_ns: ms(time_ms),
+        layer,
+        image: BgaImageId(image),
+    }
+}
+
+/// BGA ID 0 = 베이스·레이어 겸용 이미지, 1 = 레이어 이미지, 2 = POOR 채널 이미지, 3 = 동영상(슬롯 0), 4 = 읽지 못한 BGA.
+fn bga_state(events: Vec<BgaEvent>) -> BgaState {
+    let image = |opaque, black_transparent| BgaSource::Image {
+        opaque,
+        black_transparent,
+    };
+    BgaState::new(
+        events,
+        vec![
+            image(
+                Some(bga_texture(BASE_IMAGE, 256, 256)),
+                Some(bga_texture(BASE_KEYED_IMAGE, 256, 256)),
+            ),
+            image(None, Some(bga_texture(LAYER_IMAGE, 256, 256))),
+            image(Some(bga_texture(BASE_IMAGE, 256, 256)), None),
+            BgaSource::Video {
+                slot: 0,
+                texture: bga_texture(VIDEO_IMAGE, 320, 240),
+            },
+            BgaSource::Missing,
+        ],
+        bga_texture(BLANK_IMAGE, 1, 1),
+        1,
+    )
+}
+
+fn bga_skin() -> PlaySkin {
+    let [x, y, w, h] = BGA_AREA_PX.map(|value| value as i32);
+    PlaySkin {
+        objects: vec![SkinObject::Bga(BgaArea {
+            keyframes: vec![Destination {
+                x,
+                y,
+                w,
+                h,
+                ..note_area()
+            }],
+            draw_ops: Vec::new(),
+        })],
+        ..skin()
+    }
+}
+
+/// 그린 순서대로 (이미지 인덱스, 위치, 색).
+fn draw_bga(bga: &mut BgaState, now_ms: i64) -> Vec<(usize, [f32; 4], [f32; 4])> {
+    let mut renderer = SkinRenderer::new(&bga_skin(), 1.0, Vec::new());
+    let mut sprites = SpriteList::with_capacity(16);
+    bga.update(ms(now_ms));
+    renderer.draw(
+        &skin_state(),
+        PlayObjects {
+            bga: Some(bga),
+            ..NO_OBJECTS
+        },
+        ms(now_ms),
+        0.0,
+        &mut sprites,
+    );
+    let mut drawn = Vec::new();
+    for batch in sprites.batches() {
+        let first = batch.first_instance as usize;
+        for instance in &sprites.instances()[first..first + batch.instance_count as usize] {
+            drawn.push((batch.image, instance.dst_px, instance.color));
+        }
+    }
+    drawn
+}
+
+const BLACK_FILL: (usize, [f32; 4], [f32; 4]) = (BLANK_IMAGE, BGA_AREA_PX, [0.0, 0.0, 0.0, 1.0]);
+/// 256×256을 200×100 영역에 비율을 유지해 맞추면 100×100이고 가로 가운데에 놓인다.
+const SQUARE_FIT_PX: [f32; 4] = [60.0, 20.0, 100.0, 100.0];
+
+#[test]
+fn bga_is_black_before_chart_start_and_without_base() {
+    let mut bga = bga_state(vec![bga_event(0, BgaLayer::Base, 4)]);
+    assert_eq!(draw_bga(&mut bga, -10), [BLACK_FILL]);
+    assert_eq!(draw_bga(&mut bga, 10), [BLACK_FILL]);
+}
+
+#[test]
+fn bga_draws_base_then_black_transparent_layer_fitted_inside_area() {
+    let mut bga = bga_state(vec![
+        bga_event(0, BgaLayer::Base, 0),
+        bga_event(100, BgaLayer::Overlay, 0),
+        bga_event(200, BgaLayer::Overlay, 1),
+    ]);
+    let base = (BASE_IMAGE, SQUARE_FIT_PX, [1.0; 4]);
+    assert_eq!(draw_bga(&mut bga, 50), [base]);
+    assert_eq!(
+        draw_bga(&mut bga, 150),
+        [base, (BASE_KEYED_IMAGE, SQUARE_FIT_PX, [1.0; 4])]
+    );
+    assert_eq!(
+        draw_bga(&mut bga, 250),
+        [base, (LAYER_IMAGE, SQUARE_FIT_PX, [1.0; 4])]
+    );
+}
+
+#[test]
+fn poor_channel_does_not_change_bga() {
+    let mut bga = bga_state(vec![
+        bga_event(0, BgaLayer::Base, 0),
+        bga_event(0, BgaLayer::Overlay, 1),
+        bga_event(100, BgaLayer::Poor, 2),
+    ]);
+    assert_eq!(
+        draw_bga(&mut bga, 200),
+        [
+            (BASE_IMAGE, SQUARE_FIT_PX, [1.0; 4]),
+            (LAYER_IMAGE, SQUARE_FIT_PX, [1.0; 4]),
+        ]
+    );
+}
+
+#[test]
+fn video_shows_only_frames_of_its_current_segment_until_it_ends() {
+    let mut bga = bga_state(vec![
+        bga_event(0, BgaLayer::Base, 3),
+        bga_event(2000, BgaLayer::Base, 3),
+    ]);
+    assert_eq!(draw_bga(&mut bga, 10), [BLACK_FILL]);
+    assert!(bga.shows_video(0));
+
+    bga.on_video_frame(0, 0);
+    // 320×240을 200×100에 맞추면 133.3×100이다.
+    let video = (
+        VIDEO_IMAGE,
+        [10.0 + 100.0 - 400.0 / 6.0, 20.0, 400.0 / 3.0, 100.0],
+        [1.0; 4],
+    );
+    assert_eq!(draw_bga(&mut bga, 20), [video]);
+
+    // 다시 시작한 구간의 프레임이 오기 전에는 이전 구간 프레임을 보여주지 않는다.
+    assert_eq!(draw_bga(&mut bga, 2000), [BLACK_FILL]);
+    bga.on_video_ended(0, 0);
+    bga.on_video_frame(0, ms(2000));
+    assert_eq!(draw_bga(&mut bga, 2010), [video]);
+    bga.on_video_ended(0, ms(2000));
+    assert_eq!(draw_bga(&mut bga, 3000), [BLACK_FILL]);
 }

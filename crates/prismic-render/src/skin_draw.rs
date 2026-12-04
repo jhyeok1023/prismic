@@ -7,6 +7,7 @@ use prismic_skin::{
     PlaySkin, SkinObject,
 };
 
+use crate::bga::BgaState;
 use crate::layout::{NoteLayout, NoteProgress, Sprite, SpriteBlend, SpriteInstance, SpriteList};
 use crate::skin_state::SkinState;
 
@@ -70,17 +71,23 @@ impl GaugeAnimation {
 
 /// 한 시점의 DST 값.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Placement {
-    rect_px: [f32; 4],
-    color: [f32; 4],
-    angle_deg: f32,
+pub(crate) struct Placement {
+    pub(crate) rect_px: [f32; 4],
+    pub(crate) color: [f32; 4],
+    pub(crate) angle_deg: f32,
 }
 
-/// SRC 하나와 정렬된 DST 키프레임. 대표값(타이머, loop 등)은 0이 아닌 첫 키프레임 값을 쓴다
-/// (beatoraja `SkinObject.setDestination`).
+/// SRC 하나와 그 DST 움직임.
 #[derive(Debug, Clone)]
 struct Animated {
     sprite: Sprite,
+    motion: Motion,
+}
+
+/// 정렬된 DST 키프레임. 대표값(타이머, loop 등)은 0이 아닌 첫 키프레임 값을 쓴다
+/// (beatoraja `SkinObject.setDestination`).
+#[derive(Debug, Clone)]
+pub(crate) struct Motion {
     keyframes: Vec<Destination>,
     timer: i32,
     loop_ms: i32,
@@ -102,10 +109,22 @@ impl Animated {
 
     fn with_keyframes(
         element: &Element,
-        mut keyframes: Vec<Destination>,
+        keyframes: Vec<Destination>,
         skin: &PlaySkin,
     ) -> Option<Self> {
         let sprite = Sprite::resolve(Some(element.source), skin)?;
+        let motion = Motion::new(keyframes, &element.draw_ops)?;
+        Some(Self { sprite, motion })
+    }
+
+    fn place(&self, state: &SkinState, now_ns: i64) -> Option<Placement> {
+        self.motion.place(state, now_ns)
+    }
+}
+
+impl Motion {
+    /// 키프레임이 없으면 `None`. 음수 폭·높이는 `normalized`로 미리 바꿔 둬야 한다.
+    pub(crate) fn new(mut keyframes: Vec<Destination>, draw_ops: &[i32]) -> Option<Self> {
         if keyframes.is_empty() {
             return None;
         }
@@ -124,7 +143,6 @@ impl Animated {
             _ => SpriteBlend::Alpha,
         };
         Some(Self {
-            sprite,
             timer: keyframes
                 .iter()
                 .map(|keyframe| keyframe.timer)
@@ -134,13 +152,13 @@ impl Animated {
             accel: first_nonzero(|keyframe| keyframe.accel),
             blend,
             center_ratio: [CENTER_X_RATIO[center], CENTER_Y_RATIO_FROM_TOP[center]],
-            draw_ops: element.draw_ops.clone(),
+            draw_ops: draw_ops.to_vec(),
             keyframes,
         })
     }
 
     /// 그리지 않는 시점(조건이 거짓, 타이머가 꺼짐, 첫 키프레임 전, loop -1인데 끝난 뒤)이면 `None`.
-    fn place(&self, state: &SkinState, now_ns: i64) -> Option<Placement> {
+    pub(crate) fn place(&self, state: &SkinState, now_ns: i64) -> Option<Placement> {
         if !self.draw_ops.iter().all(|&op| state.op(op)) {
             return None;
         }
@@ -198,7 +216,9 @@ impl Animated {
             angle_deg: lerp(from.angle, rate, |k| k.angle),
         })
     }
+}
 
+impl Animated {
     /// SRC 애니메이션 프레임. `cycle_ms` 동안 `frame_count`개를 돈다. SRC 타이머가 꺼져 있으면 첫 프레임이다
     /// (beatoraja `SkinSourceImage.getImageIndex`).
     fn source_frame(&self, state: &SkinState, now_ns: i64, frame_count: i64) -> i64 {
@@ -230,11 +250,11 @@ impl Animated {
             return;
         }
         let [x, y, w, h] = rect_px;
-        let pivot_x_px = x + w * self.center_ratio[0];
-        let pivot_y_px = y + h * self.center_ratio[1];
+        let pivot_x_px = x + w * self.motion.center_ratio[0];
+        let pivot_y_px = y + h * self.motion.center_ratio[1];
         out.push(
             self.sprite.image,
-            self.blend,
+            self.motion.blend,
             SpriteInstance {
                 dst_px: rect_px,
                 uv: self.sprite.cell_uv(cell),
@@ -579,6 +599,18 @@ enum DrawObject {
     Notes,
     Gauge(Box<GaugeDraw>),
     NowJudge(Box<NowJudgeDraw>),
+    /// DST의 위치·크기·색만 쓴다. BGA에 회전이나 가산 합성을 거는 LR2 스킨은 찾지 못해서 지원하지 않는다.
+    Bga(Motion),
+}
+
+/// 스킨 밖에서 상태가 바뀌는 그릴 거리.
+#[derive(Debug, Clone, Copy)]
+pub struct PlayObjects<'a> {
+    /// `notes`·`progress`는 `NoteLayout::layout`과 같은 약속을 따른다.
+    pub notes: &'a [Note],
+    pub progress: &'a [NoteProgress],
+    /// 없으면 BGA 영역을 그리지 않는다. 있으면 `SkinRenderer::draw`와 같은 `now_ns`로 `BgaState::update`를 먼저 불러 둬야 한다.
+    pub bga: Option<&'a BgaState>,
 }
 
 /// 플레이 스킨 전체를 CSV 순서대로 그린다. 생성할 때만 할당하고 `draw`는 할당하지 않는다.
@@ -609,6 +641,14 @@ impl SkinRenderer {
                 SkinObject::NowJudge(now_judge) => Some(DrawObject::NowJudge(Box::new(
                     NowJudgeDraw::new(now_judge, skin),
                 ))),
+                SkinObject::Bga(area) => Motion::new(
+                    area.keyframes
+                        .iter()
+                        .map(|keyframe| normalized(*keyframe))
+                        .collect(),
+                    &area.draw_ops,
+                )
+                .map(DrawObject::Bga),
             })
             .collect();
         Self {
@@ -623,13 +663,12 @@ impl SkinRenderer {
         }
     }
 
-    /// `notes`·`progress`는 `NoteLayout::layout`과 같은 약속을 따른다. `now_ns`는 디스플레이 오프셋을 더한 차트 시각이고
-    /// 호출마다 줄어들면 안 된다. `current_beat`는 그 시각의 스크롤 위치다.
+    /// `now_ns`는 디스플레이 오프셋을 더한 차트 시각이고 호출마다 줄어들면 안 된다.
+    /// `current_beat`는 그 시각의 스크롤 위치다.
     pub fn draw(
         &mut self,
         state: &SkinState,
-        notes: &[Note],
-        progress: &[NoteProgress],
+        objects: PlayObjects<'_>,
         now_ns: i64,
         current_beat: f64,
         out: &mut SpriteList,
@@ -640,10 +679,22 @@ impl SkinRenderer {
                 DrawObject::Image(animated) => animated.draw_image(state, now_ns, out),
                 DrawObject::Gauge(gauge) => gauge.draw(state, now_ns, out),
                 DrawObject::NowJudge(now_judge) => now_judge.draw(state, now_ns, out),
+                DrawObject::Bga(motion) => {
+                    if let (Some(bga), Some(placement)) = (objects.bga, motion.place(state, now_ns))
+                    {
+                        bga.draw(placement.rect_px, placement.color, out);
+                    }
+                }
                 DrawObject::Notes => {
                     self.draw_bar_lines(state, now_ns, current_beat, out);
-                    self.notes
-                        .layout(notes, progress, now_ns, current_beat, animation_ms, out);
+                    self.notes.layout(
+                        objects.notes,
+                        objects.progress,
+                        now_ns,
+                        current_beat,
+                        animation_ms,
+                        out,
+                    );
                 }
             }
         }

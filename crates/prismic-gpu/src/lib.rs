@@ -91,6 +91,79 @@ pub enum FrameStatus {
     Skipped,
 }
 
+/// 매 프레임 내용을 바꾸는 텍스처(BGA 동영상)와 그 업로드용 transfer buffer.
+struct StreamingTexture {
+    texture: *mut SDL_GPUTexture,
+    transfer_buffer: *mut SDL_GPUTransferBuffer,
+    width: u32,
+    height: u32,
+    size_bytes: u32,
+}
+
+/// `SpriteRenderer::render_frame` 동안 스트리밍 텍스처에 새 내용을 올린다. 렌더 패스 전에 같은 command buffer에 기록된다.
+pub struct TextureUploader<'a> {
+    device: *mut SDL_GPUDevice,
+    command_buffer: *mut SDL_GPUCommandBuffer,
+    streaming: &'a [StreamingTexture],
+    copy_pass: *mut SDL_GPUCopyPass,
+}
+
+impl TextureUploader<'_> {
+    /// `slot`번 스트리밍 텍스처를 `rgba`(RGBA8, 행 우선, 위에서 아래로)로 바꾼다.
+    /// 크기가 `SpriteRenderer::new`에 준 크기와 다르거나 슬롯이 없으면 아무것도 하지 않는다. 할당하지 않는다.
+    pub fn upload(&mut self, slot: usize, rgba: &[u8]) {
+        let Some(streaming) = self.streaming.get(slot) else {
+            return;
+        };
+        if rgba.len() != streaming.size_bytes as usize {
+            return;
+        }
+        // SAFETY: transfer buffer는 size_bytes 크기로 만들었다. cycle=true라 GPU가 이전 내용을 읽는 중이어도
+        // SDL이 다른 내부 버퍼를 준다.
+        let mapped =
+            unsafe { SDL_MapGPUTransferBuffer(self.device, streaming.transfer_buffer, true) };
+        if mapped.is_null() {
+            return;
+        }
+        // SAFETY: mapped는 size_bytes(= rgba.len())만큼 쓸 수 있고 rgba와 겹치지 않는다.
+        unsafe {
+            ptr::copy_nonoverlapping(rgba.as_ptr(), mapped.cast::<u8>(), rgba.len());
+            SDL_UnmapGPUTransferBuffer(self.device, streaming.transfer_buffer);
+        }
+        if self.copy_pass.is_null() {
+            // SAFETY: command_buffer는 이 프레임에 받았고 아직 다른 패스가 열려 있지 않다.
+            self.copy_pass = unsafe { SDL_BeginGPUCopyPass(self.command_buffer) };
+            if self.copy_pass.is_null() {
+                return;
+            }
+        }
+        let source = SDL_GPUTextureTransferInfo {
+            transfer_buffer: streaming.transfer_buffer,
+            offset: 0,
+            pixels_per_row: streaming.width,
+            rows_per_layer: streaming.height,
+        };
+        let destination = SDL_GPUTextureRegion {
+            texture: streaming.texture,
+            w: streaming.width,
+            h: streaming.height,
+            d: 1,
+            ..Default::default()
+        };
+        // SAFETY: 영역은 텍스처 전체이고 원본은 같은 크기의 RGBA8이다. cycle=true라 이전 프레임이
+        // 아직 이 텍스처를 읽고 있어도 기다리지 않는다.
+        unsafe { SDL_UploadToGPUTexture(self.copy_pass, &source, &destination, true) };
+    }
+
+    fn finish(&mut self) {
+        if !self.copy_pass.is_null() {
+            // SAFETY: copy_pass는 upload에서 열었고 아직 닫지 않았다.
+            unsafe { SDL_EndGPUCopyPass(self.copy_pass) };
+            self.copy_pass = ptr::null_mut();
+        }
+    }
+}
+
 /// 셰이더 `Projection` 유니폼 블록(std140)과 같은 배치.
 #[repr(C)]
 struct Projection {
@@ -106,8 +179,9 @@ pub struct SpriteRenderer<'w> {
     /// `pipeline_index(blend)` 순서.
     pipelines: [*mut SDL_GPUGraphicsPipeline; BLEND_COUNT],
     sampler: *mut SDL_GPUSampler,
-    /// `images`와 같은 인덱스. 없는 이미지는 null이다.
+    /// `images` 다음에 스트리밍 텍스처가 이어진다. 없는 이미지는 null이다.
     textures: Vec<*mut SDL_GPUTexture>,
+    streaming: Vec<StreamingTexture>,
     instance_buffer: *mut SDL_GPUBuffer,
     instance_transfer_buffer: *mut SDL_GPUTransferBuffer,
     instance_capacity: usize,
@@ -119,12 +193,15 @@ pub struct SpriteRenderer<'w> {
 impl<'w> SpriteRenderer<'w> {
     /// Vulkan 장치를 만들고 `window`를 붙인 뒤 `images`를 텍스처로 올린다.
     ///
+    /// `streaming_sizes_px`(`[폭, 높이]`)마다 `TextureUploader::upload`로 매 프레임 바꿀 텍스처를 만든다.
+    /// `slot`번 스트리밍 텍스처의 이미지 인덱스는 `images.len() + slot`이다.
     /// `skin_size_px`는 스프라이트 좌표계 크기이고, 창에는 비율을 유지해 가운데에 맞춘다.
     /// `instance_capacity`는 한 프레임의 최대 스프라이트 수다. Vulkan을 쓸 수 없으면 에러다.
     pub fn new(
         window: &'w Window,
         present_mode: PresentMode,
         images: &[Option<ImageRgba8<'_>>],
+        streaming_sizes_px: &[[u32; 2]],
         skin_size_px: [u32; 2],
         instance_capacity: usize,
     ) -> Result<Self, GpuError> {
@@ -141,7 +218,8 @@ impl<'w> SpriteRenderer<'w> {
             window_claimed: false,
             pipelines: [ptr::null_mut(); BLEND_COUNT],
             sampler: ptr::null_mut(),
-            textures: Vec::with_capacity(images.len()),
+            textures: Vec::with_capacity(images.len() + streaming_sizes_px.len()),
+            streaming: Vec::with_capacity(streaming_sizes_px.len()),
             instance_buffer: ptr::null_mut(),
             instance_transfer_buffer: ptr::null_mut(),
             instance_capacity,
@@ -173,6 +251,9 @@ impl<'w> SpriteRenderer<'w> {
             };
             renderer.textures.push(texture);
         }
+        for &[width, height] in streaming_sizes_px {
+            renderer.create_streaming_texture(width, height)?;
+        }
         Ok(renderer)
     }
 
@@ -186,13 +267,13 @@ impl<'w> SpriteRenderer<'w> {
         SpriteList::with_capacity(self.instance_capacity)
     }
 
-    /// swapchain 텍스처를 받은 **뒤에** `prepare`로 `sprites`를 채우고 그린다.
+    /// swapchain 텍스처를 받은 **뒤에** `prepare`로 `sprites`를 채우고 스트리밍 텍스처를 갱신한 뒤 그린다.
     /// vsync면 swapchain을 받을 때 블록되므로, 화면에 쓸 시각은 `prepare` 안에서 잰다.
     /// 매 프레임 힙 할당을 하지 않는다.
     pub fn render_frame(
         &mut self,
         sprites: &mut SpriteList,
-        prepare: impl FnOnce(&mut SpriteList),
+        prepare: impl FnOnce(&mut SpriteList, &mut TextureUploader<'_>),
     ) -> Result<FrameStatus, GpuError> {
         // SAFETY: device는 Drop 전까지 유효하다.
         let command_buffer = unsafe { SDL_AcquireGPUCommandBuffer(self.device) };
@@ -227,7 +308,14 @@ impl<'w> SpriteRenderer<'w> {
         }
 
         sprites.clear();
-        prepare(sprites);
+        let mut uploader = TextureUploader {
+            device: self.device,
+            command_buffer,
+            streaming: &self.streaming,
+            copy_pass: ptr::null_mut(),
+        };
+        prepare(sprites, &mut uploader);
+        uploader.finish();
         let instance_count = sprites.instances().len().min(self.instance_capacity);
         if instance_count > 0 {
             self.upload_instances(command_buffer, &sprites.instances()[..instance_count]);
@@ -593,27 +681,49 @@ impl<'w> SpriteRenderer<'w> {
         }
     }
 
-    fn upload_image(&self, image: &ImageRgba8<'_>) -> Result<*mut SDL_GPUTexture, GpuError> {
-        let size_bytes = image
-            .width
-            .checked_mul(image.height)
+    fn create_streaming_texture(&mut self, width: u32, height: u32) -> Result<(), GpuError> {
+        let size_bytes = width
+            .checked_mul(height)
             .and_then(|pixels| pixels.checked_mul(BYTES_PER_PIXEL))
-            .filter(|&size| size > 0 && size as usize == image.rgba.len());
-        let Some(size_bytes) = size_bytes else {
-            log::warn!(
-                "skipping skin image {}x{} with {} bytes",
-                image.width,
-                image.height,
-                image.rgba.len()
-            );
-            return Ok(ptr::null_mut());
+            .filter(|&size| size > 0)
+            .ok_or_else(|| {
+                GpuError::new(
+                    "create_streaming_texture",
+                    format!("invalid streaming texture size {width}x{height}"),
+                )
+            })?;
+        let texture = self.create_texture(width, height)?;
+        let transfer_info = SDL_GPUTransferBufferCreateInfo {
+            usage: SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+            size: size_bytes,
+            ..Default::default()
         };
+        // SAFETY: device는 유효하고 info는 지역 값이다.
+        let transfer_buffer = unsafe { SDL_CreateGPUTransferBuffer(self.device, &transfer_info) };
+        if transfer_buffer.is_null() {
+            let error = GpuError::from_sdl("SDL_CreateGPUTransferBuffer");
+            // SAFETY: texture는 방금 만들었고 다른 곳에서 쓰지 않는다.
+            unsafe { SDL_ReleaseGPUTexture(self.device, texture) };
+            return Err(error);
+        }
+        self.textures.push(texture);
+        self.streaming.push(StreamingTexture {
+            texture,
+            transfer_buffer,
+            width,
+            height,
+            size_bytes,
+        });
+        Ok(())
+    }
+
+    fn create_texture(&self, width: u32, height: u32) -> Result<*mut SDL_GPUTexture, GpuError> {
         let texture_info = SDL_GPUTextureCreateInfo {
             r#type: SDL_GPU_TEXTURETYPE_2D,
             format: SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
             usage: SDL_GPU_TEXTUREUSAGE_SAMPLER,
-            width: image.width,
-            height: image.height,
+            width,
+            height,
             layer_count_or_depth: 1,
             num_levels: 1,
             sample_count: SDL_GPU_SAMPLECOUNT_1,
@@ -624,6 +734,25 @@ impl<'w> SpriteRenderer<'w> {
         if texture.is_null() {
             return Err(GpuError::from_sdl("SDL_CreateGPUTexture"));
         }
+        Ok(texture)
+    }
+
+    fn upload_image(&self, image: &ImageRgba8<'_>) -> Result<*mut SDL_GPUTexture, GpuError> {
+        let size_bytes = image
+            .width
+            .checked_mul(image.height)
+            .and_then(|pixels| pixels.checked_mul(BYTES_PER_PIXEL))
+            .filter(|&size| size > 0 && size as usize == image.rgba.len());
+        let Some(size_bytes) = size_bytes else {
+            log::warn!(
+                "skipping image {}x{} with {} bytes",
+                image.width,
+                image.height,
+                image.rgba.len()
+            );
+            return Ok(ptr::null_mut());
+        };
+        let texture = self.create_texture(image.width, image.height)?;
         if let Err(error) = self.copy_to_texture(texture, image, size_bytes) {
             // SAFETY: texture는 방금 만들었고 다른 곳에서 쓰지 않는다.
             unsafe { SDL_ReleaseGPUTexture(self.device, texture) };
@@ -748,6 +877,9 @@ impl Drop for SpriteRenderer<'_> {
                 if !texture.is_null() {
                     SDL_ReleaseGPUTexture(self.device, texture);
                 }
+            }
+            for streaming in &self.streaming {
+                SDL_ReleaseGPUTransferBuffer(self.device, streaming.transfer_buffer);
             }
             if !self.sampler.is_null() {
                 SDL_ReleaseGPUSampler(self.device, self.sampler);

@@ -401,6 +401,35 @@ fn bar_line_is_kept_apart_from_draw_order() {
 }
 
 #[test]
+fn bga_area_keeps_draw_order_and_ignores_destination_time() {
+    let skin = TempSkin::new();
+    skin.write_cim("a.cim", 4, 4);
+    let loaded = skin.load(&format!(
+        "{HEADER}#IMAGE,.\\LR2files\\Theme\\T\\a.cim\n\
+         #SRC_IMAGE,0,0,0,0,1,1,1,1,0,0,0,0,0\n#DST_IMAGE,0,0,0,0,1,1,0,255,255,255,255\n\
+         #SRC_BGA\n\
+         #DST_BGA,0,500,40,50,256,256,0,255,255,255,255,0,0,0,0,0,0,241,0,0\n\
+         #SRC_BGA\n"
+    ));
+    let [SkinObject::Image(_), SkinObject::Bga(area)] = loaded.objects.as_slice() else {
+        panic!("{:?}", loaded.objects);
+    };
+    assert_eq!(area.keyframes.len(), 1);
+    let keyframe = area.keyframes[0];
+    assert_eq!(
+        (
+            keyframe.time_ms,
+            keyframe.x,
+            keyframe.y,
+            keyframe.w,
+            keyframe.h
+        ),
+        (0, 40, 50, 256, 256)
+    );
+    assert_eq!(area.draw_ops, [241]);
+}
+
+#[test]
 fn non_play_skin_is_rejected() {
     let skin = TempSkin::new();
     let path = skin.write("select.lr2skin", b"#INFORMATION,5,Select,maker\n");

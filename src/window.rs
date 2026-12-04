@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use prismic_gpu::{FrameStatus, ImageRgba8, PresentMode, SpriteRenderer};
+use prismic_gpu::{FrameStatus, ImageRgba8, PresentMode, SpriteRenderer, TextureUploader};
 use prismic_render::SpriteList;
 use sdl3::event::Event;
 
@@ -21,12 +21,15 @@ pub(crate) trait Scene {
     fn is_running(&mut self) -> bool;
 
     /// swapchain 텍스처를 받은 직후에 부른다. vsync 대기가 끝난 뒤이므로 화면에 쓸 시각은 여기서 잰다.
-    fn draw(&mut self, sprites: &mut SpriteList);
+    /// 스트리밍 텍스처(`SceneAssets::streaming_sizes_px`)는 `uploader`로 갱신한다.
+    fn draw(&mut self, sprites: &mut SpriteList, uploader: &mut TextureUploader<'_>);
 }
 
 /// GPU에 올릴 이미지와 그 이미지를 쓰는 좌표계 크기.
+/// 스트리밍 텍스처 `slot`의 이미지 인덱스는 `images.len() + slot`이다.
 pub(crate) struct SceneAssets<'a> {
     pub images: Vec<Option<ImageRgba8<'a>>>,
+    pub streaming_sizes_px: Vec<[u32; 2]>,
     pub coordinate_size_px: [u32; 2],
 }
 
@@ -34,6 +37,7 @@ impl SceneAssets<'_> {
     pub(crate) fn empty() -> Self {
         Self {
             images: Vec::new(),
+            streaming_sizes_px: Vec::new(),
             coordinate_size_px: [WINDOW_WIDTH_PX, WINDOW_HEIGHT_PX],
         }
     }
@@ -62,6 +66,7 @@ pub(crate) fn run(
         &window,
         present_mode,
         &assets.images,
+        &assets.streaming_sizes_px,
         assets.coordinate_size_px,
         sprite_capacity,
     )
@@ -78,7 +83,9 @@ pub(crate) fn run(
         if !scene.is_running() {
             break;
         }
-        match renderer.render_frame(&mut sprites, |sprites| scene.draw(sprites)) {
+        match renderer.render_frame(&mut sprites, |sprites, uploader| {
+            scene.draw(sprites, uploader)
+        }) {
             Ok(FrameStatus::Presented) => {}
             Ok(FrameStatus::Skipped) => std::thread::sleep(SKIPPED_FRAME_SLEEP),
             Err(error) => return Err(error.to_string()),

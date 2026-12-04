@@ -4,6 +4,8 @@ use prismic_skin::{PlaySkin, SkinObject};
 const DEFAULT_GAUGE_PARTS: usize = 50;
 /// 깜빡임 게이지는 칸마다 위에 하나를 더 그릴 수 있다.
 const SPRITES_PER_GAUGE_PART: usize = 2;
+/// BGA 영역 하나: 베이스(또는 검은 칸)와 레이어.
+const SPRITES_PER_BGA_AREA: usize = 2;
 
 /// 한 프레임에 필요한 스프라이트 수: 노트 몫 + 스킨 오브젝트가 한 프레임에 그릴 수 있는 최대 수.
 /// 플레이 중에 다시 할당하지 않도록 창을 띄우기 전에 정한다.
@@ -17,6 +19,7 @@ pub(crate) fn sprite_capacity(skin: Option<&PlaySkin>, note_capacity: usize) -> 
         .map(|object| match object {
             SkinObject::Image(_) | SkinObject::JudgeLine(_) => 1,
             SkinObject::Notes => 0,
+            SkinObject::Bga(_) => SPRITES_PER_BGA_AREA,
             SkinObject::GrooveGauge(gauge) => {
                 let parts = usize::try_from(gauge.parts)
                     .ok()

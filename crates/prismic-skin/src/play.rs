@@ -78,6 +78,14 @@ pub struct NowJudge {
     pub shift_by_combo: bool,
 }
 
+/// `#SRC_BGA` 자리에 BGA를 그리는 영역. `#SRC_BGA`에는 이미지가 없고 `#DST_BGA`만 영역을 정한다.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BgaArea {
+    pub keyframes: Vec<Destination>,
+    /// `Element::draw_ops`와 같다.
+    pub draw_ops: Vec<i32>,
+}
+
 /// 그리는 순서대로 나열한 스킨 오브젝트. LR2는 CSV에 나온 순서대로 그린다.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SkinObject {
@@ -88,6 +96,7 @@ pub enum SkinObject {
     GrooveGauge(GrooveGauge),
     /// 첫 `#SRC_NOWJUDGE_1P` 자리에 하나만 생긴다.
     NowJudge(Box<NowJudge>),
+    Bga(BgaArea),
 }
 
 /// 씬 타이머 값(ms). 커맨드가 없으면 0이다.
@@ -207,6 +216,10 @@ fn finalize_object(object: SkinObject, ops: &mut OpTable) -> Option<SkinObject> 
             gauge.element = finalize_element(gauge.element, ops)?;
             Some(SkinObject::GrooveGauge(gauge))
         }
+        SkinObject::Bga(mut area) => {
+            area.draw_ops = finalize_draw_ops(&area.keyframes, ops)?;
+            Some(SkinObject::Bga(area))
+        }
         SkinObject::NowJudge(mut now_judge) => {
             for judgment in &mut now_judge.judgments {
                 *judgment = judgment
@@ -231,13 +244,18 @@ fn finalize_object(object: SkinObject, ops: &mut OpTable) -> Option<SkinObject> 
 /// 그리기 조건은 op가 하나라도 있는 첫 DST의 것만 쓴다(beatoraja `SkinObject.setDestination`).
 /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinObject.java
 fn finalize_element(mut element: Element, ops: &mut OpTable) -> Option<Element> {
-    let first_ops = element
-        .keyframes
+    element.draw_ops = finalize_draw_ops(&element.keyframes, ops)?;
+    Some(element)
+}
+
+/// 그릴 수 없으면 `None`, 그릴 수 있으면 플레이 중에 평가할 op만 돌려준다.
+fn finalize_draw_ops(keyframes: &[Destination], ops: &mut OpTable) -> Option<Vec<i32>> {
+    let first_ops = keyframes
         .iter()
         .map(|keyframe| keyframe.ops)
         .find(|ops| ops.iter().any(|&op| op != 0))
         .unwrap_or_default();
-    if element.keyframes.is_empty() {
+    if keyframes.is_empty() {
         return None;
     }
     let mut draw_ops = Vec::new();
@@ -251,8 +269,7 @@ fn finalize_element(mut element: Element, ops: &mut OpTable) -> Option<Element> 
             return None;
         }
     }
-    element.draw_ops = draw_ops;
-    Some(element)
+    Some(draw_ops)
 }
 
 impl Assembler<'_> {
@@ -294,7 +311,13 @@ impl Assembler<'_> {
             "SRC_JUDGELINE" => self.add_object(line, SkinObject::JudgeLine),
             "SRC_GROOVEGAUGE" => self.add_groove_gauge(line, false),
             "SRC_GROOVEGAUGE_EX" => self.add_groove_gauge(line, true),
-            "DST_IMAGE" | "DST_JUDGELINE" | "DST_GROOVEGAUGE" => {
+            // beatoraja `LR2PlaySkinLoader`처럼 SRC_BGA마다 BGA 오브젝트를 새로 만든다.
+            // https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2PlaySkinLoader.java
+            "SRC_BGA" => {
+                self.objects.push(SkinObject::Bga(BgaArea::default()));
+                self.current_object = Some(self.objects.len() - 1);
+            }
+            "DST_IMAGE" | "DST_JUDGELINE" | "DST_GROOVEGAUGE" | "DST_BGA" => {
                 self.add_keyframe(line);
             }
             "SRC_NOWJUDGE_1P" => self.set_now_judge_source(line),
@@ -531,10 +554,18 @@ impl Assembler<'_> {
         else {
             return;
         };
-        let element = match (line.command.as_str(), object) {
+        let keyframes = match (line.command.as_str(), object) {
             ("DST_IMAGE", SkinObject::Image(element))
-            | ("DST_JUDGELINE", SkinObject::JudgeLine(element)) => element,
-            ("DST_GROOVEGAUGE", SkinObject::GrooveGauge(gauge)) => &mut gauge.element,
+            | ("DST_JUDGELINE", SkinObject::JudgeLine(element)) => &mut element.keyframes,
+            ("DST_GROOVEGAUGE", SkinObject::GrooveGauge(gauge)) => &mut gauge.element.keyframes,
+            // beatoraja는 DST_BGA의 시각 열을 읽지 않고 0으로 둔다(LR2PlaySkinLoader DST_BGA).
+            ("DST_BGA", SkinObject::Bga(area)) => {
+                area.keyframes.push(Destination {
+                    time_ms: 0,
+                    ..parse_destination(line)
+                });
+                return;
+            }
             _ => {
                 log::warn!(
                     "{}:{}: #{} does not follow a matching SRC",
@@ -545,7 +576,7 @@ impl Assembler<'_> {
                 return;
             }
         };
-        element.keyframes.push(parse_destination(line));
+        keyframes.push(parse_destination(line));
     }
 
     /// 1P 레인 번호: 0 = 스크래치, 1~7 = 건반. 2P(10~17)와 8·9번 건반은 7K SP 범위 밖이다.

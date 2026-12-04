@@ -18,8 +18,8 @@ pub use element::{Destination, Element, Source};
 pub use header::{CustomFile, CustomOption, SkinHeader, SkinResolution};
 pub use image::SkinImage;
 pub use play::{
-    ComboNumber, GrooveGauge, JUDGMENT_KIND_COUNT, LANE_COUNT, LaneSprites, NowJudge, NumberAlign,
-    PlaySkin, SceneTimes, SkinObject,
+    BgaArea, ComboNumber, GrooveGauge, JUDGMENT_KIND_COUNT, LANE_COUNT, LaneSprites, NowJudge,
+    NumberAlign, PlaySkin, SceneTimes, SkinObject,
 };
 
 /// LR2 `#INFORMATION`에서 7K 플레이 스킨을 뜻하는 종류 번호.

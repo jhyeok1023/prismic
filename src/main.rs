@@ -5,11 +5,13 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use prismic_audio::{TimelineEvent, frame_from_chart_ns, load_keysounds};
+use prismic_bga::BgaAsset;
 use prismic_bms::{Chart, NoteKind, load_chart_file};
 use prismic_gpu::{ImageRgba8, PresentMode};
 use prismic_render::GreenNumber;
 use prismic_skin::{PlaySkin, SkinObject, SkinSettings, SystemOps, load_play_skin};
 
+mod bga_assets;
 mod skin_budget;
 
 mod window;
@@ -35,6 +37,10 @@ const OPTION_AUTOPLAY_ON: i32 = 33;
 const OPTION_LOADED: i32 = 81;
 /// IIDX NORMAL 게이지만 구현했다.
 const OPTION_GAUGE_GROOVE: i32 = 42;
+/// BGA 표시 설정. 끄는 설정은 아직 없다.
+const OPTION_BGA_ON: i32 = 41;
+const OPTION_CHART_WITHOUT_BGA: i32 = 170;
+const OPTION_CHART_WITH_BGA: i32 = 171;
 
 fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
@@ -43,8 +49,16 @@ fn main() -> ExitCode {
         eprintln!("usage: prismic <chart path> [play skin .lr2skin path]");
         return ExitCode::FAILURE;
     };
+    let chart = match load_chart_file(&path) {
+        Ok(chart) => chart,
+        Err(error) => {
+            log::error!("{}: {error}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    // 스킨의 BGA 영역은 차트에 BGA가 있는지(op 170/171)에 따라 로드 때 남거나 버려지므로 차트를 먼저 읽는다.
     let skin = match std::env::args_os().nth(2).map(PathBuf::from) {
-        Some(skin_path) => match load_and_report_skin(&skin_path) {
+        Some(skin_path) => match load_and_report_skin(&skin_path, &chart) {
             Ok(skin) => Some(skin),
             Err(error) => {
                 log::error!("{}: {error}", skin_path.display());
@@ -52,13 +66,6 @@ fn main() -> ExitCode {
             }
         },
         None => None,
-    };
-    let chart = match load_chart_file(&path) {
-        Ok(chart) => chart,
-        Err(error) => {
-            log::error!("{}: {error}", path.display());
-            return ExitCode::FAILURE;
-        }
     };
 
     let long_count = chart
@@ -102,17 +109,20 @@ fn main() -> ExitCode {
         load_elapsed.as_secs_f64()
     );
 
+    let bga = bga_assets::load_for_skin(&chart, skin.as_ref());
+
     let timeline = if AUTOPLAY {
         autoplay_timeline(&chart)
     } else {
         bgm_timeline(&chart)
     };
-    playback::play(keysounds.bank, timeline, &chart, skin.as_ref())
+    playback::play(keysounds.bank, timeline, &chart, skin.as_ref(), bga)
 }
 
 /// 스킨 속 `LR2files\\Theme` 경로는 실행 파일 옆 `Skins` 폴더를 가리킨다.
 fn load_and_report_skin(
     skin_path: &std::path::Path,
+    chart: &Chart,
 ) -> Result<PlaySkin, Box<dyn std::error::Error>> {
     let exe_dir = std::env::current_exe()?
         .parent()
@@ -125,10 +135,21 @@ fn load_and_report_skin(
     } else {
         OPTION_AUTOPLAY_OFF
     };
+    let chart_bga_op = if chart.bga_events.is_empty() {
+        OPTION_CHART_WITHOUT_BGA
+    } else {
+        OPTION_CHART_WITH_BGA
+    };
     let system_ops = SystemOps {
-        enabled: [autoplay_op, OPTION_LOADED, OPTION_GAUGE_GROOVE]
-            .into_iter()
-            .collect(),
+        enabled: [
+            autoplay_op,
+            OPTION_LOADED,
+            OPTION_GAUGE_GROOVE,
+            OPTION_BGA_ON,
+            chart_bga_op,
+        ]
+        .into_iter()
+        .collect(),
     };
     let skin = load_play_skin(
         skin_path,
@@ -140,27 +161,43 @@ fn load_and_report_skin(
     Ok(skin)
 }
 
-fn scene_assets(skin: Option<&PlaySkin>) -> window::SceneAssets<'_> {
+/// 스킨 이미지 뒤에 BGA 이미지와 동영상 텍스처를 붙인다. BGA가 있으면 그 배치도 돌려준다.
+fn scene_assets<'a>(
+    skin: Option<&'a PlaySkin>,
+    bga: Option<(&'a [BgaAsset], usize)>,
+) -> (window::SceneAssets<'a>, Option<bga_assets::BgaLayout>) {
     let Some(skin) = skin else {
-        return window::SceneAssets::empty();
+        return (window::SceneAssets::empty(), None);
     };
-    window::SceneAssets {
-        images: skin
-            .images
-            .iter()
-            .map(|image| {
-                image.as_ref().map(|image| ImageRgba8 {
-                    width: image.width,
-                    height: image.height,
-                    rgba: &image.rgba,
-                })
+    let mut images: Vec<_> = skin
+        .images
+        .iter()
+        .map(|image| {
+            image.as_ref().map(|image| ImageRgba8 {
+                width: image.width,
+                height: image.height,
+                rgba: &image.rgba,
             })
-            .collect(),
+        })
+        .collect();
+    let mut streaming_sizes_px = Vec::new();
+    let layout = bga.map(|(assets, video_slot_count)| {
+        bga_assets::append(
+            assets,
+            video_slot_count,
+            &mut images,
+            &mut streaming_sizes_px,
+        )
+    });
+    let assets = window::SceneAssets {
+        images,
+        streaming_sizes_px,
         coordinate_size_px: [
             skin.header.resolution.width_px,
             skin.header.resolution.height_px,
         ],
-    }
+    };
+    (assets, layout)
 }
 
 fn print_skin_summary(skin: &PlaySkin, load_sec: f64) {
@@ -254,13 +291,15 @@ mod playback {
         ClockSnapshot, KeysoundBank, MixerCommand, MixerConfig, MixerControl, MixerInput,
         REQUESTED_QUANTUM_FRAMES, TimelineEvent, chart_ns_from_frame, create_mixer,
     };
+    use prismic_bga::{BgaLoadResult, FrameUpdate, VideoFrames};
     use prismic_bms::{Chart, Lane, NoteKind};
+    use prismic_gpu::TextureUploader;
     use prismic_input::{DEFAULT_KEYBOARD_BINDINGS, EvdevInput, LaneEvent};
     use prismic_judge::{GrooveGauge, Judge, JudgeEvent, Judgment, NotePart, ScoreBoard};
     use prismic_pipewire::{PlaybackStream, monotonic_now_ns};
     use prismic_render::{
-        GaugeScale, NoteProgress, RecentJudge, ScrollMap, SkinRenderer, SkinState, SpriteList,
-        visible_beats,
+        BgaState, GaugeScale, NoteProgress, PlayObjects, RecentJudge, ScrollMap, SkinRenderer,
+        SkinState, SpriteList, visible_beats,
     };
     use prismic_skin::PlaySkin;
 
@@ -290,11 +329,46 @@ mod playback {
         },
     }
 
+    /// BGA 상태와 디코드 스레드 쪽 끝. 동영상 프레임은 화면에 쓰일 때만 업로드한다.
+    struct BgaPlayback {
+        state: BgaState,
+        videos: VideoFrames,
+        /// 동영상 슬롯 → 스트리밍 텍스처 슬롯.
+        upload_slots: Vec<Option<usize>>,
+    }
+
+    impl BgaPlayback {
+        fn update(&mut self, now_ns: i64, uploader: &mut TextureUploader<'_>) {
+            self.state.update(now_ns);
+            self.videos.advance(now_ns);
+            for slot in 0..self.videos.len() {
+                match self.videos.take_update(slot) {
+                    Some(FrameUpdate::Frame {
+                        segment_start_ns,
+                        rgba,
+                    }) => {
+                        if let Some(Some(upload_slot)) = self.upload_slots.get(slot)
+                            && self.state.shows_video(slot)
+                        {
+                            uploader.upload(*upload_slot, rgba);
+                            self.state.on_video_frame(slot, segment_start_ns);
+                        }
+                    }
+                    Some(FrameUpdate::Ended { segment_start_ns }) => {
+                        self.state.on_video_ended(slot, segment_start_ns);
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+
     pub(crate) fn play(
         bank: KeysoundBank,
         timeline: Vec<TimelineEvent>,
         chart: &Chart,
         skin: Option<&PlaySkin>,
+        bga: Option<BgaLoadResult>,
     ) -> ExitCode {
         let keyboard = if crate::AUTOPLAY {
             None
@@ -338,6 +412,26 @@ mod playback {
             .unwrap_or(0);
         let scroll = ScrollMap::new(&chart.timing);
         let gauge = GrooveGauge::new(chart);
+        let (bga_assets, videos) = match bga {
+            Some(BgaLoadResult { assets, videos, .. }) => (Some(assets), Some(videos)),
+            None => (None, None),
+        };
+        let (assets, bga_layout) = crate::scene_assets(
+            skin,
+            bga_assets
+                .as_deref()
+                .zip(videos.as_ref().map(VideoFrames::len)),
+        );
+        let bga = bga_layout.zip(videos).map(|(layout, videos)| BgaPlayback {
+            state: BgaState::new(
+                chart.bga_events.clone(),
+                layout.sources,
+                layout.blank,
+                videos.len(),
+            ),
+            videos,
+            upload_slots: layout.upload_slots,
+        });
 
         let (window_result, scene_failed, score, counters) = std::thread::scope(|scope| {
             if let Some(keyboard) = keyboard {
@@ -385,10 +479,10 @@ mod playback {
                 progress: vec![NoteProgress::Pending; chart.notes.len()],
                 autoplay_cursor: 0,
                 judge_complete: &shared.judge_complete,
+                bga,
                 failed: false,
                 warned_cycle: false,
             };
-            let assets = crate::scene_assets(skin);
             let window_result = crate::window::run(
                 &assets,
                 crate::PRESENT_MODE,
@@ -397,6 +491,15 @@ mod playback {
             );
             shared.stop.store(true, Ordering::Release);
             scene.drain_play_events();
+            if let Some(bga) = &scene.bga {
+                let video = bga.videos.counters();
+                if !bga.videos.is_empty() {
+                    println!(
+                        "BGA video: late frames {}, decode errors {}",
+                        video.late_frames, video.decode_errors
+                    );
+                }
+            }
             (
                 window_result,
                 scene.failed,
@@ -584,6 +687,7 @@ mod playback {
         /// 오토플레이에서 아직 `Done`이 아닌 첫 노트.
         autoplay_cursor: usize,
         judge_complete: &'a AtomicBool,
+        bga: Option<BgaPlayback>,
         failed: bool,
         warned_cycle: bool,
     }
@@ -707,7 +811,7 @@ mod playback {
         }
 
         /// 화면 시각은 오디오 시계로 잰다. 프레임 간격을 누적하지 않는다.
-        fn draw(&mut self, sprites: &mut SpriteList) {
+        fn draw(&mut self, sprites: &mut SpriteList, uploader: &mut TextureUploader<'_>) {
             let (Some(chart_zero_frame), Some(clock)) =
                 (self.chart_zero_frame, self.control.clock())
             else {
@@ -719,6 +823,9 @@ mod playback {
             if crate::AUTOPLAY {
                 self.update_autoplay_progress(now_ns);
             }
+            if let Some(bga) = &mut self.bga {
+                bga.update(now_ns, uploader);
+            }
             let Some(skin) = self.skin.as_mut() else {
                 return;
             };
@@ -726,8 +833,11 @@ mod playback {
             let current_beat = self.scroll.beat_at(now_ns);
             skin.draw(
                 &self.skin_state,
-                &self.chart.notes,
-                &self.progress,
+                PlayObjects {
+                    notes: &self.chart.notes,
+                    progress: &self.progress,
+                    bga: self.bga.as_ref().map(|bga| &bga.state),
+                },
                 now_ns,
                 current_beat,
                 sprites,
@@ -741,7 +851,9 @@ mod playback {
     use std::process::ExitCode;
 
     use prismic_audio::{KeysoundBank, TimelineEvent};
+    use prismic_bga::BgaLoadResult;
     use prismic_bms::Chart;
+    use prismic_gpu::TextureUploader;
     use prismic_render::SpriteList;
     use prismic_skin::PlaySkin;
 
@@ -754,7 +866,7 @@ mod playback {
             true
         }
 
-        fn draw(&mut self, _sprites: &mut SpriteList) {}
+        fn draw(&mut self, _sprites: &mut SpriteList, _uploader: &mut TextureUploader<'_>) {}
     }
 
     pub(crate) fn play(
@@ -762,9 +874,10 @@ mod playback {
         _timeline: Vec<TimelineEvent>,
         _chart: &Chart,
         skin: Option<&PlaySkin>,
+        _bga: Option<BgaLoadResult>,
     ) -> ExitCode {
         println!("audio output is not available on this platform yet");
-        let assets = crate::scene_assets(skin);
+        let (assets, _) = crate::scene_assets(skin, None);
         if let Err(error) = crate::window::run(
             &assets,
             crate::PRESENT_MODE,

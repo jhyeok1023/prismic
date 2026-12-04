@@ -11,6 +11,15 @@ so it needs the PipeWire development headers and libclang:
 - Debian/Ubuntu: `sudo apt install libpipewire-0.3-dev libclang-dev`
 - Arch: `sudo pacman -S pipewire clang`
 
+BGA videos are decoded with FFmpeg through `ffmpeg-next`, which also generates bindings with libclang:
+
+- Fedora: `sudo dnf install ffmpeg-devel` (from RPM Fusion)
+- Debian/Ubuntu: `sudo apt install libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev`
+- Arch: `sudo pacman -S ffmpeg`
+- Windows: download an FFmpeg **LGPL shared** build that ships `include/`, `lib/` and `bin/`,
+  set `FFMPEG_DIR` to its root and install LLVM (for libclang).
+  Copy the `avcodec`, `avformat`, `avutil`, `swscale` and `swresample` DLLs from `bin/` next to `prismic.exe`.
+
 ## Checking audio latency
 
 While a chart is playing, run `pw-top` and look at the `prismic` node.
