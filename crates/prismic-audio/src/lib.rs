@@ -9,7 +9,6 @@ mod resample;
 mod resolve;
 mod tuning;
 
-use std::num::NonZero;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -164,8 +163,9 @@ fn load_in_parallel(
     paths: &[PathBuf],
     directories: &DirectoryIndex,
 ) -> Vec<Result<Keysound, KeysoundLoadError>> {
+    // 곡을 읽는 동안에도 결정 화면을 그려야 하므로 렌더 스레드 몫으로 코어 하나를 남긴다.
     let worker_count = std::thread::available_parallelism()
-        .map_or(1, NonZero::get)
+        .map_or(1, |count| count.get().saturating_sub(1))
         .min(paths.len())
         .max(1);
     let next_index = AtomicUsize::new(0);

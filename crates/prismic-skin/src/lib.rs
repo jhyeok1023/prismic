@@ -37,6 +37,8 @@ pub use select::{
 pub const SEVEN_KEY_PLAY_SKIN_TYPE: i32 = 0;
 /// LR2 `#INFORMATION`에서 곡 선택 스킨을 뜻하는 종류 번호(`SkinHeader::skin_type`).
 pub const MUSIC_SELECT_SKIN_TYPE: i32 = 5;
+/// LR2 `#INFORMATION`에서 결정 화면 스킨을 뜻하는 종류 번호(`SkinHeader::skin_type`).
+pub const DECIDE_SKIN_TYPE: i32 = 6;
 
 #[derive(Debug)]
 pub enum SkinError {
@@ -159,6 +161,29 @@ pub fn load_select_skin(
     skins_root: &Path,
     settings: &SkinSettings,
 ) -> Result<SelectSkin, SkinError> {
+    load_select_like_skin(skin_path, skins_root, settings, MUSIC_SELECT_SKIN_TYPE)
+}
+
+/// LR2 결정 화면 스킨을 읽는다. 결정 스킨이 쓰는 커맨드(이미지·숫자·글자·시스템 이미지)는 곡 선택 스킨과 같아서
+/// 결과도 `SelectSkin`이다(곡 바는 비어 있다). 경로 규칙, 경고, op 평가는 `load_select_skin`과 같다.
+///
+/// # Errors
+///
+/// `load_play_skin`과 같고, 결정 화면 스킨이 아니면 `WrongSkinType`.
+pub fn load_decide_skin(
+    skin_path: &Path,
+    skins_root: &Path,
+    settings: &SkinSettings,
+) -> Result<SelectSkin, SkinError> {
+    load_select_like_skin(skin_path, skins_root, settings, DECIDE_SKIN_TYPE)
+}
+
+fn load_select_like_skin(
+    skin_path: &Path,
+    skins_root: &Path,
+    settings: &SkinSettings,
+    expected_type: i32,
+) -> Result<SelectSkin, SkinError> {
     let Prepared {
         header,
         lines,
@@ -169,7 +194,7 @@ pub fn load_select_skin(
         skins_root,
         settings,
         &SystemOps::default(),
-        MUSIC_SELECT_SKIN_TYPE,
+        expected_type,
     )?;
     let skin = select::assemble(header, &lines, &resolver, &mut ops);
     warn_unknown_ops(&ops);

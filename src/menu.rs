@@ -1,32 +1,22 @@
-//! 인자 없이 실행했을 때의 부팅(곡 스캔) 화면과 곡 선택 화면.
+//! 인자 없이 실행했을 때의 부팅(곡 스캔)·곡 선택 상태와, 스킨 없이 그리는 글자 화면.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
-use prismic_config::Config;
-use prismic_gpu::{ImageRgba8, TextureUploader};
 use prismic_library::{ChartEntry, Difficulty, ScanResult, Song};
 use prismic_render::{SpriteBlend, SpriteInstance, SpriteList};
-use prismic_text::{ATLAS_SIZE_PX, TextRenderer};
-use sdl3::keyboard::Keycode;
+use prismic_text::TextRenderer;
 
-use crate::select_skin::{self, SelectView, SkinnedSelect};
-use crate::window::{Scene, SceneAssets, WindowSettings};
+use crate::select_skin::{self, SelectView};
 
 /// 스킨 없이 그리는 화면의 좌표계. 스킨이 있으면 스킨 해상도에 맞게 늘인다.
-const SCREEN_SIZE_PX: [u32; 2] = [1280, 720];
-const WHITE_PIXEL: [u8; 4] = [u8::MAX; 4];
-/// `SceneAssets::images` 순서. 아틀라스는 스트리밍 슬롯 0이라 이미지 뒤에 온다.
-const WHITE_IMAGE: usize = 0;
-const ATLAS_SLOT: usize = 0;
-const ATLAS_IMAGE: usize = 1;
-/// 글자 하나가 스프라이트 하나다. 한 화면에 그리는 글자 수보다 넉넉하게 둔다.
-const SPRITE_CAPACITY: usize = 8192;
-/// 스킨은 이미지·숫자 칸·바 글자가 더해진다. LITONE5 곡 선택 스킨이 한 화면에 수천 개를 쓴다.
-const SKINNED_SPRITE_CAPACITY: usize = 32_768;
+pub(crate) const SCREEN_SIZE_PX: [u32; 2] = [1280, 720];
+pub(crate) const WHITE_PIXEL: [u8; 4] = [u8::MAX; 4];
+/// 스킨 없는 곡 선택 세트의 이미지 순서. 아틀라스는 스트리밍 슬롯 0이라 이미지 뒤에 온다.
+pub(crate) const WHITE_IMAGE: usize = 0;
+pub(crate) const ATLAS_IMAGE: usize = 1;
 
 const MARGIN_X_PX: f32 = 60.0;
 const BOOT_TEXT_PX: u16 = 22;
@@ -52,99 +42,14 @@ const SELECTION_BAR: [f32; 4] = [1.0, 1.0, 1.0, 0.15];
 /// 고르지 않은 난이도는 이 비율로 어둡게 그린다.
 const UNSELECTED_DIFFICULTY_ALPHA: f32 = 0.35;
 
-/// 폰트를 찾고 스캔 스레드를 띄운 뒤 창을 연다. 설정에 곡 선택 스킨이 있으면 그것으로 그린다.
-pub(crate) fn run(config: &Config, skins_dir: &Path, window_settings: WindowSettings) -> ExitCode {
-    let Some(font) = prismic_text::find_cjk_font() else {
-        log::error!("no system font with Japanese and Korean glyphs was found");
-        return ExitCode::FAILURE;
-    };
-    let text = match TextRenderer::load(&font) {
-        Ok(text) => text,
-        Err(error) => {
-            log::error!("{}: {error}", font.path.display());
-            return ExitCode::FAILURE;
-        }
-    };
-    log::info!("font: {} #{}", font.path.display(), font.collection_index);
-
-    // 스킨이 있으면 부팅 화면도 같은 창(같은 자산과 좌표계)에서 그린다. 창 하나는 자산 세트 하나만 쓴다.
-    let atlas_size = [ATLAS_SIZE_PX, ATLAS_SIZE_PX];
-    let loaded = select_skin::load(config, skins_dir, atlas_size);
-    let (skin_images, skinned, streaming_sizes_px) = match loaded {
-        Some((images, sizes, selected)) => (Some(images), Some(selected), sizes),
-        None => (None, None, vec![atlas_size]),
-    };
-    let (assets, ui) = match (&skin_images, &skinned) {
-        (Some(images), Some(selected)) => {
-            let coordinate_size_px = selected.coordinate_size_px();
-            let assets = SceneAssets {
-                images: images.gpu_images(),
-                streaming_sizes_px,
-                coordinate_size_px,
-            };
-            let ui = Ui {
-                scale: coordinate_size_px[0] as f32 / SCREEN_SIZE_PX[0] as f32,
-                atlas_image: selected.atlas_image(),
-                white_image: None,
-            };
-            (assets, ui)
-        }
-        _ => {
-            let assets = SceneAssets {
-                images: vec![Some(ImageRgba8 {
-                    width: 1,
-                    height: 1,
-                    rgba: &WHITE_PIXEL,
-                })],
-                streaming_sizes_px,
-                coordinate_size_px: SCREEN_SIZE_PX,
-            };
-            let ui = Ui {
-                scale: 1.0,
-                atlas_image: ATLAS_IMAGE,
-                white_image: Some(WHITE_IMAGE),
-            };
-            (assets, ui)
-        }
-    };
-    let sprite_capacity = if skinned.is_some() {
-        SKINNED_SPRITE_CAPACITY
-    } else {
-        SPRITE_CAPACITY
-    };
-    let mut scene = MenuScene {
-        text,
-        state: State::Boot(Boot::start(config.bms.folders.clone())),
-        line: String::new(),
-        quit: false,
-        ui,
-        skinned,
-    };
-    if let Err(error) = crate::window::run(&assets, window_settings, sprite_capacity, &mut scene) {
-        log::error!("window: {error}");
-        return ExitCode::FAILURE;
-    }
-    ExitCode::SUCCESS
-}
-
-struct MenuScene {
-    text: TextRenderer,
-    state: State,
-    /// 매 프레임 글을 만들 때 재사용하는 버퍼.
-    line: String,
-    quit: bool,
-    ui: Ui,
-    skinned: Option<SkinnedSelect>,
-}
-
-/// 글자 화면(부팅, 스킨 없는 곡 선택)을 그리는 자리.
+/// 글자 화면(부팅, 스킨 없는 곡 선택, 스킨 없는 로딩)을 그리는 자리.
 #[derive(Clone, Copy)]
-struct Ui {
+pub(crate) struct Ui {
     /// `SCREEN_SIZE_PX` 좌표를 창 좌표계로 늘이는 비율.
-    scale: f32,
-    atlas_image: usize,
+    pub scale: f32,
+    pub atlas_image: usize,
     /// 스킨이 있으면 흰 이미지를 올리지 않는다(스킨 없는 곡 선택 화면에서만 쓴다).
-    white_image: Option<usize>,
+    pub white_image: Option<usize>,
 }
 
 impl Ui {
@@ -157,7 +62,7 @@ impl Ui {
     }
 }
 
-enum State {
+pub(crate) enum State {
     Boot(Boot),
     Select(Select),
 }
@@ -170,7 +75,7 @@ struct BootProgress {
     label: String,
 }
 
-struct Boot {
+pub(crate) struct Boot {
     progress: mpsc::Receiver<BootProgress>,
     scan: Option<JoinHandle<ScanResult>>,
     latest: Option<BootProgress>,
@@ -178,7 +83,7 @@ struct Boot {
 
 impl Boot {
     /// 창이 뜨는 동안에도 스캔이 진행되도록 바로 스레드를 띄운다.
-    fn start(folders: Vec<PathBuf>) -> Self {
+    pub(crate) fn start(folders: Vec<PathBuf>) -> Self {
         let (sender, progress) = mpsc::channel();
         let scan = std::thread::spawn(move || {
             let paths = prismic_library::collect_chart_paths(&folders);
@@ -199,7 +104,7 @@ impl Boot {
     }
 
     /// 스캔이 끝났으면 결과를 돌려준다.
-    fn poll(&mut self) -> Option<ScanResult> {
+    pub(crate) fn poll(&mut self) -> Option<ScanResult> {
         while let Ok(progress) = self.progress.try_recv() {
             self.latest = Some(progress);
         }
@@ -224,8 +129,8 @@ fn progress_label(path: &Path) -> String {
     }
 }
 
-struct Select {
-    songs: Vec<Song>,
+pub(crate) struct Select {
+    pub songs: Vec<Song>,
     song: usize,
     /// `songs[song].charts`의 인덱스.
     chart: usize,
@@ -237,7 +142,7 @@ struct Select {
 }
 
 impl Select {
-    fn new(songs: Vec<Song>) -> Self {
+    pub(crate) fn new(songs: Vec<Song>) -> Self {
         let mut select = Self {
             songs,
             song: 0,
@@ -250,11 +155,16 @@ impl Select {
         select
     }
 
-    fn chart_entry(&self) -> Option<&ChartEntry> {
+    /// (곡, 차트) 인덱스. 선택이 바뀌었는지 볼 때 쓴다.
+    pub(crate) fn position(&self) -> (usize, usize) {
+        (self.song, self.chart)
+    }
+
+    pub(crate) fn chart_entry(&self) -> Option<&ChartEntry> {
         self.songs.get(self.song)?.charts.get(self.chart)
     }
 
-    fn view(&self) -> SelectView<'_> {
+    pub(crate) fn view(&self) -> SelectView<'_> {
         SelectView {
             songs: &self.songs,
             song: self.song,
@@ -265,7 +175,7 @@ impl Select {
         }
     }
 
-    fn move_song(&mut self, forward: bool) {
+    pub(crate) fn move_song(&mut self, forward: bool) {
         let count = self.songs.len();
         if count == 0 {
             return;
@@ -278,7 +188,7 @@ impl Select {
         self.pick_preferred_chart();
     }
 
-    fn move_chart(&mut self, forward: bool) {
+    pub(crate) fn move_chart(&mut self, forward: bool) {
         let Some(song) = self.songs.get(self.song) else {
             return;
         };
@@ -310,80 +220,7 @@ impl Select {
     }
 }
 
-impl Scene for MenuScene {
-    fn is_running(&mut self) -> bool {
-        if let State::Boot(boot) = &mut self.state
-            && let Some(result) = boot.poll()
-        {
-            let chart_count = result.charts.len();
-            let songs = prismic_library::group_into_songs(result.charts);
-            println!(
-                "library: {} songs, {chart_count} charts, {} skipped",
-                songs.len(),
-                result.skipped
-            );
-            let select = Select::new(songs);
-            if let Some(skinned) = &mut self.skinned {
-                skinned.start(select.chart_entry());
-            }
-            self.state = State::Select(select);
-        }
-        !self.quit
-    }
-
-    fn draw(&mut self, sprites: &mut SpriteList, uploader: &mut TextureUploader<'_>) {
-        let Self {
-            text,
-            state,
-            line,
-            ui,
-            skinned,
-            ..
-        } = self;
-        match (state, skinned) {
-            (State::Boot(boot), _) => draw_boot(text, line, *ui, boot, sprites),
-            (State::Select(select), Some(skinned)) if !select.songs.is_empty() => {
-                skinned.draw(&select.view(), text, sprites, uploader);
-            }
-            (State::Select(select), _) => draw_select(text, line, *ui, select, sprites),
-        }
-        if let Some(rgba) = text.take_atlas_update() {
-            uploader.upload(ATLAS_SLOT, rgba);
-        }
-    }
-
-    fn on_key_down(&mut self, key: Keycode) {
-        if key == Keycode::Escape {
-            self.quit = true;
-            return;
-        }
-        let State::Select(select) = &mut self.state else {
-            return;
-        };
-        if self
-            .skinned
-            .as_ref()
-            .is_some_and(|skinned| !skinned.accepts_input())
-        {
-            return;
-        }
-        let before = (select.song, select.chart);
-        match key {
-            Keycode::Up => select.move_song(false),
-            Keycode::Down => select.move_song(true),
-            Keycode::Left => select.move_chart(false),
-            Keycode::Right => select.move_chart(true),
-            _ => {}
-        }
-        if (select.song, select.chart) != before
-            && let Some(skinned) = &mut self.skinned
-        {
-            skinned.on_selection_changed(select.chart_entry());
-        }
-    }
-}
-
-fn draw_boot(
+pub(crate) fn draw_boot(
     text: &mut TextRenderer,
     line: &mut String,
     ui: Ui,
@@ -415,11 +252,34 @@ fn draw_boot(
     );
 }
 
+/// 스킨 없이 곡을 읽는 동안 보여주는 한 줄.
+pub(crate) fn draw_loading(
+    text: &mut TextRenderer,
+    line: &mut String,
+    ui: Ui,
+    title: &str,
+    sprites: &mut SpriteList,
+) {
+    line.clear();
+    line.push_str("LOADING  ");
+    line.push_str(title);
+    let screen = screen_size(ui);
+    text.draw(
+        line,
+        [ui.px(MARGIN_X_PX), screen[1] - ui.px(MARGIN_X_PX)],
+        ui.text_px(BOOT_TEXT_PX),
+        screen[0] - ui.px(MARGIN_X_PX) * 2.0,
+        TEXT_GRAY,
+        ui.atlas_image,
+        sprites,
+    );
+}
+
 fn screen_size(ui: Ui) -> [f32; 2] {
     SCREEN_SIZE_PX.map(|size| ui.px(size as f32))
 }
 
-fn draw_select(
+pub(crate) fn draw_select(
     text: &mut TextRenderer,
     line: &mut String,
     ui: Ui,

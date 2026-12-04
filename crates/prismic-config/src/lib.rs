@@ -49,6 +49,8 @@ pub struct SkinConfig {
     pub theme: Option<String>,
     pub play: ScreenSkin,
     pub select: ScreenSkin,
+    /// 곡을 고른 뒤 곡을 읽는 동안 보여주는 결정 화면.
+    pub decide: ScreenSkin,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +71,7 @@ struct RawSkinConfig {
     theme: Option<String>,
     play: Option<ScreenSkin>,
     select: ScreenSkin,
+    decide: ScreenSkin,
     play_skin: Option<PathBuf>,
     option_choices: BTreeMap<String, usize>,
     file_choices: BTreeMap<String, String>,
@@ -88,6 +91,7 @@ impl From<RawSkinConfig> for SkinConfig {
             theme,
             play,
             select: raw.select,
+            decide: raw.decide,
         }
     }
 }
@@ -329,6 +333,8 @@ mod tests {
         config.skin.play.options.insert("Lane".into(), 2);
         config.skin.play.files.insert("Note".into(), "blue".into());
         config.skin.select.path = Some(PathBuf::from("Skin/select.lr2skin"));
+        config.skin.decide.path = Some(PathBuf::from("Skin/decide.lr2skin"));
+        config.skin.decide.options.insert("Skip".into(), 1);
         config.bms.folders = vec![PathBuf::from("/bms/a"), PathBuf::from("/bms/b")];
         config.video.window_size = Resolution::new(1920, 1080);
         config.video.fullscreen = true;

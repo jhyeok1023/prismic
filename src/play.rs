@@ -1,0 +1,819 @@
+//! 플레이 화면. 곡을 다 읽은 뒤 결정 화면 동안 텍스처를 나눠 올리고(`prepare`·`pump_uploads`),
+//! 결정 화면이 끝나면 시작한다(`start`).
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::PlaySession;
+#[cfg(not(target_os = "linux"))]
+pub(crate) use unsupported::PlaySession;
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
+
+    use prismic_audio::{
+        ClockSnapshot, DEFAULT_VOICE_COUNT, MixerCommand, MixerConfig, MixerControl, MixerInput,
+        chart_ns_from_frame, create_mixer,
+    };
+    use prismic_bga::{BgaAsset, BgaLoadResult, FrameUpdate, VideoFrames};
+    use prismic_bms::{Chart, Lane, NoteKind};
+    use prismic_config::AudioConfig;
+    use prismic_gpu::{ImageRgba8, TextureSetId, TextureUploader};
+    use prismic_input::{EvdevInput, LaneEvent};
+    use prismic_judge::{GrooveGauge, Judge, JudgeEvent, Judgment, NotePart, ScoreBoard};
+    use prismic_pipewire::{PlaybackStream, StreamOptions, monotonic_now_ns};
+    use prismic_render::{
+        BgaState, GaugeScale, NoteProgress, PlayObjects, RecentJudge, ScrollMap, SkinRenderer,
+        SkinState, SpriteList, visible_beats,
+    };
+    use prismic_skin::SkinImage;
+    use sdl3::keyboard::Keycode;
+
+    use crate::bga_assets::{self, BgaImageRef};
+    use crate::song_load::LoadedSong;
+    use crate::texture_upload::{TEXTURE_UPLOAD_BYTES_PER_FRAME, UploadQueue};
+    use crate::window::Gpu;
+
+    const START_LEAD_NS: i64 = 500_000_000;
+    const FIRST_CYCLE_TIMEOUT: Duration = Duration::from_secs(2);
+    const NANOS_PER_MILLI: i64 = 1_000_000;
+    /// 판정 마감이 멀어도 이 간격마다 깨어나 종료 플래그를 본다.
+    const MAX_INPUT_WAIT: Duration = Duration::from_millis(20);
+    /// 입력 스레드 → 메인 스레드 판정 결과·키 입력 큐. 메인이 한 프레임 동안 못 비워도 넘치지 않을 만큼 둔다.
+    const PLAY_EVENT_QUEUE_CAPACITY: usize = 1024;
+    const GAUGE_SCALE: GaugeScale = GaugeScale {
+        clear_percent: GrooveGauge::CLEAR_PERCENT,
+        max_percent: GrooveGauge::MAX_PERCENT,
+    };
+    const JUDGE_OFFSET_NS: i64 = crate::JUDGE_OFFSET_MS * NANOS_PER_MILLI;
+
+    /// 입력 스레드가 메인 스레드로 보내는 것. 키 입력은 키빔 같은 스킨 타이머에 쓴다.
+    #[derive(Debug, Clone, Copy)]
+    enum PlayEvent {
+        Judge(JudgeEvent),
+        /// `time_ns`는 판정 오프셋을 더하지 않은 차트 시각이다.
+        Lane {
+            lane: Lane,
+            pressed: bool,
+            time_ns: i64,
+        },
+    }
+
+    /// 플레이 세트에 올릴 정적 이미지: 스킨 이미지 뒤에 BGA 이미지. 다 올리면 버린다.
+    struct PendingImages {
+        skin: Vec<Option<SkinImage>>,
+        bga_assets: Vec<BgaAsset>,
+        bga_refs: Vec<BgaImageRef>,
+    }
+
+    impl PendingImages {
+        fn len(&self) -> usize {
+            self.skin.len() + self.bga_refs.len()
+        }
+
+        fn image(&self, index: usize) -> Option<ImageRgba8<'_>> {
+            match index.checked_sub(self.skin.len()) {
+                None => {
+                    let image = self.skin.get(index)?.as_ref()?;
+                    Some(ImageRgba8 {
+                        width: image.width,
+                        height: image.height,
+                        rgba: &image.rgba,
+                    })
+                }
+                Some(bga_index) => {
+                    bga_assets::image(&self.bga_assets, *self.bga_refs.get(bga_index)?)
+                }
+            }
+        }
+    }
+
+    /// 입력 스레드를 띄우기 전까지 들고 있는 것.
+    struct PendingInput {
+        keyboard: Option<EvdevInput>,
+        mixer: MixerInput,
+        play_events: rtrb::Producer<PlayEvent>,
+    }
+
+    /// 곡 하나의 플레이. 오디오 스트림은 `prepare`에서 열어 두고, 타임라인은 `start` 뒤 첫 `update`에서 시작한다.
+    pub(crate) struct PlaySession {
+        set: TextureSetId,
+        upload: UploadQueue,
+        pending_images: Option<PendingImages>,
+        pending_input: Option<PendingInput>,
+        input_thread: Option<JoinHandle<()>>,
+        shared: Arc<InputShared>,
+        scene: PlayScene,
+        stream: Option<PlaybackStream>,
+        started_at: Option<Instant>,
+        quit_requested: bool,
+    }
+
+    impl PlaySession {
+        /// 플레이 세트를 만들고, 키보드와 오디오 스트림을 연다. 이미지는 `pump_uploads`로 올린다.
+        pub(crate) fn prepare(
+            loaded: LoadedSong,
+            gpu: &mut Gpu<'_>,
+            audio: &AudioConfig,
+        ) -> Result<Self, String> {
+            let LoadedSong {
+                chart,
+                mut skin,
+                bank,
+                timeline,
+                bga,
+                keyboard,
+            } = loaded;
+            gpu.ensure_sprite_capacity(crate::skin_budget::sprite_capacity(
+                skin.as_ref(),
+                crate::NOTE_SPRITE_CAPACITY,
+            ))
+            .map_err(|error| error.to_string())?;
+
+            let chart = Arc::new(chart);
+            let scroll = ScrollMap::new(&chart.timing);
+            let gauge = GrooveGauge::new(&chart);
+            // 렌더러는 스킨 이미지 크기로 UV를 정하므로, 이미지를 업로드 대기열로 빼기 전에 만든다.
+            let renderer = skin.as_ref().map(|skin| {
+                let bar_line_beats = chart
+                    .bar_lines_ns
+                    .iter()
+                    .map(|&time_ns| scroll.beat_at(time_ns))
+                    .collect();
+                SkinRenderer::new(
+                    skin,
+                    visible_beats(crate::GREEN_NUMBER, chart.meta.initial_bpm),
+                    bar_line_beats,
+                )
+            });
+            let skin_images = skin
+                .as_mut()
+                .map(|skin| std::mem::take(&mut skin.images))
+                .unwrap_or_default();
+            let (bga_assets, videos) = match bga {
+                Some(BgaLoadResult { assets, videos, .. }) => (assets, Some(videos)),
+                None => (Vec::new(), None),
+            };
+            let mut streaming_sizes_px = Vec::new();
+            let mut bga_refs = Vec::new();
+            let bga = videos.map(|videos| {
+                let (layout, refs) = bga_assets::layout(
+                    &bga_assets,
+                    videos.len(),
+                    skin_images.len(),
+                    &mut streaming_sizes_px,
+                );
+                bga_refs = refs;
+                BgaPlayback {
+                    state: BgaState::new(
+                        chart.bga_events.clone(),
+                        layout.sources,
+                        layout.blank,
+                        videos.len(),
+                    ),
+                    videos,
+                    upload_slots: layout.upload_slots,
+                }
+            });
+            let pending_images = PendingImages {
+                skin: skin_images,
+                bga_assets,
+                bga_refs,
+            };
+            let coordinate_size_px =
+                skin.as_ref()
+                    .map_or(crate::window::UNSKINNED_COORDINATE_SIZE_PX, |skin| {
+                        [
+                            skin.header.resolution.width_px,
+                            skin.header.resolution.height_px,
+                        ]
+                    });
+            let set = gpu
+                .create_texture_set(
+                    pending_images.len(),
+                    &streaming_sizes_px,
+                    coordinate_size_px,
+                )
+                .map_err(|error| error.to_string())?;
+            let upload = UploadQueue::new(set, pending_images.len());
+
+            let mixer_config = MixerConfig::new(DEFAULT_VOICE_COUNT, audio.quantum_frames);
+            let (control, mixer_input, render) =
+                create_mixer(mixer_config, Arc::new(bank), timeline);
+            let stream_options = StreamOptions {
+                quantum_frames: mixer_config.quantum_frames(),
+                target_device: audio.output_device.as_deref(),
+            };
+            let stream = match PlaybackStream::start(render, stream_options) {
+                Ok(stream) => stream,
+                Err(error) => {
+                    gpu.destroy_texture_set(set);
+                    return Err(error.to_string());
+                }
+            };
+
+            let (play_events, play_event_receiver) =
+                rtrb::RingBuffer::new(PLAY_EVENT_QUEUE_CAPACITY);
+            let shared = Arc::new(InputShared {
+                stop: AtomicBool::new(false),
+                judge_complete: AtomicBool::new(keyboard.is_none()),
+                dropped_play_events: AtomicU64::new(0),
+            });
+            let start_lead_ns = skin.as_ref().map_or(START_LEAD_NS, |skin| {
+                START_LEAD_NS.max(i64::from(skin.scene_times.play_start_ms) * NANOS_PER_MILLI)
+            });
+            let last_note_end_ns = chart
+                .notes
+                .iter()
+                .map(|note| match note.kind {
+                    NoteKind::Long { end_time_ns, .. } => end_time_ns,
+                    NoteKind::Normal | NoteKind::Mine { .. } => note.time_ns,
+                })
+                .max()
+                .unwrap_or(0);
+            let (start_sender, start_receiver) = mpsc::channel();
+            let scene = PlayScene {
+                control,
+                progress: vec![NoteProgress::Pending; chart.notes.len()],
+                skin: renderer,
+                skin_state: SkinState::new(
+                    -start_lead_ns,
+                    last_note_end_ns,
+                    gauge.value_percent(),
+                    GAUGE_SCALE,
+                ),
+                chart,
+                scroll,
+                start_lead_ns,
+                chart_zero_frame: None,
+                start_sender: Some(start_sender),
+                start_receiver: Some(start_receiver),
+                play_events: play_event_receiver,
+                score: ScoreBoard::default(),
+                gauge,
+                autoplay_cursor: 0,
+                bga,
+                warned_cycle: false,
+                requested_quantum_frames: mixer_config.quantum_frames(),
+            };
+            Ok(Self {
+                set,
+                upload,
+                pending_images: Some(pending_images),
+                pending_input: Some(PendingInput {
+                    keyboard,
+                    mixer: mixer_input,
+                    play_events,
+                }),
+                input_thread: None,
+                shared,
+                scene,
+                stream: Some(stream),
+                started_at: None,
+                quit_requested: false,
+            })
+        }
+
+        pub(crate) fn texture_set(&self) -> TextureSetId {
+            self.set
+        }
+
+        /// 이번 프레임 몫의 이미지를 올린다. 다 올리면 원본 이미지를 버린다.
+        pub(crate) fn pump_uploads(&mut self, gpu: &mut Gpu<'_>) -> Result<(), String> {
+            let Some(images) = &self.pending_images else {
+                return Ok(());
+            };
+            self.upload
+                .pump(gpu, TEXTURE_UPLOAD_BYTES_PER_FRAME, |index| {
+                    images.image(index)
+                })
+                .map_err(|error| error.to_string())?;
+            if self.upload.is_done() {
+                self.pending_images = None;
+            }
+            Ok(())
+        }
+
+        /// 텍스처를 다 올려 시작할 수 있다.
+        pub(crate) fn is_ready(&self) -> bool {
+            self.pending_images.is_none()
+        }
+
+        /// 입력 스레드를 띄운다. 타임라인은 다음 `update`에서 믹서 시계를 보고 시작한다.
+        pub(crate) fn start(&mut self) -> Result<(), String> {
+            let Some(pending) = self.pending_input.take() else {
+                return Ok(());
+            };
+            self.started_at = Some(Instant::now());
+            let Some(keyboard) = pending.keyboard else {
+                return Ok(());
+            };
+            let Some(start_receiver) = self.scene.start_receiver.take() else {
+                return Ok(());
+            };
+            let input_thread = InputThread {
+                keyboard,
+                mixer: pending.mixer,
+                play_events: pending.play_events,
+                shared: Arc::clone(&self.shared),
+            };
+            let chart = Arc::clone(&self.scene.chart);
+            let handle = std::thread::Builder::new()
+                .name("play-input".into())
+                .spawn(move || {
+                    let shared = Arc::clone(&input_thread.shared);
+                    input_thread.run(&chart, &start_receiver);
+                    // 에러로 먼저 끝나도 곡 종료(믹서 종료 && 판정 완료)를 막지 않게 한다.
+                    shared.judge_complete.store(true, Ordering::Release);
+                })
+                .map_err(|error| format!("failed to start the input thread: {error}"))?;
+            self.input_thread = Some(handle);
+            Ok(())
+        }
+
+        /// 매 프레임 부른다. 곡이 끝났거나 ESC를 눌렀거나 오디오가 시작하지 않으면 `Ok(false)`, 실패면 에러다.
+        pub(crate) fn update(&mut self) -> Result<bool, String> {
+            let Some(started_at) = self.started_at else {
+                return Ok(true);
+            };
+            if self.quit_requested {
+                return Ok(false);
+            }
+            if self.scene.chart_zero_frame.is_none() && !self.scene.try_start_timeline() {
+                if started_at.elapsed() > FIRST_CYCLE_TIMEOUT {
+                    return Err(format!(
+                        "PipeWire did not process its first cycle within {FIRST_CYCLE_TIMEOUT:?}"
+                    ));
+                }
+                return Ok(true);
+            }
+            self.scene.check_cycle();
+            self.scene.drain_play_events();
+            let finished = self.scene.control.is_finished()
+                && self.shared.judge_complete.load(Ordering::Acquire);
+            Ok(!finished)
+        }
+
+        pub(crate) fn on_key_down(&mut self, key: Keycode) {
+            if key == Keycode::Escape {
+                self.quit_requested = true;
+            }
+        }
+
+        pub(crate) fn draw(
+            &mut self,
+            sprites: &mut SpriteList,
+            uploader: &mut TextureUploader<'_>,
+        ) {
+            self.scene.draw(sprites, uploader);
+        }
+
+        /// 시작하지 않고 버린다. 플레이 세트를 지운다. 스레드와 오디오는 drop이 멈춘다.
+        pub(crate) fn discard(self, gpu: &mut Gpu<'_>) {
+            gpu.destroy_texture_set(self.set);
+        }
+
+        /// 입력 스레드와 오디오를 멈추고 결과를 출력한 뒤 플레이 세트를 지운다.
+        pub(crate) fn finish(mut self, gpu: &mut Gpu<'_>) {
+            self.stop_threads();
+            self.scene.drain_play_events();
+            if let Some(bga) = &self.scene.bga
+                && !bga.videos.is_empty()
+            {
+                let video = bga.videos.counters();
+                println!(
+                    "BGA video: late frames {}, decode errors {}",
+                    video.late_frames, video.decode_errors
+                );
+            }
+            self.stream = None;
+            let counters = self.scene.control.counters();
+            println!(
+                "playback finished: stolen voices {}, dropped commands {}, late plays {}, last cycle {} frames",
+                counters.stolen_voices,
+                counters.dropped_commands,
+                counters.late_plays,
+                counters.last_cycle_frames
+            );
+            if !crate::AUTOPLAY && self.started_at.is_some() {
+                print_score(
+                    &self.scene.score,
+                    &self.scene.gauge,
+                    self.shared.dropped_play_events.load(Ordering::Relaxed),
+                );
+            }
+            gpu.destroy_texture_set(self.set);
+        }
+
+        fn stop_threads(&mut self) {
+            self.shared.stop.store(true, Ordering::Release);
+            // 입력 스레드가 시작 시각을 기다리는 중이면 송신자를 버려 깨운다.
+            self.scene.start_sender = None;
+            if let Some(handle) = self.input_thread.take()
+                && handle.join().is_err()
+            {
+                log::error!("input thread panicked");
+            }
+        }
+    }
+
+    impl Drop for PlaySession {
+        fn drop(&mut self) {
+            self.stop_threads();
+        }
+    }
+
+    fn print_score(score: &ScoreBoard, gauge: &GrooveGauge, dropped_play_events: u64) {
+        println!(
+            "PGREAT {} GREAT {} GOOD {} BAD {} POOR {} (empty POOR {}), max combo {}, EX score {}, dropped play events {dropped_play_events}",
+            score.count(Judgment::PGreat),
+            score.count(Judgment::Great),
+            score.count(Judgment::Good),
+            score.count(Judgment::Bad),
+            score.count(Judgment::Poor),
+            score.count(Judgment::EmptyPoor),
+            score.max_combo(),
+            score.ex_score(),
+        );
+        println!(
+            "gauge {:.1}% ({})",
+            gauge.value_percent(),
+            if gauge.is_clear() { "CLEAR" } else { "FAILED" }
+        );
+    }
+
+    /// BGA 상태와 디코드 스레드 쪽 끝. 동영상 프레임은 화면에 쓰일 때만 업로드한다.
+    struct BgaPlayback {
+        state: BgaState,
+        videos: VideoFrames,
+        /// 동영상 슬롯 → 스트리밍 텍스처 슬롯.
+        upload_slots: Vec<Option<usize>>,
+    }
+
+    impl BgaPlayback {
+        fn update(&mut self, now_ns: i64, uploader: &mut TextureUploader<'_>) {
+            self.state.update(now_ns);
+            self.videos.advance(now_ns);
+            for slot in 0..self.videos.len() {
+                match self.videos.take_update(slot) {
+                    Some(FrameUpdate::Frame {
+                        segment_start_ns,
+                        rgba,
+                    }) => {
+                        if let Some(Some(upload_slot)) = self.upload_slots.get(slot)
+                            && self.state.shows_video(slot)
+                        {
+                            uploader.upload(*upload_slot, rgba);
+                            self.state.on_video_frame(slot, segment_start_ns);
+                        }
+                    }
+                    Some(FrameUpdate::Ended { segment_start_ns }) => {
+                        self.state.on_video_ended(slot, segment_start_ns);
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+
+    /// 입력 스레드와 메인 스레드가 같이 보는 상태.
+    struct InputShared {
+        stop: AtomicBool,
+        judge_complete: AtomicBool,
+        dropped_play_events: AtomicU64,
+    }
+
+    /// 입력을 받는 즉시 판정하고 키음을 예약한다. 게임 루프(vsync) 주기를 기다리지 않아 키음 지연이 프레임 길이에 묶이지 않는다.
+    struct InputThread {
+        keyboard: EvdevInput,
+        mixer: MixerInput,
+        play_events: rtrb::Producer<PlayEvent>,
+        shared: Arc<InputShared>,
+    }
+
+    impl InputThread {
+        fn run(mut self, chart: &Chart, start: &mpsc::Receiver<u64>) {
+            // 메인이 타임라인을 시작하기 전에 세션이 끝나면 송신자가 사라져 여기서 끝난다.
+            let Ok(chart_zero_frame) = start.recv() else {
+                return;
+            };
+            let Some(clock) = self.mixer.clock() else {
+                log::error!("input thread started before the audio clock");
+                return;
+            };
+            let mut judge = Judge::new(chart);
+            let mut clock = clock;
+            let Self {
+                keyboard,
+                mixer,
+                play_events,
+                shared,
+            } = &mut self;
+            let mut emit = |event: PlayEvent| {
+                if play_events.push(event).is_err() {
+                    shared.dropped_play_events.fetch_add(1, Ordering::Relaxed);
+                }
+            };
+            while !shared.stop.load(Ordering::Acquire) {
+                let now_ns = judge_time_ns(&clock, monotonic_now_ns(), chart_zero_frame);
+                let timeout = judge
+                    .next_deadline_ns()
+                    .map_or(MAX_INPUT_WAIT, |deadline_ns| {
+                        let wait_ns = u64::try_from(deadline_ns - now_ns).unwrap_or(0);
+                        Duration::from_nanos(wait_ns).min(MAX_INPUT_WAIT)
+                    });
+                let mut on_lane = |lane_event: LaneEvent| {
+                    handle_lane_event(
+                        &mut judge,
+                        mixer,
+                        &clock,
+                        chart_zero_frame,
+                        lane_event,
+                        &mut emit,
+                    );
+                };
+                let waited = keyboard.wait(Some(timeout), &mut on_lane);
+                // 마감 시각을 재기 전에 이미 찍힌 입력을 마저 읽는다. 놓침 판정보다 이른 입력이 늦게 처리되지 않게 하려는 것이다.
+                let mono_now_ns = monotonic_now_ns();
+                let drained = keyboard.wait(Some(Duration::ZERO), &mut on_lane);
+                if let Err(error) = waited.and(drained) {
+                    log::error!("evdev wait failed: {error}");
+                    return;
+                }
+                if let Some(latest) = mixer.clock() {
+                    clock = latest;
+                }
+                judge.advance(
+                    judge_time_ns(&clock, mono_now_ns, chart_zero_frame),
+                    &mut |event| emit(PlayEvent::Judge(event)),
+                );
+                if judge.is_complete() {
+                    shared.judge_complete.store(true, Ordering::Release);
+                }
+            }
+        }
+    }
+
+    /// CLOCK_MONOTONIC 입력 시각을 믹서 시계로 차트 시각에 옮긴다.
+    fn chart_time_ns(clock: &ClockSnapshot, mono_ns: i64, chart_zero_frame: u64) -> i64 {
+        chart_ns_from_frame(clock.frame_at(mono_ns), chart_zero_frame)
+    }
+
+    /// `chart_time_ns`에 판정 오프셋을 더한다.
+    fn judge_time_ns(clock: &ClockSnapshot, mono_ns: i64, chart_zero_frame: u64) -> i64 {
+        chart_time_ns(clock, mono_ns, chart_zero_frame) + JUDGE_OFFSET_NS
+    }
+
+    fn handle_lane_event(
+        judge: &mut Judge,
+        mixer: &mut MixerInput,
+        clock: &ClockSnapshot,
+        chart_zero_frame: u64,
+        lane_event: LaneEvent,
+        emit: &mut impl FnMut(PlayEvent),
+    ) {
+        let chart_ns = chart_time_ns(clock, lane_event.time_ns, chart_zero_frame);
+        emit(PlayEvent::Lane {
+            lane: lane_event.lane,
+            pressed: lane_event.pressed,
+            time_ns: chart_ns,
+        });
+        let time_ns = chart_ns + JUDGE_OFFSET_NS;
+        let mut emit_judge = |event| emit(PlayEvent::Judge(event));
+        let keysound = if lane_event.pressed {
+            judge.press(lane_event.lane, time_ns, &mut emit_judge)
+        } else {
+            judge.release(lane_event.lane, time_ns, &mut emit_judge)
+        };
+        if let Some(keysound) = keysound {
+            mixer.play_for_input(keysound.0, lane_event.time_ns);
+        }
+    }
+
+    struct PlayScene {
+        control: MixerControl,
+        chart: Arc<Chart>,
+        scroll: ScrollMap,
+        skin: Option<SkinRenderer>,
+        skin_state: SkinState,
+        /// 플레이를 시작한 뒤 차트 시각 0까지의 시간. 스킨 `#PLAYSTART`(READY 연출)보다 짧지 않다.
+        start_lead_ns: i64,
+        /// 오디오 시계가 처음 생긴 프레임에 정한다. 준비 시간 때문에 곡 앞부분을 놓치지 않게 하려는 것이다.
+        chart_zero_frame: Option<u64>,
+        start_sender: Option<mpsc::Sender<u64>>,
+        /// 입력 스레드에 넘기기 전까지 들고 있는다.
+        start_receiver: Option<mpsc::Receiver<u64>>,
+        play_events: rtrb::Consumer<PlayEvent>,
+        score: ScoreBoard,
+        gauge: GrooveGauge,
+        progress: Vec<NoteProgress>,
+        /// 오토플레이에서 아직 `Done`이 아닌 첫 노트.
+        autoplay_cursor: usize,
+        bga: Option<BgaPlayback>,
+        warned_cycle: bool,
+        requested_quantum_frames: u32,
+    }
+
+    impl PlayScene {
+        /// 오디오 시계가 아직 없으면 `false`다. 메인 스레드를 막지 않도록 기다리지 않고 다음 프레임에 다시 본다.
+        fn try_start_timeline(&mut self) -> bool {
+            let Some(clock) = self.control.clock() else {
+                return false;
+            };
+            let chart_zero_frame = clock.frame_at(monotonic_now_ns() + self.start_lead_ns);
+            self.control
+                .send(MixerCommand::StartTimeline { chart_zero_frame });
+            if let Some(sender) = self.start_sender.take() {
+                // 입력 스레드가 없으면(오토플레이) 수신자가 없어 실패하지만 문제없다.
+                let _ = sender.send(chart_zero_frame);
+            }
+            self.chart_zero_frame = Some(chart_zero_frame);
+            true
+        }
+
+        fn check_cycle(&mut self) {
+            let cycle_frames = self.control.counters().last_cycle_frames;
+            let requested_frames = self.requested_quantum_frames;
+            if !self.warned_cycle && cycle_frames > requested_frames {
+                log::warn!(
+                    "actual cycle is {cycle_frames} frames, longer than the requested {requested_frames}; input schedule delay may be too short"
+                );
+                self.warned_cycle = true;
+            }
+        }
+
+        fn drain_play_events(&mut self) {
+            while let Ok(event) = self.play_events.pop() {
+                match event {
+                    PlayEvent::Judge(event) => self.apply_judge_event(&event),
+                    PlayEvent::Lane {
+                        lane,
+                        pressed,
+                        time_ns,
+                    } => self.skin_state.on_key(lane.index(), pressed, time_ns),
+                }
+            }
+        }
+
+        fn apply_judge_event(&mut self, event: &JudgeEvent) {
+            self.score.apply(event);
+            self.gauge.apply(event);
+            self.skin_state
+                .set_gauge_percent(self.gauge.value_percent());
+            let note = &self.chart.notes[event.note_index as usize];
+            let (note_time_ns, long_note) = match (event.part, note.kind) {
+                (NotePart::Tail, NoteKind::Long { end_time_ns, .. }) => (end_time_ns, true),
+                (_, NoteKind::Long { .. }) => (note.time_ns, true),
+                _ => (note.time_ns, false),
+            };
+            // 판정 시각에는 판정 오프셋이 들어 있으므로 빼서 화면 시계(차트 시각)에 맞춘다.
+            let time_ns = note_time_ns + event.offset_ns - JUDGE_OFFSET_NS;
+            let lane = note.lane.index();
+            self.skin_state.on_judge(
+                lane,
+                RecentJudge {
+                    kind: event.judgment.index(),
+                    combo: self.score.combo(),
+                    offset_ns: event.offset_ns,
+                },
+                time_ns,
+            );
+            let progress = match (event.part, event.judgment) {
+                (_, Judgment::EmptyPoor) => return,
+                (NotePart::Head, Judgment::PGreat | Judgment::Great | Judgment::Good)
+                    if long_note =>
+                {
+                    NoteProgress::Holding
+                }
+                _ => NoteProgress::Done,
+            };
+            self.skin_state
+                .on_hold(lane, progress == NoteProgress::Holding, time_ns);
+            self.progress[event.note_index as usize] = progress;
+        }
+
+        /// 오토플레이는 판정이 없으므로 시각으로 노트를 지운다.
+        fn update_autoplay_progress(&mut self, now_ns: i64) {
+            let mut index = self.autoplay_cursor;
+            while let Some(note) = self.chart.notes.get(index)
+                && note.time_ns <= now_ns
+            {
+                let finished = match note.kind {
+                    NoteKind::Long { end_time_ns, .. } => end_time_ns <= now_ns,
+                    NoteKind::Normal | NoteKind::Mine { .. } => true,
+                };
+                self.progress[index] = if finished {
+                    NoteProgress::Done
+                } else {
+                    NoteProgress::Holding
+                };
+                if finished && index == self.autoplay_cursor {
+                    self.autoplay_cursor += 1;
+                }
+                index += 1;
+            }
+        }
+
+        /// 화면 시각은 오디오 시계로 잰다. 프레임 간격을 누적하지 않는다.
+        fn draw(&mut self, sprites: &mut SpriteList, uploader: &mut TextureUploader<'_>) {
+            let (Some(chart_zero_frame), Some(clock)) =
+                (self.chart_zero_frame, self.control.clock())
+            else {
+                return;
+            };
+            let heard_frame = clock.frame_at(monotonic_now_ns());
+            let now_ns = chart_ns_from_frame(heard_frame, chart_zero_frame)
+                + crate::DISPLAY_OFFSET_MS * NANOS_PER_MILLI;
+            if crate::AUTOPLAY {
+                self.update_autoplay_progress(now_ns);
+            }
+            if let Some(bga) = &mut self.bga {
+                bga.update(now_ns, uploader);
+            }
+            let Some(skin) = self.skin.as_mut() else {
+                return;
+            };
+            self.skin_state.update(now_ns);
+            let current_beat = self.scroll.beat_at(now_ns);
+            skin.draw(
+                &self.skin_state,
+                PlayObjects {
+                    notes: &self.chart.notes,
+                    progress: &self.progress,
+                    bga: self.bga.as_ref().map(|bga| &bga.state),
+                },
+                now_ns,
+                current_beat,
+                sprites,
+            );
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod unsupported {
+    use prismic_config::AudioConfig;
+    use prismic_gpu::{TextureSetId, TextureUploader};
+    use prismic_render::SpriteList;
+    use sdl3::keyboard::Keycode;
+
+    use crate::song_load::LoadedSong;
+    use crate::window::Gpu;
+
+    /// 오디오 출력과 입력 백엔드가 아직 없는 플랫폼. 만들 수 없다.
+    pub(crate) enum PlaySession {}
+
+    impl PlaySession {
+        pub(crate) fn prepare(
+            _loaded: LoadedSong,
+            _gpu: &mut Gpu<'_>,
+            _audio: &AudioConfig,
+        ) -> Result<Self, String> {
+            Err(String::from(
+                "audio output is not available on this platform yet",
+            ))
+        }
+
+        pub(crate) fn texture_set(&self) -> TextureSetId {
+            match *self {}
+        }
+
+        pub(crate) fn pump_uploads(&mut self, _gpu: &mut Gpu<'_>) -> Result<(), String> {
+            match *self {}
+        }
+
+        pub(crate) fn is_ready(&self) -> bool {
+            match *self {}
+        }
+
+        pub(crate) fn start(&mut self) -> Result<(), String> {
+            match *self {}
+        }
+
+        pub(crate) fn update(&mut self) -> Result<bool, String> {
+            match *self {}
+        }
+
+        pub(crate) fn on_key_down(&mut self, _key: Keycode) {
+            match *self {}
+        }
+
+        pub(crate) fn draw(
+            &mut self,
+            _sprites: &mut SpriteList,
+            _uploader: &mut TextureUploader<'_>,
+        ) {
+            match *self {}
+        }
+
+        pub(crate) fn finish(self, _gpu: &mut Gpu<'_>) {
+            match self {}
+        }
+
+        pub(crate) fn discard(self, _gpu: &mut Gpu<'_>) {
+            match self {}
+        }
+    }
+}

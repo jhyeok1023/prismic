@@ -1,0 +1,287 @@
+//! 고른 곡(차트, 플레이 스킨, 키음, BGA)을 메인 스레드 밖에서 읽는다. 메인 스레드는 그동안 결정 화면을 그린다.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Instant;
+
+use prismic_audio::{KeysoundBank, TimelineEvent, frame_from_chart_ns, load_keysounds};
+use prismic_bga::BgaLoadResult;
+use prismic_bms::{Chart, NoteKind, load_chart_file};
+use prismic_config::ScreenSkin;
+use prismic_skin::{PlaySkin, SkinObject, SkinSettings, SystemOps, load_play_skin};
+
+use crate::bga_assets;
+
+const NANOS_PER_SECOND: i64 = 1_000_000_000;
+// 로드 때 참으로 두는 LR2 시스템 op. 번호는 beatoraja `SkinProperty`와 같다.
+// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinProperty.java
+const OPTION_AUTOPLAY_OFF: i32 = 32;
+const OPTION_AUTOPLAY_ON: i32 = 33;
+/// 곡은 결정 화면 동안 다 읽으므로 플레이 화면은 항상 로드가 끝난 상태다(NOW LOADING op 80은 쓰지 않는다).
+const OPTION_LOADED: i32 = 81;
+/// IIDX NORMAL 게이지만 구현했다.
+const OPTION_GAUGE_GROOVE: i32 = 42;
+/// BGA 표시 설정. 끄는 설정은 아직 없다.
+const OPTION_BGA_ON: i32 = 41;
+const OPTION_CHART_WITHOUT_BGA: i32 = 170;
+const OPTION_CHART_WITH_BGA: i32 = 171;
+
+pub(crate) struct SongRequest {
+    pub chart_path: PathBuf,
+    /// 플레이 스킨 파일. `None`이면 스킨 없이 그린다.
+    pub skin_path: Option<PathBuf>,
+    pub skins_dir: PathBuf,
+    /// 플레이 스킨의 커스텀 옵션과 파일.
+    pub skin_settings: ScreenSkin,
+}
+
+pub(crate) struct LoadedSong {
+    pub chart: Chart,
+    pub skin: Option<PlaySkin>,
+    pub bank: KeysoundBank,
+    pub timeline: Vec<TimelineEvent>,
+    pub bga: Option<BgaLoadResult>,
+    /// 오토플레이면 `None`. `/dev/input` 장치를 모두 여는 데 수백 ms가 걸려서 메인 스레드가 아닌 여기서 연다.
+    #[cfg(target_os = "linux")]
+    pub keyboard: Option<prismic_input::EvdevInput>,
+}
+
+/// 곡 하나를 읽는 스레드. 결과를 받기 전에 버리면 스레드는 끝까지 읽은 뒤 결과를 버린다.
+pub(crate) struct SongLoad {
+    result: mpsc::Receiver<Result<LoadedSong, String>>,
+}
+
+impl SongLoad {
+    pub(crate) fn start(request: SongRequest) -> Self {
+        let (sender, result) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("song-load".into())
+            .spawn(move || {
+                // 받는 쪽이 이미 사라졌으면(결정 화면에서 취소) 결과를 버린다.
+                let _ = sender.send(load(&request));
+            });
+        if let Err(error) = spawned {
+            log::error!("failed to start the song load thread: {error}");
+        }
+        Self { result }
+    }
+
+    /// 다 읽었으면 결과를 돌려준다. 한 번 돌려준 뒤에는 다시 부르지 않는다.
+    pub(crate) fn poll(&self) -> Option<Result<LoadedSong, String>> {
+        match self.result.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(String::from(
+                "song load thread stopped without a result",
+            ))),
+        }
+    }
+}
+
+fn load(request: &SongRequest) -> Result<LoadedSong, String> {
+    let path = &request.chart_path;
+    let chart = load_chart_file(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    print_chart_summary(&chart);
+    // 스킨의 BGA 영역은 차트에 BGA가 있는지(op 170/171)에 따라 로드 때 남거나 버려지므로 차트를 먼저 읽는다.
+    let skin = match &request.skin_path {
+        Some(skin_path) => Some(
+            load_and_report_skin(
+                skin_path,
+                &request.skins_dir,
+                &request.skin_settings,
+                &chart,
+            )
+            .map_err(|error| format!("{}: {error}", skin_path.display()))?,
+        ),
+        None => None,
+    };
+
+    let load_started = Instant::now();
+    let keysounds = load_keysounds(&chart.keysound_paths);
+    let sample_bytes: usize = keysounds
+        .bank
+        .sounds()
+        .iter()
+        .map(|sound| std::mem::size_of_val(&*sound.samples))
+        .sum();
+    println!(
+        "keysounds: {} (failed {}), {:.1} MiB, {:.2} s",
+        keysounds.bank.sounds().len(),
+        keysounds.failures.len(),
+        sample_bytes as f64 / crate::BYTES_PER_MIB,
+        load_started.elapsed().as_secs_f64()
+    );
+
+    let bga = bga_assets::load_for_skin(&chart, skin.as_ref());
+    let timeline = if crate::AUTOPLAY {
+        autoplay_timeline(&chart)
+    } else {
+        bgm_timeline(&chart)
+    };
+    #[cfg(target_os = "linux")]
+    let keyboard = if crate::AUTOPLAY {
+        None
+    } else {
+        let bindings = prismic_input::DEFAULT_KEYBOARD_BINDINGS;
+        Some(prismic_input::EvdevInput::open(bindings).map_err(|error| error.to_string())?)
+    };
+    Ok(LoadedSong {
+        chart,
+        skin,
+        bank: keysounds.bank,
+        timeline,
+        bga,
+        #[cfg(target_os = "linux")]
+        keyboard,
+    })
+}
+
+fn print_chart_summary(chart: &Chart) {
+    let count = |matches: fn(&NoteKind) -> bool| {
+        chart
+            .notes
+            .iter()
+            .filter(|note| matches(&note.kind))
+            .count()
+    };
+    let long_count = count(|kind| matches!(kind, NoteKind::Long { .. }));
+    let mine_count = count(|kind| matches!(kind, NoteKind::Mine { .. }));
+    let last_note_ns = chart.notes.last().map_or(0, |note| note.time_ns);
+    println!("title: {}", chart.meta.title.as_deref().unwrap_or("(none)"));
+    println!("BPM: {}", chart.meta.initial_bpm);
+    println!(
+        "notes: {} (long {long_count}, mine {mine_count})",
+        chart.notes.len()
+    );
+    println!(
+        "last note: {}.{:09} s",
+        last_note_ns / NANOS_PER_SECOND,
+        last_note_ns % NANOS_PER_SECOND
+    );
+}
+
+/// 스킨 속 `LR2files\\Theme` 경로는 `skins_dir`을 가리킨다.
+fn load_and_report_skin(
+    skin_path: &Path,
+    skins_dir: &Path,
+    skin_settings: &ScreenSkin,
+    chart: &Chart,
+) -> Result<PlaySkin, Box<dyn std::error::Error>> {
+    let started = Instant::now();
+    let autoplay_op = if crate::AUTOPLAY {
+        OPTION_AUTOPLAY_ON
+    } else {
+        OPTION_AUTOPLAY_OFF
+    };
+    let chart_bga_op = if chart.bga_events.is_empty() {
+        OPTION_CHART_WITHOUT_BGA
+    } else {
+        OPTION_CHART_WITH_BGA
+    };
+    let system_ops = SystemOps {
+        enabled: [
+            autoplay_op,
+            OPTION_LOADED,
+            OPTION_GAUGE_GROOVE,
+            OPTION_BGA_ON,
+            chart_bga_op,
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let settings = SkinSettings {
+        option_choices: skin_settings.options.clone(),
+        file_choices: skin_settings.files.clone(),
+    };
+    let skin = load_play_skin(skin_path, skins_dir, &settings, &system_ops)?;
+    print_skin_summary(&skin, started.elapsed().as_secs_f64());
+    Ok(skin)
+}
+
+fn print_skin_summary(skin: &PlaySkin, load_sec: f64) {
+    let decoded: Vec<_> = skin.images.iter().flatten().collect();
+    let decoded_bytes: usize = decoded.iter().map(|image| image.rgba.len()).sum();
+    println!(
+        "skin: {} ({}x{}), {} objects, {}/{} images decoded ({:.1} MiB), {load_sec:.2} s",
+        skin.header.title,
+        skin.header.resolution.width_px,
+        skin.header.resolution.height_px,
+        skin.objects.len(),
+        decoded.len(),
+        skin.images.len(),
+        decoded_bytes as f64 / crate::BYTES_PER_MIB,
+    );
+    for (lane, sprites) in skin.lanes.iter().enumerate() {
+        let defined =
+            |source: Option<prismic_skin::Source>| if source.is_some() { "o" } else { "-" };
+        println!(
+            "  lane {lane}: note {} mine {} ln {}{}{}{} hcn {}{}{}{}{} area {:?}",
+            defined(sprites.note),
+            defined(sprites.mine),
+            defined(sprites.ln_start),
+            defined(sprites.ln_end),
+            defined(sprites.ln_body_active),
+            defined(sprites.ln_body_inactive),
+            defined(sprites.hcn_start),
+            defined(sprites.hcn_end),
+            defined(sprites.hcn_body),
+            defined(sprites.hcn_damage),
+            defined(sprites.hcn_reactive),
+            sprites
+                .note_area
+                .map(|area| (area.x, area.y, area.w, area.h)),
+        );
+    }
+    let count = |matches: fn(&SkinObject) -> bool| {
+        skin.objects.iter().filter(|object| matches(object)).count()
+    };
+    println!(
+        "  bar line {}, judge line {}, groove gauge {}, now judge {}, images {}",
+        if skin.bar_line.is_some() { 1 } else { 0 },
+        count(|object| matches!(object, SkinObject::JudgeLine(_))),
+        count(|object| matches!(object, SkinObject::GrooveGauge(_))),
+        count(|object| matches!(object, SkinObject::NowJudge(_))),
+        count(|object| matches!(object, SkinObject::Image(_))),
+    );
+}
+
+/// 실제 플레이: BGM만 미리 재생한다. 노트 키음은 입력으로만 재생하고, 놓친 노트의 키음은 내지 않는다.
+fn bgm_timeline(chart: &Chart) -> Vec<TimelineEvent> {
+    chart
+        .bgm_events
+        .iter()
+        .map(|event| TimelineEvent {
+            frame: frame_from_chart_ns(event.time_ns),
+            keysound: event.keysound.0,
+        })
+        .collect()
+}
+
+/// 오토플레이: BGM과 칠 수 있는 노트의 키음을 차트 시각에 재생한다. 지뢰는 밟지 않으므로 넣지 않는다.
+fn autoplay_timeline(chart: &Chart) -> Vec<TimelineEvent> {
+    let bgm = chart
+        .bgm_events
+        .iter()
+        .map(|event| (event.time_ns, event.keysound));
+    let notes = chart.notes.iter().flat_map(|note| {
+        let (start, end) = match note.kind {
+            NoteKind::Normal => (note.keysound, None),
+            NoteKind::Long {
+                end_time_ns,
+                end_keysound,
+                ..
+            } => (note.keysound, end_keysound.map(|id| (end_time_ns, id))),
+            NoteKind::Mine { .. } => (None, None),
+        };
+        start.map(|id| (note.time_ns, id)).into_iter().chain(end)
+    });
+    let mut timeline: Vec<TimelineEvent> = bgm
+        .chain(notes)
+        .map(|(time_ns, keysound)| TimelineEvent {
+            frame: frame_from_chart_ns(time_ns),
+            keysound: keysound.0,
+        })
+        .collect();
+    timeline.sort_by_key(|event| event.frame);
+    timeline
+}

@@ -1094,3 +1094,14 @@ mod select {
         assert_eq!(levels, [[130.0, 1.0], [134.0, 1.0], [114.0, 21.0]]);
     }
 }
+
+#[test]
+fn select_state_fadeout_starts_once() {
+    const MS: i64 = 1_000_000;
+    let mut state = SelectState::new(100 * MS, 0);
+    assert_eq!(state.scene_elapsed_ms(350 * MS), 250);
+    assert_eq!(state.fadeout_elapsed_ms(350 * MS), None);
+    state.start_fadeout(400 * MS);
+    state.start_fadeout(500 * MS);
+    assert_eq!(state.fadeout_elapsed_ms(650 * MS), Some(250));
+}

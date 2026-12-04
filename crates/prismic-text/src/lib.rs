@@ -106,6 +106,11 @@ impl TextRenderer {
         Some(&self.rgba)
     }
 
+    /// 다음 `take_atlas_update`가 아틀라스 전체를 돌려주게 한다. 아틀라스를 새 텍스처(장면)로 옮길 때 쓴다.
+    pub fn mark_atlas_dirty(&mut self) {
+        self.dirty = true;
+    }
+
     /// 한 줄의 높이(px). `draw`의 `top_left_px`에서 다음 줄까지의 거리로 쓴다.
     pub fn line_height_px(&self, px_size: u16) -> f32 {
         let scaled = self.font.as_scaled(PxScale::from(f32::from(px_size)));

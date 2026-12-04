@@ -171,7 +171,22 @@ struct Projection {
     padding: [f32; 2],
 }
 
+/// `SpriteRenderer::create_texture_set`이 돌려주는 핸들. 해제한 세트의 핸들은 다시 쓰이지 않는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextureSetId(u64);
+
+/// 한 장면이 쓰는 텍스처 묶음과 그 좌표계.
+struct TextureSet {
+    id: TextureSetId,
+    /// 정적 이미지 칸 다음에 스트리밍 텍스처가 이어진다. 아직 올리지 않았거나 없는 이미지는 null이다.
+    textures: Vec<*mut SDL_GPUTexture>,
+    static_count: usize,
+    streaming: Vec<StreamingTexture>,
+    skin_size_px: [f32; 2],
+}
+
 /// 스킨 좌표계의 스프라이트를 창에 그린다. 창을 만든 스레드에서만 쓴다(raw 포인터를 들고 있어 `Send`가 아니다).
+/// 장치는 창이 살아 있는 동안 하나만 두고, 장면마다 텍스처 세트를 만들고 해제한다.
 pub struct SpriteRenderer<'w> {
     device: *mut SDL_GPUDevice,
     window: *mut SDL_Window,
@@ -179,30 +194,21 @@ pub struct SpriteRenderer<'w> {
     /// `pipeline_index(blend)` 순서.
     pipelines: [*mut SDL_GPUGraphicsPipeline; BLEND_COUNT],
     sampler: *mut SDL_GPUSampler,
-    /// `images` 다음에 스트리밍 텍스처가 이어진다. 없는 이미지는 null이다.
-    textures: Vec<*mut SDL_GPUTexture>,
-    streaming: Vec<StreamingTexture>,
+    sets: Vec<TextureSet>,
+    next_set_id: u64,
     instance_buffer: *mut SDL_GPUBuffer,
     instance_transfer_buffer: *mut SDL_GPUTransferBuffer,
     instance_capacity: usize,
-    skin_size_px: [f32; 2],
     present_mode: PresentMode,
     _window: PhantomData<&'w Window>,
 }
 
 impl<'w> SpriteRenderer<'w> {
-    /// Vulkan 장치를 만들고 `window`를 붙인 뒤 `images`를 텍스처로 올린다.
-    ///
-    /// `streaming_sizes_px`(`[폭, 높이]`)마다 `TextureUploader::upload`로 매 프레임 바꿀 텍스처를 만든다.
-    /// `slot`번 스트리밍 텍스처의 이미지 인덱스는 `images.len() + slot`이다.
-    /// `skin_size_px`는 스프라이트 좌표계 크기이고, 창에는 비율을 유지해 가운데에 맞춘다.
+    /// Vulkan 장치를 만들고 `window`를 붙인다. 텍스처는 `create_texture_set`으로 따로 만든다.
     /// `instance_capacity`는 한 프레임의 최대 스프라이트 수다. Vulkan을 쓸 수 없으면 에러다.
     pub fn new(
         window: &'w Window,
         present_mode: PresentMode,
-        images: &[Option<ImageRgba8<'_>>],
-        streaming_sizes_px: &[[u32; 2]],
-        skin_size_px: [u32; 2],
         instance_capacity: usize,
     ) -> Result<Self, GpuError> {
         // SAFETY: 이름은 정적 C 문자열이다. 반환값은 아래에서 null을 확인한다.
@@ -218,12 +224,11 @@ impl<'w> SpriteRenderer<'w> {
             window_claimed: false,
             pipelines: [ptr::null_mut(); BLEND_COUNT],
             sampler: ptr::null_mut(),
-            textures: Vec::with_capacity(images.len() + streaming_sizes_px.len()),
-            streaming: Vec::with_capacity(streaming_sizes_px.len()),
+            sets: Vec::new(),
+            next_set_id: 0,
             instance_buffer: ptr::null_mut(),
             instance_transfer_buffer: ptr::null_mut(),
             instance_capacity,
-            skin_size_px: [skin_size_px[0] as f32, skin_size_px[1] as f32],
             present_mode,
             _window: PhantomData,
         };
@@ -244,17 +249,115 @@ impl<'w> SpriteRenderer<'w> {
         }
         renderer.sampler = renderer.create_sampler()?;
         renderer.create_instance_buffers()?;
-        for image in images {
-            let texture = match image {
-                Some(image) => renderer.upload_image(image)?,
-                None => ptr::null_mut(),
-            };
-            renderer.textures.push(texture);
-        }
-        for &[width, height] in streaming_sizes_px {
-            renderer.create_streaming_texture(width, height)?;
-        }
         Ok(renderer)
+    }
+
+    /// 정적 이미지 칸 `image_count`개(비어 있음)와 스트리밍 텍스처(`streaming_sizes_px`, `[폭, 높이]`)를 가진 세트를 만든다.
+    /// 정적 이미지는 `upload_image`로 채운다. 채우기 전의 칸을 가리키는 스프라이트는 그리지 않는다.
+    /// `slot`번 스트리밍 텍스처의 이미지 인덱스는 `image_count + slot`이다.
+    /// `skin_size_px`는 이 세트로 그릴 때의 스프라이트 좌표계 크기이고, 창에는 비율을 유지해 가운데에 맞춘다.
+    pub fn create_texture_set(
+        &mut self,
+        image_count: usize,
+        streaming_sizes_px: &[[u32; 2]],
+        skin_size_px: [u32; 2],
+    ) -> Result<TextureSetId, GpuError> {
+        let id = TextureSetId(self.next_set_id);
+        self.next_set_id += 1;
+        let mut set = TextureSet {
+            id,
+            textures: vec![ptr::null_mut(); image_count],
+            static_count: image_count,
+            streaming: Vec::with_capacity(streaming_sizes_px.len()),
+            skin_size_px: [skin_size_px[0] as f32, skin_size_px[1] as f32],
+        };
+        for &[width, height] in streaming_sizes_px {
+            if let Err(error) = self.create_streaming_texture(&mut set, width, height) {
+                self.release_set(&set);
+                return Err(error);
+            }
+        }
+        self.sets.push(set);
+        Ok(id)
+    }
+
+    /// 세트 `set`의 정적 이미지 칸 `index`에 `image`를 올린다. 이미 있던 텍스처는 바꾼다.
+    /// 이미지마다 command buffer를 하나 제출하므로, 한 프레임에 올리는 양은 호출자가 나눈다.
+    /// 크기가 맞지 않는 이미지는 경고만 하고 칸을 비워 둔다. 세트나 칸이 없으면 에러다.
+    pub fn upload_image(
+        &mut self,
+        set: TextureSetId,
+        index: usize,
+        image: &ImageRgba8<'_>,
+    ) -> Result<(), GpuError> {
+        let in_range = self
+            .set(set)
+            .is_some_and(|texture_set| index < texture_set.static_count);
+        if !in_range {
+            return Err(GpuError::new(
+                "upload_image",
+                format!("texture set {set:?} has no image slot {index}"),
+            ));
+        }
+        let texture = self.upload_new_texture(image)?;
+        let Some(texture_set) = self.sets.iter_mut().find(|candidate| candidate.id == set) else {
+            return Ok(());
+        };
+        let previous = std::mem::replace(&mut texture_set.textures[index], texture);
+        if !previous.is_null() {
+            // SAFETY: previous는 이 장치에서 만든 텍스처이고 세트에서 뺐다. SDL은 GPU가 다 쓴 뒤에 해제한다.
+            unsafe { SDL_ReleaseGPUTexture(self.device, previous) };
+        }
+        Ok(())
+    }
+
+    /// 세트를 해제한다. 없는 세트면 아무것도 하지 않는다.
+    pub fn destroy_texture_set(&mut self, set: TextureSetId) {
+        if let Some(position) = self.sets.iter().position(|candidate| candidate.id == set) {
+            let removed = self.sets.swap_remove(position);
+            self.release_set(&removed);
+        }
+    }
+
+    /// 한 프레임의 최대 스프라이트 수를 `instance_capacity` 이상으로 늘린다. 늘렸으면 `true`이고,
+    /// 그 뒤로는 `new_sprite_list`로 목록을 새로 만들어야 늘어난 만큼 쓸 수 있다. 장면을 바꿀 때만 부른다.
+    pub fn ensure_instance_capacity(&mut self, instance_capacity: usize) -> Result<bool, GpuError> {
+        if instance_capacity <= self.instance_capacity {
+            return Ok(false);
+        }
+        // SAFETY: 두 버퍼는 이 장치에서 만들었다. SDL은 GPU가 다 쓴 뒤에 해제한다.
+        unsafe {
+            if !self.instance_buffer.is_null() {
+                SDL_ReleaseGPUBuffer(self.device, self.instance_buffer);
+            }
+            if !self.instance_transfer_buffer.is_null() {
+                SDL_ReleaseGPUTransferBuffer(self.device, self.instance_transfer_buffer);
+            }
+        }
+        self.instance_buffer = ptr::null_mut();
+        self.instance_transfer_buffer = ptr::null_mut();
+        self.instance_capacity = instance_capacity;
+        self.create_instance_buffers()?;
+        Ok(true)
+    }
+
+    fn set(&self, set: TextureSetId) -> Option<&TextureSet> {
+        self.sets.iter().find(|candidate| candidate.id == set)
+    }
+
+    fn release_set(&self, set: &TextureSet) {
+        // SAFETY: 세트의 핸들은 모두 이 장치에서 만들었고 세트를 빼낸 뒤 한 번만 해제한다.
+        // SDL은 GPU가 다 쓴 뒤에 실제로 해제한다. 스트리밍 텍스처는 textures에도 들어 있다.
+        unsafe {
+            for &texture in &set.textures {
+                if !texture.is_null() {
+                    SDL_ReleaseGPUTexture(self.device, texture);
+                }
+            }
+            for streaming in &set.streaming {
+                SDL_ReleaseGPUTransferBuffer(self.device, streaming.transfer_buffer);
+            }
+        }
     }
 
     /// 실제로 적용된 표시 방식.
@@ -267,11 +370,13 @@ impl<'w> SpriteRenderer<'w> {
         SpriteList::with_capacity(self.instance_capacity)
     }
 
-    /// swapchain 텍스처를 받은 **뒤에** `prepare`로 `sprites`를 채우고 스트리밍 텍스처를 갱신한 뒤 그린다.
+    /// swapchain 텍스처를 받은 **뒤에** `prepare`로 `sprites`를 채우고 세트 `set`의 스트리밍 텍스처를 갱신한 뒤,
+    /// `set`의 텍스처와 좌표계로 그린다. 없는 세트면 화면을 지우기만 한다.
     /// vsync면 swapchain을 받을 때 블록되므로, 화면에 쓸 시각은 `prepare` 안에서 잰다.
     /// 매 프레임 힙 할당을 하지 않는다.
     pub fn render_frame(
         &mut self,
+        set: TextureSetId,
         sprites: &mut SpriteList,
         prepare: impl FnOnce(&mut SpriteList, &mut TextureUploader<'_>),
     ) -> Result<FrameStatus, GpuError> {
@@ -308,10 +413,19 @@ impl<'w> SpriteRenderer<'w> {
         }
 
         sprites.clear();
+        let texture_set = self.set(set);
+        let (textures, streaming, skin_size_px) = match texture_set {
+            Some(texture_set) => (
+                texture_set.textures.as_slice(),
+                texture_set.streaming.as_slice(),
+                texture_set.skin_size_px,
+            ),
+            None => (&[][..], &[][..], [1.0, 1.0]),
+        };
         let mut uploader = TextureUploader {
             device: self.device,
             command_buffer,
-            streaming: &self.streaming,
+            streaming,
             copy_pass: ptr::null_mut(),
         };
         prepare(sprites, &mut uploader);
@@ -337,9 +451,9 @@ impl<'w> SpriteRenderer<'w> {
             unsafe { SDL_SubmitGPUCommandBuffer(command_buffer) };
             return Err(error);
         }
-        let viewport = self.letterbox_viewport(swapchain_width_px, swapchain_height_px);
+        let viewport = letterbox_viewport(skin_size_px, swapchain_width_px, swapchain_height_px);
         let projection = Projection {
-            skin_size_px: self.skin_size_px,
+            skin_size_px,
             padding: [0.0; 2],
         };
         let instance_binding = SDL_GPUBufferBinding {
@@ -360,7 +474,7 @@ impl<'w> SpriteRenderer<'w> {
         }
         let mut bound_blend = None;
         for batch in sprites.batches() {
-            let Some(&texture) = self.textures.get(batch.image) else {
+            let Some(&texture) = textures.get(batch.image) else {
                 continue;
             };
             let first = batch.first_instance as usize;
@@ -681,7 +795,12 @@ impl<'w> SpriteRenderer<'w> {
         }
     }
 
-    fn create_streaming_texture(&mut self, width: u32, height: u32) -> Result<(), GpuError> {
+    fn create_streaming_texture(
+        &self,
+        set: &mut TextureSet,
+        width: u32,
+        height: u32,
+    ) -> Result<(), GpuError> {
         let size_bytes = width
             .checked_mul(height)
             .and_then(|pixels| pixels.checked_mul(BYTES_PER_PIXEL))
@@ -706,8 +825,8 @@ impl<'w> SpriteRenderer<'w> {
             unsafe { SDL_ReleaseGPUTexture(self.device, texture) };
             return Err(error);
         }
-        self.textures.push(texture);
-        self.streaming.push(StreamingTexture {
+        set.textures.push(texture);
+        set.streaming.push(StreamingTexture {
             texture,
             transfer_buffer,
             width,
@@ -737,7 +856,8 @@ impl<'w> SpriteRenderer<'w> {
         Ok(texture)
     }
 
-    fn upload_image(&self, image: &ImageRgba8<'_>) -> Result<*mut SDL_GPUTexture, GpuError> {
+    /// 크기가 맞지 않으면 경고하고 null을 돌려준다.
+    fn upload_new_texture(&self, image: &ImageRgba8<'_>) -> Result<*mut SDL_GPUTexture, GpuError> {
         let size_bytes = image
             .width
             .checked_mul(image.height)
@@ -836,26 +956,26 @@ impl<'w> SpriteRenderer<'w> {
         }
         Ok(())
     }
+}
 
-    /// 스킨 비율을 유지하면서 swapchain 가운데에 가장 크게 맞춘다. 남는 곳은 클리어 색으로 둔다.
-    fn letterbox_viewport(
-        &self,
-        swapchain_width_px: u32,
-        swapchain_height_px: u32,
-    ) -> SDL_GPUViewport {
-        let width_px = swapchain_width_px as f32;
-        let height_px = swapchain_height_px as f32;
-        let scale = (width_px / self.skin_size_px[0]).min(height_px / self.skin_size_px[1]);
-        let viewport_width_px = self.skin_size_px[0] * scale;
-        let viewport_height_px = self.skin_size_px[1] * scale;
-        SDL_GPUViewport {
-            x: (width_px - viewport_width_px) / 2.0,
-            y: (height_px - viewport_height_px) / 2.0,
-            w: viewport_width_px,
-            h: viewport_height_px,
-            min_depth: 0.0,
-            max_depth: 1.0,
-        }
+/// 스킨 비율을 유지하면서 swapchain 가운데에 가장 크게 맞춘다. 남는 곳은 클리어 색으로 둔다.
+fn letterbox_viewport(
+    skin_size_px: [f32; 2],
+    swapchain_width_px: u32,
+    swapchain_height_px: u32,
+) -> SDL_GPUViewport {
+    let width_px = swapchain_width_px as f32;
+    let height_px = swapchain_height_px as f32;
+    let scale = (width_px / skin_size_px[0]).min(height_px / skin_size_px[1]);
+    let viewport_width_px = skin_size_px[0] * scale;
+    let viewport_height_px = skin_size_px[1] * scale;
+    SDL_GPUViewport {
+        x: (width_px - viewport_width_px) / 2.0,
+        y: (height_px - viewport_height_px) / 2.0,
+        w: viewport_width_px,
+        h: viewport_height_px,
+        min_depth: 0.0,
+        max_depth: 1.0,
     }
 }
 
@@ -873,13 +993,8 @@ impl Drop for SpriteRenderer<'_> {
         // window는 'w 동안 살아 있으므로 장치에서 떼어낼 때도 유효하다.
         unsafe {
             SDL_WaitForGPUIdle(self.device);
-            for &texture in &self.textures {
-                if !texture.is_null() {
-                    SDL_ReleaseGPUTexture(self.device, texture);
-                }
-            }
-            for streaming in &self.streaming {
-                SDL_ReleaseGPUTransferBuffer(self.device, streaming.transfer_buffer);
+            for set in &self.sets {
+                self.release_set(set);
             }
             if !self.sampler.is_null() {
                 SDL_ReleaseGPUSampler(self.device, self.sampler);

@@ -77,6 +77,7 @@
 - 판정 기준 시각은 믹서가 출력한 샘플 수에서 계산한다. 프레임 간격(`SDL_GetTicks` 차이 등)을 누적해서 쓰지 않는다.
 - 판정 윈도우 같은 조정값은 판정 계산 코드에 숫자로 쓰지 않는다.
 - 렌더링은 `prismic-gpu`가 SDL_GPU를 sdl3-sys로 직접 호출해서 한다(Vulkan 고정, 셰이더는 SPIR-V). `sdl3` 크레이트의 GPU 래퍼는 매 프레임 할당하고 `SDL_SetGPUAllowedFramesInFlight`가 없어서 쓰지 않는다(docs/adr/0001-sdl-gpu-ffi-crate.md). 셰이더는 GLSL 원본과 `glslc`로 만든 `.spv`를 같이 커밋한다(`crates/prismic-gpu/shaders/compile.sh`).
+- GPU 장치는 창이 살아 있는 동안 하나만 두고, 장면마다 텍스처 세트를 만들고 지운다. 정적 이미지는 한 프레임에 8 MiB(`TEXTURE_UPLOAD_BYTES_PER_FRAME`)까지만 올린다. 장면 전환 중에도 프레임이 끊기지 않게 하려는 것이다(docs/adr/0008-scene-transition-and-texture-sets.md).
 - present mode 기본값은 VSYNC이고, 지원하지 않는 모드를 요청하면 VSYNC로 돌아간다. frames in flight는 1이다.
 - 전체화면(`--fullscreen`)은 보더리스 데스크톱 전체화면만 쓴다(독점 모드 없음). Wayland에서 독점 모드는 viewport 확대라 버퍼가 출력 크기와 달라져 direct scanout을 막을 수 있다. 전체화면 전환을 `SDL_SyncWindow`로 기다린 뒤 swapchain을 만든다.
 - 화면 시각은 swapchain 텍스처를 받은 직후 MONOTONIC으로 재고 믹서 시계 스냅샷으로 차트 시각으로 바꾼다. swapchain을 받은 뒤 화면에 나오기까지의 지연(컴포지터 포함)은 재지 않고 일정하다고 보고 디스플레이 오프셋으로 보정한다. SDL이 실제 표시 시각(`wp_presentation`)을 알려주지 않기 때문이다.
@@ -87,8 +88,9 @@
 - 입력 스레드는 판정 결과와 레인 누름·뗌을 같은 SPSC 큐(`PlayEvent`)로 메인 스레드에 보낸다. 메인 스레드는 이것으로 점수·게이지·스킨 타이머를 갱신한다.
 - 설정은 `prismic-config`가 실행 파일 옆 `config.toml`(TOML)로 읽고 쓴다. 설정 UI는 별도 바이너리 `prismic-launcher`(Iced)이고, 게임은 시작할 때 설정을 읽기만 한다. CLI 인자가 설정보다 우선한다(docs/adr/0005-launcher-and-config.md).
 - 인자 없이 실행하면 부팅 화면에서 `config.bms.folders`를 전부 스캔하고(`prismic-library`, 캐시 없음, 폴더 하나 = 곡 하나) 곡 선택 화면으로 간다. 스캔은 별도 스레드에서 `prismic_bms::load_chart_header`로 헤더만 읽는다. 1P 노트 채널이 있고 2P 노트 채널이 없는 차트만 목록에 넣는다(DP를 지원할 때까지의 임시 규칙)(docs/adr/0006-boot-and-song-select.md).
-- 스킨 설정은 테마(`[skin] theme`, `Skins/` 아래 폴더) 하나를 모든 화면에 쓰고, 화면마다 테이블(`[skin.play]`, `[skin.select]`: `path`·`options`·`files`)을 둔다. 스킨 형식은 경로 확장자로 구분한다(나중에 beatoraja 스킨을 더하기 위해). 옛 `play_skin`·`option_choices`·`file_choices`는 읽을 때 `[skin.play]`로 옮긴다(docs/adr/0007-select-skin-and-theme-config.md).
+- 스킨 설정은 테마(`[skin] theme`, `Skins/` 아래 폴더) 하나를 모든 화면에 쓰고, 화면마다 테이블(`[skin.play]`, `[skin.select]`, `[skin.decide]`: `path`·`options`·`files`)을 둔다. 스킨 형식은 경로 확장자로 구분한다(나중에 beatoraja 스킨을 더하기 위해). 옛 `play_skin`·`option_choices`·`file_choices`는 읽을 때 `[skin.play]`로 옮긴다(docs/adr/0007-select-skin-and-theme-config.md).
 - 곡 선택 화면은 설정의 곡 선택 스킨(LR2 `#INFORMATION` 종류 5)으로 그리고, 없거나 읽지 못하면 글자 화면으로 그린다. 런타임은 `prismic-render`의 `select_draw`(`SelectRenderer`·`SelectState`)이고 플레이와 같은 DST 해석을 `SkinClock` 트레이트로 같이 쓴다. 해석은 beatoraja `LR2SelectSkinLoader`·`BarRenderer`·`SkinNumber`·`SkinTextImage`를 따른다.
+- 곡 선택에서 Enter → 결정 화면(LR2 종류 6 스킨, 곡 선택과 같은 런타임) → 플레이 → 곡 선택(`src/app.rs`). 곡(차트·플레이 스킨·키음·BGA·evdev 장치)은 결정 화면 동안 별도 스레드에서 읽는다. 결정 화면의 페이드아웃은 로드와 플레이 텍스처 업로드가 끝난 뒤에만 시작한다. 플레이 스킨의 NOW LOADING(op 80)은 쓰지 않고 op 81은 로드 때 참이다. 키음·BGA 디코딩 워커는 렌더 스레드 몫으로 코어 하나를 남긴다(docs/adr/0008-scene-transition-and-texture-sets.md).
 - `#LR2FONT` 비트맵 폰트는 `prismic-skin`이 읽고, 폰트에 없는 글자는 시스템 폰트(`prismic-text`)로 그린다. `prismic-render`는 `SystemFont` 트레이트로만 시스템 폰트를 쓴다(`prismic-text`가 `prismic-render`에 의존하므로).
 - 스킨 시스템 이미지 중 스테이지파일·배경·배너(100~102)는 고정 크기 스트리밍 텍스처이고, 곡을 고를 때마다 별도 스레드에서 디코딩·리사이즈해 올린다. 스킨 배경 동영상은 `prismic_bga::open_looping_video`로 디코더 EOF에서 다시 열어 반복한다.
 - 게임 안 텍스트는 `prismic-text`가 그린다. ab_glyph로 글리프를 래스터화해 아틀라스(RGBA8 스트리밍 텍스처 하나)에 쌓고 글자마다 스프라이트를 낸다. 가변 폰트는 `wght` 400으로 맞춘다(Fedora 기본 CJK 폰트가 가변 폰트이고 기본 인스턴스가 Thin이다). fontdue는 가변 축을 못 바꿔서 쓰지 않는다.

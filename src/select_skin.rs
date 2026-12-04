@@ -1,4 +1,5 @@
-//! 곡 선택 화면을 LR2 곡 선택 스킨으로 그린다. 스킨이 없거나 읽지 못하면 `menu`가 글자 화면으로 그린다.
+//! 곡 선택 화면과 결정 화면을 LR2 스킨으로 그린다. 스킨이 없거나 읽지 못하면 `menu`가 글자 화면으로 그린다.
+//! 결정 화면 스킨은 곡 선택 스킨과 같은 커맨드를 쓰므로 같은 런타임으로 고른 곡을 보여준다.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -6,7 +7,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use prismic_bga::{BgaImage, FrameUpdate, VideoFrames};
-use prismic_config::Config;
+use prismic_config::ScreenSkin;
 use prismic_gpu::{ImageRgba8, TextureUploader};
 use prismic_library::{ChartEntry, Difficulty, Song};
 use prismic_render::{
@@ -14,7 +15,8 @@ use prismic_render::{
     SystemFont,
 };
 use prismic_skin::{
-    BAR_LAMP_NO_PLAY, SelectSkin, SkinImage, SkinSettings, SystemImage, load_select_skin,
+    BAR_LAMP_NO_PLAY, SceneTimes, SelectSkin, SkinError, SkinImage, SkinSettings, SystemImage,
+    load_decide_skin, load_select_skin,
 };
 use prismic_text::TextRenderer;
 
@@ -65,17 +67,17 @@ pub(crate) struct SkinImages {
 }
 
 impl SkinImages {
-    pub(crate) fn gpu_images(&self) -> Vec<Option<ImageRgba8<'_>>> {
-        self.images
-            .iter()
-            .map(|image| {
-                image.as_ref().map(|image| ImageRgba8 {
-                    width: image.width,
-                    height: image.height,
-                    rgba: &image.rgba,
-                })
-            })
-            .collect()
+    pub(crate) fn len(&self) -> usize {
+        self.images.len()
+    }
+
+    pub(crate) fn image(&self, index: usize) -> Option<ImageRgba8<'_>> {
+        let image = self.images.get(index)?.as_ref()?;
+        Some(ImageRgba8 {
+            width: image.width,
+            height: image.height,
+            rgba: &image.rgba,
+        })
     }
 }
 
@@ -91,11 +93,11 @@ struct SystemSlot {
     present: bool,
 }
 
-/// 스킨으로 그리는 곡 선택 화면. 스트리밍 슬롯 순서: 글자 아틀라스, 동영상들, 시스템 이미지들.
-pub(crate) struct SkinnedSelect {
+/// 스킨으로 그리는 곡 선택·결정 화면. 스트리밍 슬롯 순서: 글자 아틀라스, 동영상들, 시스템 이미지들.
+pub(crate) struct SkinnedScreen {
     renderer: SelectRenderer,
     coordinate_size_px: [u32; 2],
-    start_input_ms: i32,
+    scene_times: SceneTimes,
     videos: Vec<LoopingVideo>,
     system_slots: Vec<SystemSlot>,
     loader: SystemImageLoader,
@@ -104,41 +106,66 @@ pub(crate) struct SkinnedSelect {
     atlas_image: usize,
 }
 
-/// 스킨을 읽고 동영상을 연다. 스킨이 설정되지 않았거나 읽지 못하면 `None`이다(경고를 남긴다).
+/// 창을 열기 전에 올릴 것과 화면 런타임. 스트리밍 텍스처 크기는 슬롯 순서다.
+pub(crate) struct LoadedScreen {
+    pub images: SkinImages,
+    pub streaming_sizes_px: Vec<[u32; 2]>,
+    pub screen: SkinnedScreen,
+}
+
+type LoadSkin = fn(&Path, &Path, &SkinSettings) -> Result<SelectSkin, SkinError>;
+
+/// 곡 선택 스킨을 읽고 동영상을 연다. 스킨이 설정되지 않았거나 읽지 못하면 `None`이다(경고를 남긴다).
 /// `atlas_size_px`는 글자 아틀라스 크기이고 스트리밍 슬롯 0이 된다.
-pub(crate) fn load(
-    config: &Config,
+pub(crate) fn load_select(
+    skin: &ScreenSkin,
     skins_dir: &Path,
     atlas_size_px: [u32; 2],
-) -> Option<(SkinImages, Vec<[u32; 2]>, SkinnedSelect)> {
-    let relative = config.skin.select.path.as_ref()?;
+) -> Option<LoadedScreen> {
+    load(skin, skins_dir, atlas_size_px, load_select_skin, "select")
+}
+
+/// 결정 화면 스킨을 읽는다. 나머지는 `load_select`와 같다.
+pub(crate) fn load_decide(
+    skin: &ScreenSkin,
+    skins_dir: &Path,
+    atlas_size_px: [u32; 2],
+) -> Option<LoadedScreen> {
+    load(skin, skins_dir, atlas_size_px, load_decide_skin, "decide")
+}
+
+fn load(
+    screen_skin: &ScreenSkin,
+    skins_dir: &Path,
+    atlas_size_px: [u32; 2],
+    load_skin: LoadSkin,
+    name: &str,
+) -> Option<LoadedScreen> {
+    let relative = screen_skin.path.as_ref()?;
     let path = skins_dir.join(relative);
     let settings = SkinSettings {
-        option_choices: config.skin.select.options.clone(),
-        file_choices: config.skin.select.files.clone(),
+        option_choices: screen_skin.options.clone(),
+        file_choices: screen_skin.files.clone(),
     };
-    let skin = match load_select_skin(&path, skins_dir, &settings) {
+    let skin = match load_skin(&path, skins_dir, &settings) {
         Ok(skin) => skin,
         Err(error) => {
             log::warn!(
-                "select skin {}: {error}; using the plain select screen",
+                "{name} skin {}: {error}; using the plain screen",
                 path.display()
             );
             return None;
         }
     };
     println!(
-        "select skin: {} ({} objects)",
+        "{name} skin: {} ({} objects)",
         skin.header.title,
         skin.objects.len()
     );
     Some(build(skin, atlas_size_px))
 }
 
-fn build(
-    mut skin: SelectSkin,
-    atlas_size_px: [u32; 2],
-) -> (SkinImages, Vec<[u32; 2]>, SkinnedSelect) {
+fn build(mut skin: SelectSkin, atlas_size_px: [u32; 2]) -> LoadedScreen {
     let static_count = skin.images.len();
     let mut streaming_sizes = vec![atlas_size_px];
     let mut streamed = Vec::new();
@@ -177,10 +204,10 @@ fn build(
     }
     let renderer = SelectRenderer::new(&skin, &streamed);
     let resolution = skin.header.resolution;
-    let selected = SkinnedSelect {
+    let screen = SkinnedScreen {
         renderer,
         coordinate_size_px: [resolution.width_px, resolution.height_px],
-        start_input_ms: skin.scene_times.start_input_ms,
+        scene_times: skin.scene_times,
         videos,
         system_slots,
         loader: SystemImageLoader::start(),
@@ -191,7 +218,11 @@ fn build(
     let images = SkinImages {
         images: std::mem::take(&mut skin.images),
     };
-    (images, streaming_sizes, selected)
+    LoadedScreen {
+        images,
+        streaming_sizes_px: streaming_sizes,
+        screen,
+    }
 }
 
 fn system_image_size(kind: SystemImage) -> [u32; 2] {
@@ -201,7 +232,7 @@ fn system_image_size(kind: SystemImage) -> [u32; 2] {
     }
 }
 
-impl SkinnedSelect {
+impl SkinnedScreen {
     pub(crate) fn coordinate_size_px(&self) -> [u32; 2] {
         self.coordinate_size_px
     }
@@ -214,11 +245,37 @@ impl SkinnedSelect {
         i64::try_from(self.epoch.elapsed().as_nanos()).unwrap_or(i64::MAX)
     }
 
-    /// 곡 선택 화면을 시작한다. 씬 타이머가 여기서 0이 된다.
+    pub(crate) fn scene_times(&self) -> SceneTimes {
+        self.scene_times
+    }
+
+    /// 화면을 (다시) 시작한다. 씬 타이머가 여기서 0이 된다.
     pub(crate) fn start(&mut self, chart: Option<&ChartEntry>) {
         let now_ns = self.now_ns();
-        self.state = Some(SelectState::new(now_ns, self.start_input_ms));
+        self.state = Some(SelectState::new(now_ns, self.scene_times.start_input_ms));
         self.request_system_images(chart);
+    }
+
+    /// `start` 뒤 지난 시간(ms). 시작하지 않았으면 0이다.
+    pub(crate) fn scene_elapsed_ms(&self) -> i64 {
+        let now_ns = self.now_ns();
+        self.state
+            .as_ref()
+            .map_or(0, |state| state.scene_elapsed_ms(now_ns))
+    }
+
+    /// 페이드아웃 타이머를 켠다. 이미 켜져 있으면 그대로 둔다.
+    pub(crate) fn start_fadeout(&mut self) {
+        let now_ns = self.now_ns();
+        if let Some(state) = &mut self.state {
+            state.start_fadeout(now_ns);
+        }
+    }
+
+    /// 페이드아웃을 시작한 뒤 지난 시간(ms). 시작하지 않았으면 `None`.
+    pub(crate) fn fadeout_elapsed_ms(&self) -> Option<i64> {
+        let now_ns = self.now_ns();
+        self.state.as_ref()?.fadeout_elapsed_ms(now_ns)
     }
 
     /// `#STARTINPUT` 전에는 곡을 옮기지 않는다.

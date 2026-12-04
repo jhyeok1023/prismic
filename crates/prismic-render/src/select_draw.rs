@@ -16,6 +16,7 @@ use crate::skin_state::SkinClock;
 
 /// beatoraja `SkinProperty` 타이머 번호.
 const TIMER_STARTINPUT: usize = 1;
+const TIMER_FADEOUT: usize = 2;
 const TIMER_SONGBAR_CHANGE: usize = 11;
 const TIMER_SLOT_COUNT: usize = 64;
 const NANOS_PER_MILLI: i64 = 1_000_000;
@@ -113,6 +114,22 @@ impl SelectState {
     /// 스킨이 입력을 받기 시작했는지(`#STARTINPUT`이 지났는지).
     pub fn accepts_input(&self) -> bool {
         self.timers_ns[TIMER_STARTINPUT].is_some()
+    }
+
+    /// 씬이 시작한 뒤 지난 시간(ms).
+    pub fn scene_elapsed_ms(&self, now_ns: i64) -> i64 {
+        (now_ns - self.scene_start_ns).div_euclid(NANOS_PER_MILLI)
+    }
+
+    /// 페이드아웃 타이머(2)를 켠다. 이미 켜져 있으면 시작 시각을 바꾸지 않는다.
+    pub fn start_fadeout(&mut self, now_ns: i64) {
+        self.timers_ns[TIMER_FADEOUT].get_or_insert(now_ns);
+    }
+
+    /// 페이드아웃을 시작한 뒤 지난 시간(ms). 시작하지 않았으면 `None`.
+    pub fn fadeout_elapsed_ms(&self, now_ns: i64) -> Option<i64> {
+        self.timers_ns[TIMER_FADEOUT]
+            .map(|started_ns| (now_ns - started_ns).div_euclid(NANOS_PER_MILLI))
     }
 }
 

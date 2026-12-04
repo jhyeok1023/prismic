@@ -9,7 +9,6 @@ mod schedule;
 mod stream;
 mod video;
 
-use std::num::NonZero;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -236,8 +235,9 @@ fn image_asset(image: BgaImage, usage: Usage) -> BgaAsset {
 
 /// 이미지 후보를 차례로 시도한다. 이미지 계획이 아니면 `None`이다.
 fn decode_in_parallel(plans: &[Plan]) -> Vec<Option<Result<BgaImage, String>>> {
+    // 곡을 읽는 동안에도 결정 화면을 그려야 하므로 렌더 스레드 몫으로 코어 하나를 남긴다.
     let worker_count = std::thread::available_parallelism()
-        .map_or(1, NonZero::get)
+        .map_or(1, |count| count.get().saturating_sub(1))
         .min(plans.len())
         .max(1);
     let next_index = AtomicUsize::new(0);

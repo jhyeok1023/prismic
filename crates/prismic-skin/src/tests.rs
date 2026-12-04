@@ -645,3 +645,36 @@ fn lr2_font_glyphs_point_at_appended_textures() {
     assert_eq!(select.images[1].as_ref().unwrap().width, 64);
     assert!(!font.glyphs.contains_key(&'B'));
 }
+
+#[test]
+fn decide_skin_reads_scene_times_and_rejects_other_types() {
+    let skin = TempSkin::new();
+    skin.write_cim("bg.cim", 4, 4);
+    let path = skin.write(
+        "decide.lr2skin",
+        b"#INFORMATION,6,Decide,maker\n#RESOLUTION,2\n\
+          #STARTINPUT,500\n#SCENETIME,2500\n#FADEOUT,400\n\
+          #IMAGE,.\\LR2files\\Theme\\T\\bg.cim\n\
+          #SRC_IMAGE,0,0,0,0,-1,-1,1,1,0,0\n\
+          #DST_IMAGE,0,0,0,0,1920,1080,0,255,255,255,255\n",
+    );
+    let decide = load_decide_skin(&path, &skin.skins_root(), &SkinSettings::default()).unwrap();
+    assert_eq!(
+        (
+            decide.scene_times.start_input_ms,
+            decide.scene_times.scene_ms,
+            decide.scene_times.fade_out_ms
+        ),
+        (500, 2500, 400)
+    );
+    assert_eq!(decide.objects.len(), 1);
+
+    let select = skin.write("select.lr2skin", SELECT_HEADER.as_bytes());
+    assert!(matches!(
+        load_decide_skin(&select, &skin.skins_root(), &SkinSettings::default()),
+        Err(SkinError::WrongSkinType {
+            expected: DECIDE_SKIN_TYPE,
+            found: MUSIC_SELECT_SKIN_TYPE
+        })
+    ));
+}

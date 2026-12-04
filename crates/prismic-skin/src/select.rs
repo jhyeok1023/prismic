@@ -243,6 +243,7 @@ impl Assembler<'_> {
             | "BAR_AVAILABLE" => {}
             "STARTINPUT" => self.scene_times.start_input_ms = line.int(1),
             "FADEOUT" => self.scene_times.fade_out_ms = line.int(1),
+            "SCENETIME" => self.scene_times.scene_ms = line.int(1),
             "IMAGE" => self.images.push(line, self.resolver),
             "LR2FONT" => self.add_font(line),
             "SRC_IMAGE" => self.add_image(line),

@@ -106,6 +106,8 @@ pub struct SceneTimes {
     pub play_start_ms: i32,
     pub fade_out_ms: i32,
     pub close_ms: i32,
+    /// `#SCENETIME`. 결정 화면이 페이드아웃을 시작하는 씬 시각이다.
+    pub scene_ms: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

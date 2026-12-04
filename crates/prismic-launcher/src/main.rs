@@ -224,11 +224,14 @@ impl Launcher {
     }
 
     /// 테마를 바꾸면 화면마다 그 테마의 첫 스킨을 고른다. 그 화면의 스킨이 테마에 없으면 비운다.
+    /// 같은 테마를 다시 고르면 빈 화면만 채운다.
     fn select_theme(&mut self, theme: String) {
         let SkinList::Ready(skins) = &self.skins else {
             return;
         };
         if self.config.skin.theme.as_ref() == Some(&theme) {
+            // 이미 고른 테마여도 새로 생긴 화면(결정 화면 등)의 빈 칸은 그 테마로 채운다.
+            self.fill_empty_screens();
             return;
         }
         let firsts: Vec<(Screen, Option<PathBuf>)> = Screen::ALL
@@ -642,6 +645,7 @@ fn screen_skin(config: &Config, screen: Screen) -> &ScreenSkin {
     match screen {
         Screen::Play => &config.skin.play,
         Screen::Select => &config.skin.select,
+        Screen::Decide => &config.skin.decide,
     }
 }
 
@@ -649,6 +653,7 @@ fn screen_skin_mut(config: &mut Config, screen: Screen) -> &mut ScreenSkin {
     match screen {
         Screen::Play => &mut config.skin.play,
         Screen::Select => &mut config.skin.select,
+        Screen::Decide => &mut config.skin.decide,
     }
 }
 

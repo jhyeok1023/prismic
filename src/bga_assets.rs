@@ -63,43 +63,58 @@ fn print_summary(result: &BgaLoadResult, load_sec: f64) {
     );
 }
 
-/// `images`(스킨 이미지가 이미 들어 있음) 뒤에 BGA 이미지를 붙이고, 동영상마다 스트리밍 텍스처 크기를 넣는다.
-/// 스트리밍 텍스처의 이미지 인덱스는 정적 이미지를 모두 붙인 뒤에 정해진다.
-pub(crate) fn append<'a>(
-    assets: &'a [BgaAsset],
+/// BGA가 쓰는 정적 이미지 하나. 업로드를 여러 프레임에 나누므로 빌린 이미지 대신 위치만 들고 있는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BgaImageRef {
+    Blank,
+    /// `assets` 인덱스.
+    Opaque(usize),
+    BlackTransparent(usize),
+}
+
+/// GPU 이미지 목록에서 `first_image`부터 BGA 이미지를 놓을 자리를 정하고, 동영상마다 스트리밍 텍스처 크기를 넣는다.
+/// 돌려주는 `Vec`의 `i`번째가 이미지 `first_image + i`다. 스트리밍 텍스처의 이미지 인덱스는
+/// 정적 이미지(`first_image + 돌려준 개수`) 뒤라고 보고 정한다.
+pub(crate) fn layout(
+    assets: &[BgaAsset],
     video_slot_count: usize,
-    images: &mut Vec<Option<ImageRgba8<'a>>>,
+    first_image: usize,
     streaming_sizes_px: &mut Vec<[u32; 2]>,
-) -> BgaLayout {
-    let blank = push_blank(images);
-    let mut push = |image: &'a BgaImage| {
-        images.push(Some(ImageRgba8 {
-            width: image.width,
-            height: image.height,
-            rgba: &image.rgba,
-        }));
+) -> (BgaLayout, Vec<BgaImageRef>) {
+    let mut refs = vec![BgaImageRef::Blank];
+    let blank = BgaTexture {
+        image: first_image,
+        width_px: 1,
+        height_px: 1,
+    };
+    let mut push = |reference: BgaImageRef, image: &BgaImage| {
+        refs.push(reference);
         BgaTexture {
-            image: images.len() - 1,
+            image: first_image + refs.len() - 1,
             width_px: image.width,
             height_px: image.height,
         }
     };
-    let mut push_image = |image: &'a Option<BgaImage>| image.as_ref().map(&mut push);
     let mut sources: Vec<BgaSource> = assets
         .iter()
-        .map(|asset| match asset {
+        .enumerate()
+        .map(|(index, asset)| match asset {
             BgaAsset::Missing | BgaAsset::Video { .. } => BgaSource::Missing,
             BgaAsset::Image {
                 opaque,
                 black_transparent,
             } => BgaSource::Image {
-                opaque: push_image(opaque),
-                black_transparent: push_image(black_transparent),
+                opaque: opaque
+                    .as_ref()
+                    .map(|image| push(BgaImageRef::Opaque(index), image)),
+                black_transparent: black_transparent
+                    .as_ref()
+                    .map(|image| push(BgaImageRef::BlackTransparent(index), image)),
             },
         })
         .collect();
 
-    let first_streaming_image = images.len();
+    let first_streaming_image = first_image + refs.len();
     let mut upload_slots = vec![None; video_slot_count];
     for (source, asset) in sources.iter_mut().zip(assets) {
         let BgaAsset::Video { slot, info } = asset else {
@@ -119,22 +134,38 @@ pub(crate) fn append<'a>(
             },
         };
     }
-    BgaLayout {
+    let layout = BgaLayout {
         sources,
         blank,
         upload_slots,
-    }
+    };
+    (layout, refs)
 }
 
-fn push_blank(images: &mut Vec<Option<ImageRgba8<'_>>>) -> BgaTexture {
-    images.push(Some(ImageRgba8 {
-        width: 1,
-        height: 1,
-        rgba: &BLANK_RGBA,
-    }));
-    BgaTexture {
-        image: images.len() - 1,
-        width_px: 1,
-        height_px: 1,
-    }
+/// `layout`이 정한 자리의 이미지.
+pub(crate) fn image(assets: &[BgaAsset], reference: BgaImageRef) -> Option<ImageRgba8<'_>> {
+    let image = match reference {
+        BgaImageRef::Blank => {
+            return Some(ImageRgba8 {
+                width: 1,
+                height: 1,
+                rgba: &BLANK_RGBA,
+            });
+        }
+        BgaImageRef::Opaque(index) => match assets.get(index)? {
+            BgaAsset::Image { opaque, .. } => opaque.as_ref()?,
+            _ => return None,
+        },
+        BgaImageRef::BlackTransparent(index) => match assets.get(index)? {
+            BgaAsset::Image {
+                black_transparent, ..
+            } => black_transparent.as_ref()?,
+            _ => return None,
+        },
+    };
+    Some(ImageRgba8 {
+        width: image.width,
+        height: image.height,
+        rgba: &image.rgba,
+    })
 }
