@@ -19,8 +19,8 @@ use resolve::DirectoryIndex;
 pub use clock::ClockSnapshot;
 pub use command::MixerCommand;
 pub use mixer::{
-    MixerConfig, MixerControl, MixerCounters, MixerRender, TimelineEvent, chart_ns_from_frame,
-    create_mixer, frame_from_chart_ns,
+    MixerConfig, MixerControl, MixerCounters, MixerInput, MixerRender, TimelineEvent,
+    chart_ns_from_frame, create_mixer, frame_from_chart_ns,
 };
 pub use tuning::{
     DEFAULT_VOICE_COUNT, INPUT_SCHEDULE_DELAY_NS, MAX_VOICE_COUNT, MIN_VOICE_COUNT,

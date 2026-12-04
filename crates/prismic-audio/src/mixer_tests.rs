@@ -38,7 +38,7 @@ fn timeline_event_starts_at_exact_frame() {
         frame: 3,
         keysound: 0,
     }];
-    let (mut control, mut render) =
+    let (mut control, _input, mut render) =
         create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), timeline);
     control.send(MixerCommand::StartTimeline {
         chart_zero_frame: 2,
@@ -53,7 +53,8 @@ fn timeline_event_starts_at_exact_frame() {
 #[test]
 fn mono_goes_to_both_channels_and_stereo_keeps_sides() {
     let sounds = vec![mono(&[0.5]), stereo(&[0.125, -0.125])];
-    let (mut control, mut render) = create_mixer(MixerConfig::default(), bank(sounds), Vec::new());
+    let (mut control, _input, mut render) =
+        create_mixer(MixerConfig::default(), bank(sounds), Vec::new());
     control.send(MixerCommand::PlayAt {
         keysound: 0,
         frame: 0,
@@ -69,7 +70,8 @@ fn mono_goes_to_both_channels_and_stereo_keeps_sides() {
 #[test]
 fn output_is_clamped() {
     let sounds = vec![mono(&[0.75]), mono(&[0.75])];
-    let (mut control, mut render) = create_mixer(MixerConfig::default(), bank(sounds), Vec::new());
+    let (mut control, _input, mut render) =
+        create_mixer(MixerConfig::default(), bank(sounds), Vec::new());
     for keysound in 0..2 {
         control.send(MixerCommand::PlayAt { keysound, frame: 0 });
     }
@@ -88,7 +90,7 @@ fn retrigger_cuts_previous_voice_at_new_start_frame() {
             keysound: 0,
         },
     ];
-    let (mut control, mut render) =
+    let (mut control, _input, mut render) =
         create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), timeline);
     control.send(MixerCommand::StartTimeline {
         chart_zero_frame: 0,
@@ -103,7 +105,7 @@ fn retrigger_cuts_previous_voice_at_new_start_frame() {
 
 #[test]
 fn different_keysounds_overlap() {
-    let (mut control, mut render) = create_mixer(
+    let (mut control, _input, mut render) = create_mixer(
         MixerConfig::default(),
         bank(vec![mono(&ONE), mono(&ONE)]),
         Vec::new(),
@@ -125,7 +127,7 @@ fn oldest_voice_is_stolen_when_pool_is_full() {
     let long = vec![0.0; 100];
     let mut sounds: Vec<Keysound> = (0..MIN_VOICE_COUNT).map(|_| mono(&long)).collect();
     sounds.push(mono(&[0.5; 100]));
-    let (mut control, mut render) =
+    let (mut control, _input, mut render) =
         create_mixer(MixerConfig::new(MIN_VOICE_COUNT), bank(sounds), Vec::new());
     for keysound in 0..=MIN_VOICE_COUNT as u16 {
         control.send(MixerCommand::PlayAt { keysound, frame: 0 });
@@ -144,7 +146,7 @@ fn invalid_voice_count_falls_back_to_default() {
 
 #[test]
 fn full_queue_drops_and_counts() {
-    let (mut control, _render) =
+    let (mut control, _input, _render) =
         create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), Vec::new());
     let mut accepted = 0;
     for _ in 0..2000 {
@@ -158,7 +160,7 @@ fn full_queue_drops_and_counts() {
 
 #[test]
 fn late_play_starts_at_cycle_start_and_is_counted() {
-    let (mut control, mut render) =
+    let (mut control, _input, mut render) =
         create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), Vec::new());
     render_frames(&mut render, 8);
     control.send(MixerCommand::PlayAt {
@@ -172,7 +174,7 @@ fn late_play_starts_at_cycle_start_and_is_counted() {
 
 #[test]
 fn future_play_waits_for_its_frame() {
-    let (mut control, mut render) =
+    let (mut control, _input, mut render) =
         create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), Vec::new());
     control.send(MixerCommand::PlayAt {
         keysound: 0,
@@ -194,7 +196,7 @@ fn start_skips_events_already_past_and_seek_moves_cursor() {
             keysound: 0,
         })
         .collect();
-    let (mut control, mut render) =
+    let (mut control, _input, mut render) =
         create_mixer(MixerConfig::default(), bank(vec![mono(&[0.5])]), timeline);
     render_frames(&mut render, 15);
     // 차트 0이 프레임 0이었다고 하면 0, 10은 이미 지났다.
@@ -216,7 +218,7 @@ fn stop_timeline_halts_events() {
         frame: 5,
         keysound: 0,
     }];
-    let (mut control, mut render) =
+    let (mut control, _input, mut render) =
         create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), timeline);
     control.send(MixerCommand::StartTimeline {
         chart_zero_frame: 0,
@@ -238,9 +240,10 @@ fn chart_ns_to_frame_rounds_and_clamps() {
 
 #[test]
 fn clock_snapshot_round_trips_and_extrapolates() {
-    let (mut control, render) =
+    let (control, input, render) =
         create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), Vec::new());
     assert_eq!(control.clock(), None);
+    assert_eq!(input.clock(), None);
     render.publish_clock(48_000, 2_000_000_000);
     let clock = control.clock().expect("게시했다");
     assert_eq!(
@@ -253,14 +256,26 @@ fn clock_snapshot_round_trips_and_extrapolates() {
     assert_eq!(clock.frame_at(3_000_000_000), 96_000);
     assert_eq!(clock.frame_at(0), 0);
 
-    control.play_for_input(0, 2_000_000_000);
-    let expected_frame = clock.frame_at(2_000_000_000 + INPUT_SCHEDULE_DELAY_NS);
-    assert_eq!(expected_frame, 48_000 + 528);
+    assert_eq!(input.clock(), Some(clock));
 }
 
 #[test]
-fn input_schedule_delay_is_quantum_plus_one_frame_at_120hz() {
-    assert_eq!(INPUT_SCHEDULE_DELAY_NS, 2_666_666 + 8_333_333);
+fn input_play_starts_schedule_delay_after_input_time() {
+    let (control, mut input, mut render) =
+        create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), Vec::new());
+    let input_ns = 2_000_000_000;
+    render.publish_clock(0, input_ns);
+    assert!(input.play_for_input(0, input_ns));
+    let out = render_frames(&mut render, 1_000);
+    let first_sound = left(&out).iter().position(|&sample| sample != 0.0);
+    // 128프레임(한 사이클) + 48프레임(1ms 여유).
+    assert_eq!(first_sound, Some(128 + 48));
+    assert_eq!(control.counters().late_plays, 0);
+}
+
+#[test]
+fn input_schedule_delay_is_quantum_plus_wake_margin() {
+    assert_eq!(INPUT_SCHEDULE_DELAY_NS, 2_666_666 + 1_000_000);
 }
 
 #[test]

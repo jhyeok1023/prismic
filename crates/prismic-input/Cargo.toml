@@ -1,0 +1,11 @@
+[package]
+name = "prismic-input"
+version = "0.1.0"
+edition = "2024"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+prismic-bms = { path = "../prismic-bms" }
+input-linux = "0.7"
+libc = "0.2"
+log = "0.4"
+rustix = { version = "1", features = ["event", "fs"] }

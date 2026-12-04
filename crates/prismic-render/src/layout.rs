@@ -1,4 +1,4 @@
-use prismic_bms::{Lane, Note, NoteKind};
+use prismic_bms::{Note, NoteKind};
 use prismic_skin::{LANE_COUNT, LaneSprites, PlaySkin, Source};
 
 /// 사각형 하나를 그리는 데 필요한 값. GPU 정점 버퍼에 그대로 올라가므로 필드 순서와 `repr(C)`를 바꾸지 않는다.
@@ -202,6 +202,18 @@ impl LaneLayout {
     }
 }
 
+/// 노트 하나의 판정 진행 상태. 지뢰는 판정하지 않으므로 상태와 상관없이 시각이 지나면 사라진다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NoteProgress {
+    /// 아직 판정하지 않았다. 판정 시각이 지나도 판정선 아래로 계속 내려간다.
+    #[default]
+    Pending,
+    /// CN 시작을 쳤고 누르고 있다. 시작 노트를 판정선에 붙여 그린다.
+    Holding,
+    /// 판정이 끝나 화면에서 지운다.
+    Done,
+}
+
 /// 차트의 노트를 스킨 레인에 배치한다. 지나간 노트의 위치를 기억하므로 시각은 앞으로만 가야 한다.
 #[derive(Debug, Clone)]
 pub struct NoteLayout {
@@ -221,32 +233,35 @@ impl NoteLayout {
     }
 
     /// `notes`는 `Chart::notes`(시각순)이고 매 프레임 같은 슬라이스여야 한다.
+    /// `progress`는 `notes`와 길이가 같고, 한 번 `Done`이 된 노트는 다시 돌아가면 안 된다.
     /// `now_ns`는 디스플레이 오프셋을 더한 차트 시각, `current_beat`는 그 시각의 스크롤 위치다.
-    /// 아직 판정이 없어서 노트는 판정 시각에 사라지고, 롱노트는 시작 시각부터 끝 시각까지 판정선에 붙어 있는다.
     pub fn layout(
         &mut self,
         notes: &[Note],
+        progress: &[NoteProgress],
         now_ns: i64,
         current_beat: f64,
         animation_ms: i64,
         out: &mut SpriteList,
     ) {
+        debug_assert_eq!(notes.len(), progress.len());
         while let Some(note) = notes.get(self.first_unfinished)
-            && note_finish_ns(note) <= now_ns
+            && is_finished(note, progress[self.first_unfinished], now_ns)
         {
             self.first_unfinished += 1;
         }
 
-        for note in &notes[self.first_unfinished.min(notes.len())..] {
+        let start = self.first_unfinished.min(notes.len());
+        for (note, &note_progress) in notes[start..].iter().zip(&progress[start..]) {
             let beats_ahead = note.beat - current_beat;
             if beats_ahead > self.visible_beats {
                 // 노트는 시각순이고 시각이 늦을수록 beat도 크므로 이 뒤도 모두 레인 위쪽 밖이다.
                 break;
             }
-            if note_finish_ns(note) <= now_ns {
+            if is_finished(note, note_progress, now_ns) {
                 continue;
             }
-            let Some(lane) = &self.lanes[lane_index(note.lane)] else {
+            let Some(lane) = &self.lanes[note.lane.index()] else {
                 continue;
             };
             let bottom_y_px = lane.bottom_y_px(beats_ahead, self.visible_beats);
@@ -254,7 +269,7 @@ impl NoteLayout {
                 NoteKind::Normal => lane.push_note(lane.note, bottom_y_px, animation_ms, out),
                 NoteKind::Mine { .. } => lane.push_note(lane.mine, bottom_y_px, animation_ms, out),
                 NoteKind::Long { end_beat, .. } => {
-                    let start_bottom_y_px = if note.time_ns <= now_ns {
+                    let start_bottom_y_px = if note_progress == NoteProgress::Holding {
                         lane.judge_y_px
                     } else {
                         bottom_y_px
@@ -302,23 +317,11 @@ impl NoteLayout {
     }
 }
 
-fn note_finish_ns(note: &Note) -> i64 {
+/// 판정한 노트는 지운다(IIDX: BAD 창 안에서 누르면 노트가 지워진다).
+/// 근거: https://iidx.org/compendium/gauges_and_timing (Timing Windows)
+fn is_finished(note: &Note, progress: NoteProgress, now_ns: i64) -> bool {
     match note.kind {
-        NoteKind::Long { end_time_ns, .. } => end_time_ns,
-        NoteKind::Normal | NoteKind::Mine { .. } => note.time_ns,
-    }
-}
-
-/// `PlaySkin::lanes`는 0번이 스크래치, 1~7번이 건반이다.
-fn lane_index(lane: Lane) -> usize {
-    match lane {
-        Lane::Scratch => 0,
-        Lane::Key1 => 1,
-        Lane::Key2 => 2,
-        Lane::Key3 => 3,
-        Lane::Key4 => 4,
-        Lane::Key5 => 5,
-        Lane::Key6 => 6,
-        Lane::Key7 => 7,
+        NoteKind::Mine { .. } => note.time_ns <= now_ns,
+        NoteKind::Normal | NoteKind::Long { .. } => progress == NoteProgress::Done,
     }
 }

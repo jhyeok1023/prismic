@@ -44,10 +44,9 @@
 - BMS 플레이어(LR2, beatoraja)의 관례와 IIDX 동작이 다르면 IIDX를 따른다.
 - IIDX에 없는 BMS 기능(지뢰 노트 등)만 BMS 플레이어 관례를 따른다.
 - IIDX 판정 윈도우 같은 수치는 공식 자료가 없다. 실측 자료를 근거로 쓰고, 그 출처를 주석에 적는다.
-- 아래 항목은 아직 정하지 않았다. 구현하기 전에 사용자에게 확인한다.
-  - BMS의 `#RANK`·`#DEFEXRANK`(판정 폭)와 `#TOTAL`(게이지 회복량)을 반영할지, IIDX 고정값을 쓸지
-  - `#LNTYPE 1`·`#LNOBJ` 롱노트를 CN과 HCN 중 무엇으로 처리할지
-  - 스크래치 레인 롱노트를 BSS로 처리할지
+- 판정 폭은 IIDX 고정값을 쓰고 `#RANK`·`#DEFEXRANK`는 무시한다. 게이지 회복량은 `#TOTAL`로 정한다.
+- `#LNTYPE 1`·`#LNOBJ` 롱노트는 CN으로 처리한다. 스크래치 레인 롱노트도 CN이다(BSS 아님).
+- IIDX 자료가 없는 판정 세부 규칙(공POOR 범위, 판정 대상 노트 선택, 빈 곳을 누를 때 키음)은 beatoraja 관례를 따르고 해당 위치를 주석에 링크한다.
 
 ## 설계 결정
 
@@ -61,18 +60,19 @@
 - `#RANDOM`은 자체 구현한 SplitMix64로 뽑는다. 같은 입력과 같은 시드면 모든 플랫폼에서 같은 차트가 나와야 한다(리플레이). 알고리즘, 상수, 난수를 뽑는 순서를 바꾸지 않는다.
 - 로드 결과가 `HashMap` 순회 순서에 영향을 받으면 안 된다.
 - 차트 변환과 판정 로직은 SDL3와 오디오 출력 코드에 의존하지 않는다. 창 없이 테스트할 수 있어야 한다.
-- 창, 입력, 렌더링은 SDL3를 사용한다.
+- 창과 렌더링은 SDL3를 사용한다. Linux 입력은 `prismic-input`이 evdev(`input-linux`)로 받고, 장치 클럭을 CLOCK_MONOTONIC으로 바꾼다. Windows 입력은 정하지 않았다(docs/adr/0002-evdev-input-thread.md).
+- 판정(`prismic-judge`)은 입력 스레드에서 한다. 입력을 받는 즉시 판정하고 입력 전용 SPSC 큐(`MixerInput`)로 키음을 예약한다. 판정 결과(`JudgeEvent`)는 SPSC 큐로 메인 스레드에 보낸다. 메인(렌더) 스레드에서 판정하지 않는다.
 - Linux 오디오 출력은 `prismic-pipewire` 크레이트에서 PipeWire를 직접 호출한다(SDL3 오디오를 거치지 않는다). 곡마다 스트림을 만들고 파괴하며, `node.latency`로 `REQUESTED_QUANTUM_FRAMES`/48000을 요청한다. Windows 출력 백엔드는 정하지 않았다. 믹서와 명령 큐는 백엔드에 의존하지 않는다.
 - 키음 믹싱은 직접 구현한다.
 - 믹서 샘플레이트는 48kHz 고정(`MIXER_SAMPLE_RATE_HZ`)이다. 장치 레이트가 다르면 출력 쪽(PipeWire) 변환에 맡긴다.
 - 키음은 로드 때 디코딩·리샘플링(48kHz)·채널 정리(모노는 모노, 3채널 이상은 스테레오 다운믹스)를 마치고 f32 인터리브로 들고 있는다. 플레이 중에는 디코딩·리샘플링하지 않는다.
-- 믹서 출력 콜백에서는 락·할당·해제를 하지 않는다. 게임 스레드 → 콜백 명령은 `rtrb` SPSC 큐로 보내고, 명령은 `Copy` 고정 크기 enum이며 키음은 인덱스로만 참조한다(Arc/Box/Vec 금지). 큐가 가득 차면 버리고 드롭 카운터를 올린다.
+- 믹서 출력 콜백에서는 락·할당·해제를 하지 않는다. 게임 스레드와 입력 스레드 → 콜백 명령은 스레드마다 따로 둔 `rtrb` SPSC 큐로 보내고, 명령은 `Copy` 고정 크기 enum이며 키음은 인덱스로만 참조한다(Arc/Box/Vec 금지). 큐가 가득 차면 버리고 드롭 카운터를 올린다.
 - 같은 키음 ID가 다시 시작되면 이전 보이스를 새 시작 프레임에서 끊는다. BGM과 건반을 구분하지 않는다. IIDX 자료를 찾지 못해 beatoraja(`AbstractAudioDriver.play0`) 관례를 따른 것이다.
 - 보이스 풀은 시작 시 고정 크기로 할당한다(기본 256, 32~1024). 가득 차면 가장 오래된 보이스를 교체하고 카운터를 올린다.
 - BGM·오토플레이처럼 미리 정해진 재생은 곡 시작 전에 정렬된 타임라인으로 믹서에 넘긴다. 실제 플레이 타임라인에는 BGM만 넣고, 놓친 노트의 키음은 재생하지 않는다. 타임라인과 믹서 상태는 콜백이 아닌 스레드에서 해제한다.
 - 출력 백엔드는 매 사이클 "믹서 프레임 F가 들리는 CLOCK_MONOTONIC ns"를 게시한다. 입력 시각(MONOTONIC ns)은 이 스냅샷으로 프레임으로 바꾸고, 입력 키음은 `INPUT_SCHEDULE_DELAY_NS` 뒤 프레임에 샘플 단위로 예약한다. 판정도 같은 스냅샷을 쓴다. 믹서와 시계는 입력 출처(SDL, evdev)를 모른다.
 - Linux는 Wayland만 지원한다. SDL 비디오 드라이버를 `wayland`로 고정하고 X11/XWayland 폴백은 막는다(실패하면 에러로 종료).
-- SDL 입력 타임스탬프 → MONOTONIC 변환 오프셋 K(`MONOTONIC 지금 − event.timestamp`)는 최근 N개 이벤트의 최솟값 필터로 추정하고, 변화량을 경과 시간 × 500ppm으로 제한한다. 곡 시작 전부터 추정하고 곡 시작 때 초기화하지 않는다. RAW↔MONOTONIC을 매 프레임 다시 재지 않는다. 근거: SDL 3.4.x `Wayland_AdjustEventTimestampBase`는 오프셋을 첫 이벤트에서 한 번 정하고 미래 쪽으로만 깎으므로 이벤트 시각은 대체로 컴포지터 MONOTONIC을 따른다. KWin은 input-timestamps 미지원이라 입력 해상도는 1ms로 본다.
+- (SDL 입력을 쓸 때) SDL 입력 타임스탬프 → MONOTONIC 변환 오프셋 K(`MONOTONIC 지금 − event.timestamp`)는 최근 N개 이벤트의 최솟값 필터로 추정하고, 변화량을 경과 시간 × 500ppm으로 제한한다. 곡 시작 전부터 추정하고 곡 시작 때 초기화하지 않는다. RAW↔MONOTONIC을 매 프레임 다시 재지 않는다. 근거: SDL 3.4.x `Wayland_AdjustEventTimestampBase`는 오프셋을 첫 이벤트에서 한 번 정하고 미래 쪽으로만 깎으므로 이벤트 시각은 대체로 컴포지터 MONOTONIC을 따른다. KWin은 input-timestamps 미지원이라 입력 해상도는 1ms로 본다.
 - 판정 기준 시각은 믹서가 출력한 샘플 수에서 계산한다. 프레임 간격(`SDL_GetTicks` 차이 등)을 누적해서 쓰지 않는다.
 - 판정 윈도우 같은 조정값은 판정 계산 코드에 숫자로 쓰지 않는다.
 - 렌더링은 `prismic-gpu`가 SDL_GPU를 sdl3-sys로 직접 호출해서 한다(Vulkan 고정, 셰이더는 SPIR-V). `sdl3` 크레이트의 GPU 래퍼는 매 프레임 할당하고 `SDL_SetGPUAllowedFramesInFlight`가 없어서 쓰지 않는다(docs/adr/0001-sdl-gpu-ffi-crate.md). 셰이더는 GLSL 원본과 `glslc`로 만든 `.spv`를 같이 커밋한다(`crates/prismic-gpu/shaders/compile.sh`).

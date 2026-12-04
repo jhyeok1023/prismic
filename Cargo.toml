@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/prismic-audio", "crates/prismic-bms", "crates/prismic-gpu", "crates/prismic-pipewire", "crates/prismic-render", "crates/prismic-skin"]
+members = ["crates/prismic-audio", "crates/prismic-bms", "crates/prismic-gpu", "crates/prismic-input", "crates/prismic-judge", "crates/prismic-pipewire", "crates/prismic-render", "crates/prismic-skin"]
 
 [package]
 name = "prismic"
@@ -17,4 +17,7 @@ env_logger = "0.11"
 log = "0.4"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+prismic-input = { path = "crates/prismic-input" }
+prismic-judge = { path = "crates/prismic-judge" }
 prismic-pipewire = { path = "crates/prismic-pipewire" }
+rtrb = "0.4"

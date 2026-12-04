@@ -13,6 +13,26 @@ pub enum Lane {
     Key7,
 }
 
+impl Lane {
+    pub const COUNT: usize = 8;
+    /// `index()` 순서(화면 왼쪽부터)다.
+    pub const ALL: [Lane; Lane::COUNT] = [
+        Lane::Scratch,
+        Lane::Key1,
+        Lane::Key2,
+        Lane::Key3,
+        Lane::Key4,
+        Lane::Key5,
+        Lane::Key6,
+        Lane::Key7,
+    ];
+
+    /// `0..Lane::COUNT`. 스크래치가 0이다.
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+}
+
 /// `Chart::keysound_paths`의 인덱스.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct KeysoundId(pub u16);

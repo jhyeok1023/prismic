@@ -168,7 +168,7 @@ fn note_bottom_sits_on_judge_line_and_moves_up_with_beats_ahead() {
     let notes = [note(1.0, 2.0, NoteKind::Normal)];
     let mut sprites = SpriteList::with_capacity(8);
 
-    layout.layout(&notes, 0, 1.0, 0, &mut sprites);
+    layout.layout(&notes, &[NoteProgress::Pending], 0, 1.0, 0, &mut sprites);
     let [instance] = sprites.instances() else {
         panic!("expected one sprite, got {:?}", sprites.instances());
     };
@@ -187,7 +187,7 @@ fn note_bottom_sits_on_judge_line_and_moves_up_with_beats_ahead() {
 }
 
 #[test]
-fn notes_beyond_lane_top_and_passed_notes_are_skipped() {
+fn notes_beyond_lane_top_and_judged_notes_are_skipped() {
     let skin = skin();
     let mut layout = NoteLayout::new(&skin, VISIBLE_BEATS);
     let notes = [
@@ -197,7 +197,19 @@ fn notes_beyond_lane_top_and_passed_notes_are_skipped() {
     ];
     let mut sprites = SpriteList::with_capacity(8);
 
-    layout.layout(&notes, NANOS_PER_SECOND / 2, 1.0, 0, &mut sprites);
+    let progress = [
+        NoteProgress::Done,
+        NoteProgress::Pending,
+        NoteProgress::Pending,
+    ];
+    layout.layout(
+        &notes,
+        &progress,
+        NANOS_PER_SECOND / 2,
+        1.0,
+        0,
+        &mut sprites,
+    );
     let [mine] = sprites.instances() else {
         panic!("expected only the mine, got {:?}", sprites.instances());
     };
@@ -219,7 +231,14 @@ fn held_long_note_pins_start_to_judge_line_and_stretches_body() {
     )];
     let mut sprites = SpriteList::with_capacity(8);
 
-    layout.layout(&notes, NANOS_PER_SECOND, 1.0, 0, &mut sprites);
+    layout.layout(
+        &notes,
+        &[NoteProgress::Holding],
+        NANOS_PER_SECOND,
+        1.0,
+        0,
+        &mut sprites,
+    );
     let [body, start, end] = sprites.instances() else {
         panic!("expected body, start, end; got {:?}", sprites.instances());
     };
@@ -238,8 +257,40 @@ fn held_long_note_pins_start_to_judge_line_and_stretches_body() {
     );
 
     sprites.clear();
-    layout.layout(&notes, 2 * NANOS_PER_SECOND, 2.0, 0, &mut sprites);
+    layout.layout(
+        &notes,
+        &[NoteProgress::Done],
+        2 * NANOS_PER_SECOND,
+        2.0,
+        0,
+        &mut sprites,
+    );
     assert!(sprites.instances().is_empty());
+}
+
+#[test]
+fn pending_note_keeps_falling_below_judge_line() {
+    let skin = skin();
+    let mut layout = NoteLayout::new(&skin, VISIBLE_BEATS);
+    let notes = [note(0.5, 1.0, NoteKind::Normal)];
+    let mut sprites = SpriteList::with_capacity(8);
+
+    layout.layout(
+        &notes,
+        &[NoteProgress::Pending],
+        NANOS_PER_SECOND,
+        2.0,
+        0,
+        &mut sprites,
+    );
+    let [instance] = sprites.instances() else {
+        panic!("expected one sprite, got {:?}", sprites.instances());
+    };
+    // 1beat 지남 = 판정선 100px 아래.
+    assert_eq!(
+        instance.dst_px[1],
+        JUDGE_Y_PX + 100.0 - NOTE_HEIGHT_PX as f32
+    );
 }
 
 #[test]
@@ -256,7 +307,7 @@ fn animated_source_steps_through_cells() {
     let notes = [note(1.0, 2.0, NoteKind::Normal)];
     let mut sprites = SpriteList::with_capacity(8);
 
-    layout.layout(&notes, 0, 1.0, 60, &mut sprites);
+    layout.layout(&notes, &[NoteProgress::Pending], 0, 1.0, 60, &mut sprites);
     assert_eq!(sprites.instances()[0].uv[0], source_u0(20));
 }
 

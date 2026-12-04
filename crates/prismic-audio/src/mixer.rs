@@ -110,20 +110,24 @@ impl SharedState {
     }
 }
 
-/// 게임 스레드용 `MixerControl`과 출력 콜백용 `MixerRender`를 만든다. 필요한 버퍼는 여기서 모두 할당한다.
+/// 게임 스레드용 `MixerControl`, 입력 스레드용 `MixerInput`, 출력 콜백용 `MixerRender`를 만든다.
+/// 필요한 버퍼는 여기서 모두 할당한다.
 ///
 /// `timeline`은 `frame` 오름차순이어야 한다. `keysound`가 `bank` 범위 밖인 이벤트와 명령은 무시한다.
 pub fn create_mixer(
     config: MixerConfig,
     bank: Arc<KeysoundBank>,
     timeline: Vec<TimelineEvent>,
-) -> (MixerControl, MixerRender) {
+) -> (MixerControl, MixerInput, MixerRender) {
     debug_assert!(timeline.is_sorted_by_key(|event| event.frame));
     let (producer, consumer) = rtrb::RingBuffer::new(COMMAND_QUEUE_CAPACITY);
+    // SPSC 큐는 생산자가 하나여야 해서 입력 스레드용 큐를 따로 둔다.
+    let (input_producer, input_consumer) = rtrb::RingBuffer::new(COMMAND_QUEUE_CAPACITY);
     let shared = Arc::new(SharedState::default());
     let keysound_count = bank.sounds().len();
     let render = MixerRender {
         commands: consumer,
+        input_commands: input_consumer,
         shared: Arc::clone(&shared),
         bank,
         timeline,
@@ -137,9 +141,25 @@ pub fn create_mixer(
     };
     let control = MixerControl {
         commands: producer,
+        shared: Arc::clone(&shared),
+    };
+    let input = MixerInput {
+        commands: input_producer,
         shared,
     };
-    (control, render)
+    (control, input, render)
+}
+
+fn push_command(
+    commands: &mut rtrb::Producer<MixerCommand>,
+    shared: &SharedState,
+    command: MixerCommand,
+) -> bool {
+    if commands.push(command).is_ok() {
+        return true;
+    }
+    shared.dropped_commands.fetch_add(1, Ordering::Relaxed);
+    false
 }
 
 /// 게임 스레드에서 믹서를 조작하는 핸들.
@@ -151,20 +171,7 @@ pub struct MixerControl {
 impl MixerControl {
     /// 큐가 가득 차면 명령을 버리고 `false`를 돌려준다(`dropped_commands` 증가).
     pub fn send(&mut self, command: MixerCommand) -> bool {
-        if self.commands.push(command).is_ok() {
-            return true;
-        }
-        self.shared.dropped_commands.fetch_add(1, Ordering::Relaxed);
-        false
-    }
-
-    /// CLOCK_MONOTONIC `input_ns`에 들어온 입력의 키음을 `INPUT_SCHEDULE_DELAY_NS` 뒤 프레임에 예약한다.
-    /// 출력이 아직 시계를 게시하지 않았으면 바로 재생한다.
-    pub fn play_for_input(&mut self, keysound: u16, input_ns: i64) -> bool {
-        let frame = self.clock().map_or(0, |clock| {
-            clock.frame_at(input_ns.saturating_add(INPUT_SCHEDULE_DELAY_NS))
-        });
-        self.send(MixerCommand::PlayAt { keysound, frame })
+        push_command(&mut self.commands, &self.shared, command)
     }
 
     /// 출력이 첫 사이클을 처리하기 전에는 `None`이다.
@@ -185,6 +192,32 @@ impl MixerControl {
     pub fn is_finished(&self) -> bool {
         self.shared.timeline_state() == TimelineState::Finished
             && self.shared.busy_voices.load(Ordering::Acquire) == 0
+    }
+}
+
+/// 입력 스레드에서 입력 키음을 예약하는 핸들. 게임 스레드의 `MixerControl`과 따로 큐를 쓴다.
+pub struct MixerInput {
+    commands: rtrb::Producer<MixerCommand>,
+    shared: Arc<SharedState>,
+}
+
+impl MixerInput {
+    /// CLOCK_MONOTONIC `input_ns`에 들어온 입력의 키음을 `INPUT_SCHEDULE_DELAY_NS` 뒤 프레임에 예약한다.
+    /// 출력이 아직 시계를 게시하지 않았으면 바로 재생한다. 큐가 가득 차면 버리고 `false`를 돌려준다.
+    pub fn play_for_input(&mut self, keysound: u16, input_ns: i64) -> bool {
+        let frame = self.clock().map_or(0, |clock| {
+            clock.frame_at(input_ns.saturating_add(INPUT_SCHEDULE_DELAY_NS))
+        });
+        push_command(
+            &mut self.commands,
+            &self.shared,
+            MixerCommand::PlayAt { keysound, frame },
+        )
+    }
+
+    /// 출력이 첫 사이클을 처리하기 전에는 `None`이다.
+    pub fn clock(&self) -> Option<ClockSnapshot> {
+        self.shared.clock.read()
     }
 }
 
@@ -217,6 +250,7 @@ struct PendingPlay {
 /// 타임라인과 키음 뱅크 참조를 갖고 있으므로 콜백이 아닌 스레드에서 drop해야 한다.
 pub struct MixerRender {
     commands: rtrb::Consumer<MixerCommand>,
+    input_commands: rtrb::Consumer<MixerCommand>,
     shared: Arc<SharedState>,
     bank: Arc<KeysoundBank>,
     timeline: Vec<TimelineEvent>,
@@ -260,6 +294,9 @@ impl MixerRender {
         let cycle_end = cycle_start + (out.len() / OUTPUT_CHANNEL_COUNT) as u64;
 
         while let Ok(command) = self.commands.pop() {
+            self.apply(command, cycle_start);
+        }
+        while let Ok(command) = self.input_commands.pop() {
             self.apply(command, cycle_start);
         }
         self.start_due_voices(cycle_start, cycle_end);
