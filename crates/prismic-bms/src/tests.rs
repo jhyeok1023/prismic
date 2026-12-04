@@ -147,6 +147,35 @@ fn lnobj_marks_end_of_long_note() {
 }
 
 #[test]
+fn lntype1_keeps_end_keysound_only_when_it_differs_from_start() {
+    let chart = load("#LNTYPE 1\n#00151:0102\n#00152:0101\n");
+    let end_keysounds: Vec<_> = chart
+        .notes
+        .iter()
+        .filter_map(|note| match note.kind {
+            NoteKind::Long { end_keysound, .. } => Some((note.lane, end_keysound)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        end_keysounds,
+        vec![(Lane::Key1, Some(KeysoundId(1))), (Lane::Key2, None)]
+    );
+}
+
+#[test]
+fn lnobj_end_has_no_keysound() {
+    let chart = load("#WAVZZ end.wav\n#LNOBJ ZZ\n#00116:01ZZ\n");
+    assert!(matches!(
+        chart.notes[0].kind,
+        NoteKind::Long {
+            end_keysound: None,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn mine_keeps_raw_damage_and_has_no_keysound_without_wav00() {
     let chart = load("#00111:01\n#001D2:0AZZ\n");
     let mines: Vec<_> = chart

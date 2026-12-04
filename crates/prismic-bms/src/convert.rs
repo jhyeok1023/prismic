@@ -104,7 +104,15 @@ pub(crate) fn convert(raw: &RawChart, random_seed: u64) -> Result<Chart, LoadErr
                 continue;
             }
             match pending.take() {
-                Some(start) => notes.push(long_note(&timing, lane, start, (pos, id), keysound_of)),
+                // https://hitkey.bms.ms/cmds.htm#LNOBJ : 대부분의 구현은 끝 표시를 울리지 않는다.
+                // 근거: jbms-parser Section.makeTimeLines의 #LNOBJ 끝(`new LongNote(-2)`)
+                // https://github.com/exch-bms2/jbms-parser/blob/9c99046682a70bb8cb60c9fb7b7201beb88c4e3b/src/bms/model/Section.java#L371
+                Some((start, start_id)) => notes.push(long_note(
+                    &timing,
+                    lane,
+                    (start, keysound_of(start_id)),
+                    (pos, None),
+                )),
                 None => log::warn!(
                     "{lane:?}: #LNOBJ end note at {pos} has no preceding start note; dropping it"
                 ),
@@ -119,8 +127,19 @@ pub(crate) fn convert(raw: &RawChart, random_seed: u64) -> Result<Chart, LoadErr
         // https://hitkey.bms.ms/cmds.htm#LNTYPE-1 : 레인별로 위치순 두 개씩 묶으면 시작과 끝이 된다.
         // #LNOBJ 롱노트와 섞어 묶지 않는다. 둘이 겹칠 때의 우선순위는 hitkey도 정하지 않았다.
         let (pairs, unpaired) = objs.as_chunks::<2>();
-        for &[start, end] in pairs {
-            notes.push(long_note(&timing, lane, start, end, keysound_of));
+        for &[(start, start_id), (end, end_id)] in pairs {
+            let start_keysound = keysound_of(start_id);
+            // https://hitkey.bms.ms/cmds.htm#LNTYPE-1 은 끝 키음을 무시하지만, 끝 ID가 시작과 다르면 떼는 소리로
+            // 쓰는 확장(#KEYUP-SOUNDING-AT-ENDPOINT-OF-LNTYPE1)이 있다. 같은 ID를 끝에 다시 울리면
+            // 키음이 두 번 들리므로 다를 때만 남긴다. 근거: jbms-parser Section.makeTimeLines
+            // https://github.com/exch-bms2/jbms-parser/blob/9c99046682a70bb8cb60c9fb7b7201beb88c4e3b/src/bms/model/Section.java#L461
+            let end_keysound = keysound_of(end_id).filter(|&end| Some(end) != start_keysound);
+            notes.push(long_note(
+                &timing,
+                lane,
+                (start, start_keysound),
+                (end, end_keysound),
+            ));
         }
         if let [(start, _)] = unpaired {
             log::warn!("{lane:?}: long note starting at {start} has no end; dropping it");
@@ -153,19 +172,18 @@ pub(crate) fn convert(raw: &RawChart, random_seed: u64) -> Result<Chart, LoadErr
 fn long_note(
     timing: &TimingMap,
     lane: Lane,
-    (start, start_id): (Position, ObjId),
-    (end, end_id): (Position, ObjId),
-    keysound_of: impl Fn(ObjId) -> Option<KeysoundId>,
+    (start, keysound): (Position, Option<KeysoundId>),
+    (end, end_keysound): (Position, Option<KeysoundId>),
 ) -> Note {
     Note {
         lane,
         time_ns: timing.time_ns_of(start),
         beat: timing.beat_of(start),
-        keysound: keysound_of(start_id),
+        keysound,
         kind: NoteKind::Long {
             end_time_ns: timing.time_ns_of(end),
             end_beat: timing.beat_of(end),
-            end_keysound: keysound_of(end_id),
+            end_keysound,
         },
     }
 }

@@ -265,9 +265,17 @@ fn autoplay_timeline(chart: &Chart) -> Vec<TimelineEvent> {
         .bgm_events
         .iter()
         .map(|event| (event.time_ns, event.keysound));
-    let notes = chart.notes.iter().filter_map(|note| match note.kind {
-        NoteKind::Normal | NoteKind::Long { .. } => note.keysound.map(|id| (note.time_ns, id)),
-        NoteKind::Mine { .. } => None,
+    let notes = chart.notes.iter().flat_map(|note| {
+        let (start, end) = match note.kind {
+            NoteKind::Normal => (note.keysound, None),
+            NoteKind::Long {
+                end_time_ns,
+                end_keysound,
+                ..
+            } => (note.keysound, end_keysound.map(|id| (end_time_ns, id))),
+            NoteKind::Mine { .. } => (None, None),
+        };
+        start.map(|id| (note.time_ns, id)).into_iter().chain(end)
     });
     let mut timeline: Vec<TimelineEvent> = bgm
         .chain(notes)
