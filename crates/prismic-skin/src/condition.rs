@@ -13,6 +13,7 @@ const MAX_INCLUDE_DEPTH: usize = 16;
 pub(crate) struct OpTable {
     pub(crate) custom: BTreeMap<i32, bool>,
     pub(crate) system: BTreeSet<i32>,
+    pub(crate) disabled: BTreeSet<i32>,
     pub(crate) unknown: BTreeSet<i32>,
 }
 
@@ -26,6 +27,7 @@ impl OpTable {
         let on = match self.custom.get(&id) {
             Some(&on) => on,
             None if self.system.contains(&id) => true,
+            None if self.disabled.contains(&id) => false,
             None => {
                 self.unknown.insert(id);
                 false

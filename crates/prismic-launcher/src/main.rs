@@ -646,6 +646,7 @@ fn screen_skin(config: &Config, screen: Screen) -> &ScreenSkin {
         Screen::Play => &config.skin.play,
         Screen::Select => &config.skin.select,
         Screen::Decide => &config.skin.decide,
+        Screen::Result => &config.skin.result,
     }
 }
 
@@ -654,6 +655,7 @@ fn screen_skin_mut(config: &mut Config, screen: Screen) -> &mut ScreenSkin {
         Screen::Play => &mut config.skin.play,
         Screen::Select => &mut config.skin.select,
         Screen::Decide => &mut config.skin.decide,
+        Screen::Result => &mut config.skin.result,
     }
 }
 

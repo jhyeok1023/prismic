@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use prismic_skin::{
-    CustomOption, DECIDE_SKIN_TYPE, MUSIC_SELECT_SKIN_TYPE, SEVEN_KEY_PLAY_SKIN_TYPE,
-    custom_file_candidates, read_skin_header,
+    CustomOption, DECIDE_SKIN_TYPE, MUSIC_SELECT_SKIN_TYPE, RESULT_SKIN_TYPE,
+    SEVEN_KEY_PLAY_SKIN_TYPE, custom_file_candidates, read_skin_header,
 };
 
 const SKIN_EXTENSION: &str = "lr2skin";
@@ -13,16 +13,18 @@ pub(crate) enum Screen {
     Play,
     Select,
     Decide,
+    Result,
 }
 
 impl Screen {
-    pub const ALL: [Self; 3] = [Self::Play, Self::Select, Self::Decide];
+    pub const ALL: [Self; 4] = [Self::Play, Self::Select, Self::Decide, Self::Result];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Play => "플레이",
             Self::Select => "곡 선택",
             Self::Decide => "곡 결정(로딩)",
+            Self::Result => "결과",
         }
     }
 
@@ -31,6 +33,7 @@ impl Screen {
             SEVEN_KEY_PLAY_SKIN_TYPE => Some(Self::Play),
             MUSIC_SELECT_SKIN_TYPE => Some(Self::Select),
             DECIDE_SKIN_TYPE => Some(Self::Decide),
+            RESULT_SKIN_TYPE => Some(Self::Result),
             _ => None,
         }
     }

@@ -20,8 +20,22 @@ const DEFAULT_TOTAL_SCALE: f64 = 7.605;
 const DEFAULT_TOTAL_NOTE_WEIGHT: f64 = 0.01;
 const DEFAULT_TOTAL_OFFSET: f64 = 6.5;
 
+/// 판정 대상 노트 수. CN은 시작과 끝을 따로 판정하므로 2개로 센다. 지뢰는 세지 않는다.
+/// 최대 EX 점수는 이 값의 2배다.
+pub fn judged_note_count(chart: &Chart) -> u32 {
+    chart
+        .notes
+        .iter()
+        .map(|note| match note.kind {
+            NoteKind::Normal => 1,
+            NoteKind::Long { .. } => 2,
+            NoteKind::Mine { .. } => 0,
+        })
+        .sum()
+}
+
 /// IIDX NORMAL 그루브 게이지. 회복량은 `#TOTAL`로 정한다: PGREAT 하나가 `TOTAL ÷ 노트 수`(%)를 올린다.
-/// 노트 수는 CN을 시작과 끝 2개로 센다(시작과 끝을 따로 판정하므로). 지뢰는 세지 않는다.
+/// 노트 수는 `judged_note_count`다.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GrooveGauge {
     value_percent: f64,
@@ -30,15 +44,7 @@ pub struct GrooveGauge {
 
 impl GrooveGauge {
     pub fn new(chart: &Chart) -> Self {
-        let note_count = chart
-            .notes
-            .iter()
-            .map(|note| match note.kind {
-                NoteKind::Normal => 1,
-                NoteKind::Long { .. } => 2,
-                NoteKind::Mine { .. } => 0,
-            })
-            .sum::<u32>();
+        let note_count = judged_note_count(chart);
         let total = chart
             .meta
             .total

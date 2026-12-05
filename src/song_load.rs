@@ -188,6 +188,7 @@ fn load_and_report_skin(
         ]
         .into_iter()
         .collect(),
+        ..SystemOps::default()
     };
     let settings = SkinSettings {
         option_choices: skin_settings.options.clone(),

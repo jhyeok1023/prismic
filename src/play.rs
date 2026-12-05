@@ -32,6 +32,7 @@ mod linux {
     use sdl3::keyboard::Keycode;
 
     use crate::bga_assets::{self, BgaImageRef};
+    use crate::result::PlayResult;
     use crate::song_load::LoadedSong;
     use crate::texture_upload::{TEXTURE_UPLOAD_BYTES_PER_FRAME, UploadQueue};
     use crate::window::Gpu;
@@ -376,7 +377,8 @@ mod linux {
         }
 
         /// 입력 스레드와 오디오를 멈추고 결과를 출력한 뒤 플레이 세트를 지운다.
-        pub(crate) fn finish(mut self, gpu: &mut Gpu<'_>) {
+        /// 판정한 플레이였으면 결과를 돌려준다(오토플레이나 시작하지 않은 세션은 `None`). ESC로 끝냈으면 FAILED다.
+        pub(crate) fn finish(mut self, gpu: &mut Gpu<'_>) -> Option<PlayResult> {
             self.stop_threads();
             self.scene.drain_play_events();
             if let Some(bga) = &self.scene.bga
@@ -397,14 +399,21 @@ mod linux {
                 counters.late_plays,
                 counters.last_cycle_frames
             );
-            if !crate::AUTOPLAY && self.started_at.is_some() {
-                print_score(
-                    &self.scene.score,
-                    &self.scene.gauge,
-                    self.shared.dropped_play_events.load(Ordering::Relaxed),
-                );
-            }
             gpu.destroy_texture_set(self.set);
+            if crate::AUTOPLAY || self.started_at.is_none() {
+                return None;
+            }
+            print_score(
+                &self.scene.score,
+                &self.scene.gauge,
+                self.shared.dropped_play_events.load(Ordering::Relaxed),
+            );
+            Some(PlayResult::new(
+                &self.scene.chart,
+                &self.scene.score,
+                &self.scene.gauge,
+                self.quit_requested,
+            ))
         }
 
         fn stop_threads(&mut self) {
@@ -759,6 +768,7 @@ mod unsupported {
     use prismic_render::SpriteList;
     use sdl3::keyboard::Keycode;
 
+    use crate::result::PlayResult;
     use crate::song_load::LoadedSong;
     use crate::window::Gpu;
 
@@ -808,7 +818,7 @@ mod unsupported {
             match *self {}
         }
 
-        pub(crate) fn finish(self, _gpu: &mut Gpu<'_>) {
+        pub(crate) fn finish(self, _gpu: &mut Gpu<'_>) -> Option<PlayResult> {
             match self {}
         }
 

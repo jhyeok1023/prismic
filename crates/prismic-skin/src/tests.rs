@@ -678,3 +678,64 @@ fn decide_skin_reads_scene_times_and_rejects_other_types() {
         })
     ));
 }
+
+#[test]
+fn result_skin_reads_numbers_and_rejects_other_types() {
+    let skin = TempSkin::new();
+    skin.write_cim("num.cim", 100, 10);
+    let path = skin.write(
+        "result.lr2skin",
+        b"#INFORMATION,7,Result,maker\n#RESOLUTION,2\n\
+          #IF,90\n#STARTINPUT,600,2000\n#ENDIF\n#IF,91\n#STARTINPUT,300\n#ENDIF\n#FADEOUT,500\n\
+          #IMAGE,.\\LR2files\\Theme\\T\\num.cim\n\
+          #SRC_NUMBER,0,0,0,0,100,10,10,1,0,0,71,0,5,0,0\n\
+          #DST_NUMBER,0,0,10,20,10,10,0,255,255,255,255\n\
+          #SRC_GAUGECHART_1P,0,0,0,0,10,10,1,1,0,0,300,100,0,1000\n\
+          #DST_GAUGECHART_1P,0,0,0,0,300,100,0,255,255,255,255\n",
+    );
+    let cleared = SystemOps {
+        enabled: [90].into_iter().collect(),
+        disabled: [91].into_iter().collect(),
+    };
+    let result = load_result_skin(
+        &path,
+        &skin.skins_root(),
+        &SkinSettings::default(),
+        &cleared,
+    )
+    .unwrap();
+    assert_eq!(
+        (
+            result.scene_times.start_input_ms,
+            result.scene_times.fade_out_ms
+        ),
+        (600, 500)
+    );
+    assert_eq!(result.objects.len(), 1);
+    assert!(matches!(
+        &result.objects[0],
+        SelectObject::Number(number) if number.value_id == 71
+    ));
+
+    let failed = SystemOps {
+        enabled: [91].into_iter().collect(),
+        disabled: [90].into_iter().collect(),
+    };
+    let result =
+        load_result_skin(&path, &skin.skins_root(), &SkinSettings::default(), &failed).unwrap();
+    assert_eq!(result.scene_times.start_input_ms, 300);
+
+    let select = skin.write("select.lr2skin", SELECT_HEADER.as_bytes());
+    assert!(matches!(
+        load_result_skin(
+            &select,
+            &skin.skins_root(),
+            &SkinSettings::default(),
+            &cleared
+        ),
+        Err(SkinError::WrongSkinType {
+            expected: RESULT_SKIN_TYPE,
+            found: MUSIC_SELECT_SKIN_TYPE
+        })
+    ));
+}

@@ -12,6 +12,7 @@ mod app;
 mod bga_assets;
 mod menu;
 mod play;
+mod result;
 mod select_skin;
 mod skin_budget;
 mod song_load;

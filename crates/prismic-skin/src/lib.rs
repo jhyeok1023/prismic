@@ -39,6 +39,8 @@ pub const SEVEN_KEY_PLAY_SKIN_TYPE: i32 = 0;
 pub const MUSIC_SELECT_SKIN_TYPE: i32 = 5;
 /// LR2 `#INFORMATION`에서 결정 화면 스킨을 뜻하는 종류 번호(`SkinHeader::skin_type`).
 pub const DECIDE_SKIN_TYPE: i32 = 6;
+/// LR2 `#INFORMATION`에서 결과 화면 스킨을 뜻하는 종류 번호(`SkinHeader::skin_type`).
+pub const RESULT_SKIN_TYPE: i32 = 7;
 
 #[derive(Debug)]
 pub enum SkinError {
@@ -85,6 +87,8 @@ pub struct SkinSettings {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SystemOps {
     pub enabled: BTreeSet<i32>,
+    /// 거짓인 줄 아는 op. 거짓으로 보는 것은 목록에 없는 op와 같지만 모르는 op 경고를 남기지 않는다.
+    pub disabled: BTreeSet<i32>,
 }
 
 /// `.lr2skin` 파일의 헤더만 읽는다. `#INCLUDE`는 따라가지 않는다.
@@ -161,7 +165,13 @@ pub fn load_select_skin(
     skins_root: &Path,
     settings: &SkinSettings,
 ) -> Result<SelectSkin, SkinError> {
-    load_select_like_skin(skin_path, skins_root, settings, MUSIC_SELECT_SKIN_TYPE)
+    load_select_like_skin(
+        skin_path,
+        skins_root,
+        settings,
+        &SystemOps::default(),
+        MUSIC_SELECT_SKIN_TYPE,
+    )
 }
 
 /// LR2 결정 화면 스킨을 읽는다. 결정 스킨이 쓰는 커맨드(이미지·숫자·글자·시스템 이미지)는 곡 선택 스킨과 같아서
@@ -175,13 +185,42 @@ pub fn load_decide_skin(
     skins_root: &Path,
     settings: &SkinSettings,
 ) -> Result<SelectSkin, SkinError> {
-    load_select_like_skin(skin_path, skins_root, settings, DECIDE_SKIN_TYPE)
+    load_select_like_skin(
+        skin_path,
+        skins_root,
+        settings,
+        &SystemOps::default(),
+        DECIDE_SKIN_TYPE,
+    )
+}
+
+/// LR2 결과 화면 스킨을 읽는다. 이미지·숫자·글자 커맨드가 곡 선택 스킨과 같아 결과도 `SelectSkin`이다(곡 바는 비어 있다).
+/// 게이지·노트 분포 그래프는 아직 읽지 않고 경고만 남긴다. 경로 규칙과 경고는 `load_select_skin`과 같다.
+/// `#IF`는 `system_ops`(클리어 여부 등)로 평가한다. DST 그리기 조건의 커스텀 옵션이 아닌 op는 그릴 때 평가하도록 남긴다.
+///
+/// # Errors
+///
+/// `load_play_skin`과 같고, 결과 화면 스킨이 아니면 `WrongSkinType`.
+pub fn load_result_skin(
+    skin_path: &Path,
+    skins_root: &Path,
+    settings: &SkinSettings,
+    system_ops: &SystemOps,
+) -> Result<SelectSkin, SkinError> {
+    load_select_like_skin(
+        skin_path,
+        skins_root,
+        settings,
+        system_ops,
+        RESULT_SKIN_TYPE,
+    )
 }
 
 fn load_select_like_skin(
     skin_path: &Path,
     skins_root: &Path,
     settings: &SkinSettings,
+    system_ops: &SystemOps,
     expected_type: i32,
 ) -> Result<SelectSkin, SkinError> {
     let Prepared {
@@ -189,13 +228,7 @@ fn load_select_like_skin(
         lines,
         resolver,
         mut ops,
-    } = prepare(
-        skin_path,
-        skins_root,
-        settings,
-        &SystemOps::default(),
-        expected_type,
-    )?;
+    } = prepare(skin_path, skins_root, settings, system_ops, expected_type)?;
     let skin = select::assemble(header, &lines, &resolver, &mut ops);
     warn_unknown_ops(&ops);
     Ok(skin)
@@ -226,6 +259,7 @@ fn prepare<'a>(
     let mut ops = condition::OpTable {
         custom: BTreeMap::new(),
         system: system_ops.enabled.clone(),
+        disabled: system_ops.disabled.clone(),
         unknown: BTreeSet::new(),
     };
     for option in &header.custom_options {

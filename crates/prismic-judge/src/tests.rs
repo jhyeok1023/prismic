@@ -351,3 +351,25 @@ fn gauge_follows_iidx_normal_amounts_and_clamps() {
     assert_eq!(gauge.value_percent(), 2.0);
     assert!(!gauge.is_clear());
 }
+
+#[test]
+fn scoreboard_splits_fast_and_slow() {
+    let mut board = ScoreBoard::default();
+    for (judgment, offset_ns) in [
+        (Judgment::Great, -5_000_000),
+        (Judgment::Great, 0),
+        (Judgment::Great, 5_000_000),
+        (Judgment::Poor, 200_000_000),
+    ] {
+        board.apply(&JudgeEvent {
+            note_index: 0,
+            part: NotePart::Head,
+            judgment,
+            offset_ns,
+        });
+    }
+    assert_eq!(board.early_count(Judgment::Great), 2);
+    assert_eq!(board.late_count(Judgment::Great), 1);
+    assert_eq!(board.early_count(Judgment::Poor), 0);
+    assert_eq!(board.late_count(Judgment::Poor), 1);
+}

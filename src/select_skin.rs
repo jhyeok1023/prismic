@@ -1,5 +1,5 @@
-//! 곡 선택 화면과 결정 화면을 LR2 스킨으로 그린다. 스킨이 없거나 읽지 못하면 `menu`가 글자 화면으로 그린다.
-//! 결정 화면 스킨은 곡 선택 스킨과 같은 커맨드를 쓰므로 같은 런타임으로 고른 곡을 보여준다.
+//! 곡 선택·결정·결과 화면을 LR2 스킨으로 그린다. 스킨이 없거나 읽지 못하면 `menu`가 글자 화면으로 그린다.
+//! 결정·결과 화면 스킨은 곡 선택 스킨과 같은 커맨드를 쓰므로 같은 런타임에 화면마다 값(`ScreenValues`)만 바꿔 그린다.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -16,7 +16,7 @@ use prismic_render::{
 };
 use prismic_skin::{
     BAR_LAMP_NO_PLAY, SceneTimes, SelectSkin, SkinError, SkinImage, SkinSettings, SystemImage,
-    load_decide_skin, load_select_skin,
+    SystemOps, load_decide_skin, load_result_skin, load_select_skin,
 };
 use prismic_text::TextRenderer;
 
@@ -93,7 +93,7 @@ struct SystemSlot {
     present: bool,
 }
 
-/// 스킨으로 그리는 곡 선택·결정 화면. 스트리밍 슬롯 순서: 글자 아틀라스, 동영상들, 시스템 이미지들.
+/// 스킨으로 그리는 곡 선택·결정·결과 화면. 스트리밍 슬롯 순서: 글자 아틀라스, 동영상들, 시스템 이미지들.
 pub(crate) struct SkinnedScreen {
     renderer: SelectRenderer,
     coordinate_size_px: [u32; 2],
@@ -112,8 +112,6 @@ pub(crate) struct LoadedScreen {
     pub streaming_sizes_px: Vec<[u32; 2]>,
     pub screen: SkinnedScreen,
 }
-
-type LoadSkin = fn(&Path, &Path, &SkinSettings) -> Result<SelectSkin, SkinError>;
 
 /// 곡 선택 스킨을 읽고 동영상을 연다. 스킨이 설정되지 않았거나 읽지 못하면 `None`이다(경고를 남긴다).
 /// `atlas_size_px`는 글자 아틀라스 크기이고 스트리밍 슬롯 0이 된다.
@@ -134,11 +132,27 @@ pub(crate) fn load_decide(
     load(skin, skins_dir, atlas_size_px, load_decide_skin, "decide")
 }
 
+/// 결과 화면 스킨을 읽는다. `#IF`는 `system_ops`(클리어 여부)로 평가한다. 나머지는 `load_select`와 같다.
+pub(crate) fn load_result(
+    skin: &ScreenSkin,
+    skins_dir: &Path,
+    atlas_size_px: [u32; 2],
+    system_ops: &SystemOps,
+) -> Option<LoadedScreen> {
+    load(
+        skin,
+        skins_dir,
+        atlas_size_px,
+        |path, root, settings| load_result_skin(path, root, settings, system_ops),
+        "result",
+    )
+}
+
 fn load(
     screen_skin: &ScreenSkin,
     skins_dir: &Path,
     atlas_size_px: [u32; 2],
-    load_skin: LoadSkin,
+    load_skin: impl FnOnce(&Path, &Path, &SkinSettings) -> Result<SelectSkin, SkinError>,
     name: &str,
 ) -> Option<LoadedScreen> {
     let relative = screen_skin.path.as_ref()?;
@@ -250,10 +264,10 @@ impl SkinnedScreen {
     }
 
     /// 화면을 (다시) 시작한다. 씬 타이머가 여기서 0이 된다.
-    pub(crate) fn start(&mut self, chart: Option<&ChartEntry>) {
+    pub(crate) fn start(&mut self, images: SystemImagePaths<'_>) {
         let now_ns = self.now_ns();
         self.state = Some(SelectState::new(now_ns, self.scene_times.start_input_ms));
-        self.request_system_images(chart);
+        self.request_system_images(images);
     }
 
     /// `start` 뒤 지난 시간(ms). 시작하지 않았으면 0이다.
@@ -283,15 +297,15 @@ impl SkinnedScreen {
         self.state.as_ref().is_some_and(SelectState::accepts_input)
     }
 
-    pub(crate) fn on_selection_changed(&mut self, chart: Option<&ChartEntry>) {
+    pub(crate) fn on_selection_changed(&mut self, images: SystemImagePaths<'_>) {
         let now_ns = self.now_ns();
         if let Some(state) = &mut self.state {
             state.on_selection_changed(now_ns);
         }
-        self.request_system_images(chart);
+        self.request_system_images(images);
     }
 
-    fn request_system_images(&mut self, chart: Option<&ChartEntry>) {
+    fn request_system_images(&mut self, images: SystemImagePaths<'_>) {
         for slot in &mut self.system_slots {
             slot.present = false;
         }
@@ -301,11 +315,11 @@ impl SkinnedScreen {
             .enumerate()
             .filter_map(|(index, slot)| {
                 let path = match slot.kind {
-                    SystemImage::StageFile => chart?.stage_file.clone()?,
-                    SystemImage::Banner => chart?.banner.clone()?,
+                    SystemImage::StageFile => images.stage_file?,
+                    SystemImage::Banner => images.banner?,
                     SystemImage::BackBmp => return None,
                 };
-                Some((index, path, system_image_size(slot.kind)))
+                Some((index, path.to_path_buf(), system_image_size(slot.kind)))
             })
             .collect();
         self.loader.request(jobs);
@@ -313,7 +327,7 @@ impl SkinnedScreen {
 
     pub(crate) fn draw(
         &mut self,
-        view: &SelectView<'_>,
+        values: &dyn ScreenValues,
         text: &mut TextRenderer,
         sprites: &mut SpriteList,
         uploader: &mut TextureUploader<'_>,
@@ -338,7 +352,7 @@ impl SkinnedScreen {
             uploader.upload(slot.slot, &loaded.image.rgba);
         }
         let presence = SystemPresence::of(&self.system_slots);
-        let source = SourceWithPresence { view, presence };
+        let source = SourceWithPresence { values, presence };
         let mut font = AtlasFont {
             text,
             image: self.atlas_image,
@@ -348,10 +362,27 @@ impl SkinnedScreen {
     }
 }
 
+/// 화면에 보여줄 곡의 시스템 이미지 파일.
 #[derive(Clone, Copy, Default)]
-struct SystemPresence {
-    stage_file: bool,
-    banner: bool,
+pub(crate) struct SystemImagePaths<'a> {
+    pub stage_file: Option<&'a Path>,
+    pub banner: Option<&'a Path>,
+}
+
+impl<'a> SystemImagePaths<'a> {
+    pub(crate) fn of_chart(chart: Option<&'a ChartEntry>) -> Self {
+        Self {
+            stage_file: chart.and_then(|chart| chart.stage_file.as_deref()),
+            banner: chart.and_then(|chart| chart.banner.as_deref()),
+        }
+    }
+}
+
+/// 곡별 시스템 이미지를 실제로 올렸는지. 스킨 op(190~193)가 본다.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SystemPresence {
+    pub stage_file: bool,
+    pub banner: bool,
 }
 
 impl SystemPresence {
@@ -385,9 +416,59 @@ impl SelectView<'_> {
     }
 }
 
+/// 화면마다 스킨에 보여줄 값. 번호는 beatoraja `SkinProperty`의 OPTION_*, NUMBER_*, STRING_*다.
+/// 곡 바가 없는 화면은 `bar_count`를 0으로 두면 `bar`·`selected_bar`가 불리지 않는다.
+pub(crate) trait ScreenValues {
+    fn bar_count(&self) -> usize {
+        0
+    }
+    fn bar(&self, _index: usize) -> BarInfo<'_> {
+        BarInfo {
+            kind: BarKind::Song,
+            title: "",
+            level: None,
+            difficulty: 0,
+            lamp: BAR_LAMP_NO_PLAY,
+        }
+    }
+    fn selected_bar(&self) -> usize {
+        0
+    }
+    /// `id`는 양수. 모르는 op는 거짓이다.
+    fn op(&self, id: i32, presence: SystemPresence) -> bool;
+    fn number(&self, id: i32) -> Option<i32>;
+    fn text(&self, id: i32) -> &str;
+}
+
 struct SourceWithPresence<'a> {
-    view: &'a SelectView<'a>,
+    values: &'a dyn ScreenValues,
     presence: SystemPresence,
+}
+
+impl SelectSource for SourceWithPresence<'_> {
+    fn bar_count(&self) -> usize {
+        self.values.bar_count()
+    }
+
+    fn bar(&self, index: usize) -> BarInfo<'_> {
+        self.values.bar(index)
+    }
+
+    fn selected_bar(&self) -> usize {
+        self.values.selected_bar()
+    }
+
+    fn op(&self, id: i32) -> bool {
+        self.values.op(id, self.presence)
+    }
+
+    fn number(&self, id: i32) -> Option<i32> {
+        self.values.number(id)
+    }
+
+    fn text(&self, id: i32) -> &str {
+        self.values.text(id)
+    }
 }
 
 /// 곡 바에 보여줄 차트: 기억한 난이도와 가장 가까운 차트. 같으면 낮은 쪽이다.
@@ -401,7 +482,7 @@ pub(crate) fn preferred_chart(song: &Song, preferred: Difficulty) -> usize {
 }
 
 /// LR2 난이도 번호(1 = BEGINNER … 5 = INSANE, 0 = 없음).
-fn difficulty_number(difficulty: Difficulty) -> usize {
+pub(crate) fn difficulty_number(difficulty: Difficulty) -> usize {
     match difficulty {
         Difficulty::Beginner => 1,
         Difficulty::Normal => 2,
@@ -412,17 +493,17 @@ fn difficulty_number(difficulty: Difficulty) -> usize {
     }
 }
 
-impl SelectSource for SourceWithPresence<'_> {
+impl ScreenValues for SelectView<'_> {
     fn bar_count(&self) -> usize {
-        self.view.songs.len()
+        self.songs.len()
     }
 
     fn bar(&self, index: usize) -> BarInfo<'_> {
-        let song = &self.view.songs[index];
-        let chart = if index == self.view.song {
-            self.view.chart
+        let song = &self.songs[index];
+        let chart = if index == self.song {
+            self.chart
         } else {
-            preferred_chart(song, self.view.preferred)
+            preferred_chart(song, self.preferred)
         };
         let chart = song.charts.get(chart);
         BarInfo {
@@ -435,12 +516,12 @@ impl SelectSource for SourceWithPresence<'_> {
     }
 
     fn selected_bar(&self) -> usize {
-        self.view.song
+        self.song
     }
 
-    fn op(&self, id: i32) -> bool {
+    fn op(&self, id: i32, presence: SystemPresence) -> bool {
         use property::*;
-        let chart = self.view.chart();
+        let chart = self.chart();
         let difficulty = chart.map_or(0, |chart| difficulty_number(chart.difficulty)) as i32;
         match id {
             OPTION_SONGBAR | OPTION_PLAYABLEBAR | OPTION_SELECT_BAR_NOT_PLAYED => chart.is_some(),
@@ -449,10 +530,10 @@ impl SelectSource for SourceWithPresence<'_> {
                 chart.is_some() && id - OPTION_DIFFICULTY0 == difficulty
             }
             OPTION_7KEYSONG | OPTION_NO_BPMCHANGE => chart.is_some(),
-            OPTION_NO_STAGEFILE => !self.presence.stage_file,
-            OPTION_STAGEFILE => self.presence.stage_file,
-            OPTION_NO_BANNER => !self.presence.banner,
-            OPTION_BANNER => self.presence.banner,
+            OPTION_NO_STAGEFILE => !presence.stage_file,
+            OPTION_STAGEFILE => presence.stage_file,
+            OPTION_NO_BANNER => !presence.banner,
+            OPTION_BANNER => presence.banner,
             OPTION_NO_BACKBMP
             | OPTION_NO_REPLAYDATA
             | OPTION_NO_REPLAYDATA2
@@ -464,7 +545,7 @@ impl SelectSource for SourceWithPresence<'_> {
 
     fn number(&self, id: i32) -> Option<i32> {
         use property::*;
-        let chart = self.view.chart()?;
+        let chart = self.chart()?;
         match id {
             NUMBER_PLAYLEVEL => chart.play_level.map(i32::from),
             NUMBER_MAXBPM | NUMBER_MINBPM | NUMBER_MAINBPM => {
@@ -476,17 +557,17 @@ impl SelectSource for SourceWithPresence<'_> {
 
     fn text(&self, id: i32) -> &str {
         use property::*;
-        let Some(chart) = self.view.chart() else {
+        let Some(chart) = self.chart() else {
             return "";
         };
         match id {
             STRING_TITLE => &chart.title,
             STRING_SUBTITLE => chart.subtitle.as_deref().unwrap_or(""),
-            STRING_FULLTITLE => self.view.full_title,
+            STRING_FULLTITLE => self.full_title,
             STRING_GENRE => chart.genre.as_deref().unwrap_or(""),
             STRING_ARTIST => chart.artist.as_deref().unwrap_or(""),
             STRING_SUBARTIST => chart.sub_artist.as_deref().unwrap_or(""),
-            STRING_FULLARTIST => self.view.full_artist,
+            STRING_FULLARTIST => self.full_artist,
             _ => "",
         }
     }
