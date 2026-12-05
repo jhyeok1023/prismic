@@ -36,6 +36,8 @@ pub const DEFAULT_QUANTUM_FRAMES: u32 = 128;
 pub const DEFAULT_GREEN_NUMBER: u32 = 300;
 /// 설정 파일과 런처가 받는 녹색 숫자 범위. 플레이 중 변경은 HS 범위로 따로 제한한다.
 pub const GREEN_NUMBER_RANGE: std::ops::RangeInclusive<u32> = 1..=9999;
+/// 흰 숫자(레인 전체 = 1000) 범위. SUD+와 LIFT 합도 이 안이어야 레인이 다 가려지지 않는다.
+pub const WHITE_NUMBER_RANGE: std::ops::RangeInclusive<u32> = 0..=999;
 
 const DEFAULT_RESOLUTION: Resolution = Resolution::new(1280, 720);
 
@@ -220,12 +222,21 @@ pub struct PlayConfig {
     /// 곡 시작 BPM에서 노트가 레인 위쪽 끝에서 판정선까지 내려오는 시간(60fps 기준 0.1프레임 단위).
     /// 게임이 플레이 중에 바꾸면 곡이 끝날 때 이 값만 다시 쓴다.
     pub green_number: u32,
+    /// SUD+(위쪽 레인 커버)를 켰는지. 플레이 중 START 두 번으로 바꾸면 곡이 끝날 때 다시 쓴다.
+    pub sudden_plus: bool,
+    /// SUD+ 길이(흰 숫자, 레인 전체 = 1000). 플레이 중 START+스크래치로 바꾸면 곡이 끝날 때 다시 쓴다.
+    pub sudden_white: u32,
+    /// LIFT 높이(흰 숫자). 0이면 LIFT를 쓰지 않는다. 플레이 중에는 바꾸지 않는다.
+    pub lift_white: u32,
 }
 
 impl Default for PlayConfig {
     fn default() -> Self {
         Self {
             green_number: DEFAULT_GREEN_NUMBER,
+            sudden_plus: false,
+            sudden_white: 0,
+            lift_white: 0,
         }
     }
 }
@@ -353,6 +364,19 @@ impl Config {
             );
             self.play.green_number = DEFAULT_GREEN_NUMBER;
         }
+        let lift_white = self.play.lift_white;
+        if !WHITE_NUMBER_RANGE.contains(&lift_white) {
+            log::warn!("lift {lift_white} is outside {WHITE_NUMBER_RANGE:?}; using 0");
+            self.play.lift_white = 0;
+        }
+        let sudden_white = self.play.sudden_white;
+        if !WHITE_NUMBER_RANGE.contains(&(sudden_white + self.play.lift_white)) {
+            log::warn!(
+                "sudden+ {sudden_white} with lift {} covers the whole lane; using 0",
+                self.play.lift_white
+            );
+            self.play.sudden_white = 0;
+        }
     }
 }
 
@@ -404,6 +428,9 @@ mod tests {
         config.audio.quantum_frames = 256;
         config.audio.output_device = Some("alsa_output.usb".into());
         config.play.green_number = 285;
+        config.play.sudden_plus = true;
+        config.play.sudden_white = 250;
+        config.play.lift_white = 100;
 
         let text = toml::to_string_pretty(&config).unwrap();
         assert_eq!(parse(&text).unwrap(), config);
@@ -440,6 +467,14 @@ mod tests {
         assert_eq!(config.video.window_size, DEFAULT_RESOLUTION);
         assert_eq!(config.audio.quantum_frames, DEFAULT_QUANTUM_FRAMES);
         assert_eq!(config.play.green_number, DEFAULT_GREEN_NUMBER);
+    }
+
+    #[test]
+    fn covers_that_hide_the_whole_lane_are_dropped() {
+        let config = parse("[play]\nsudden_white = 700\nlift_white = 300\n").unwrap();
+        assert_eq!((config.play.sudden_white, config.play.lift_white), (0, 300));
+        let config = parse("[play]\nsudden_white = 100\nlift_white = 1000\n").unwrap();
+        assert_eq!((config.play.sudden_white, config.play.lift_white), (100, 0));
     }
 
     #[test]

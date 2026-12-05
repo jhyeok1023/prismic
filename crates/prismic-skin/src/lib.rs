@@ -23,8 +23,8 @@ pub use header::{CustomFile, CustomOption, SkinHeader, SkinResolution};
 pub use image::SkinImage;
 pub use lr2font::{Glyph, Lr2Font};
 pub use play::{
-    BgaArea, ComboNumber, GrooveGauge, JUDGMENT_KIND_COUNT, LANE_COUNT, LaneSprites, NowJudge,
-    NumberAlign, PlaySkin, SceneTimes, SkinObject,
+    BgaArea, ComboNumber, GrooveGauge, HiddenCover, JUDGMENT_KIND_COUNT, LANE_COUNT, LaneSprites,
+    NowJudge, NumberAlign, PlaySkin, SceneTimes, SkinObject, Slider, SliderDirection,
 };
 pub use select::{
     BAR_BODY_FOLDER, BAR_BODY_KIND_COUNT, BAR_BODY_SONG, BAR_LABEL_KIND_COUNT, BAR_LAMP_KIND_COUNT,

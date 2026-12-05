@@ -3,17 +3,18 @@
 //! https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2SelectSkinLoader.java
 //! https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2SkinCSVLoader.java
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use crate::assembler::{
-    ImageTable, SYSTEM_IMAGE_BASE, SkinVideo, Unsupported, finalize_draw_ops, parse_number,
+    ImageTable, SYSTEM_IMAGE_BASE, SkinVideo, SystemImages, Unsupported, append_fonts,
+    finalize_draw_ops, load_font, parse_bar_graph, parse_number, parse_text,
 };
 use crate::condition::OpTable;
 use crate::csv::Line;
-use crate::element::{Destination, Element, Source, parse_destination, parse_source};
+use crate::element::{Destination, Element, Source, parse_destination};
 use crate::header::SkinHeader;
 use crate::image::SkinImage;
-use crate::lr2font::{Lr2Font, load_lr2_font};
+use crate::lr2font::Lr2Font;
 use crate::path::PathResolver;
 use crate::play::{NumberAlign, SceneTimes};
 
@@ -190,24 +191,17 @@ pub struct SelectSkin {
     pub bar: BarSkin,
 }
 
-/// 시스템 이미지 SRC는 이미지 목록이 다 모인 뒤 진짜 번호로 바꾼다. 그때까지 쓰는 임시 번호의 시작이다.
-const SYSTEM_IMAGE_PLACEHOLDER_BASE: usize = usize::MAX / 2;
-/// beatoraja `SkinSourceReference`: 100 스테이지파일, 101 배경, 102 배너, 110 투명(이름은 BLACK이지만
-/// 알파 0), 111 흰색 1x1.
-/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinSourceReference.java
-const IMAGE_STAGEFILE: i32 = 100;
-const IMAGE_BACKBMP: i32 = 101;
-const IMAGE_BANNER: i32 = 102;
-const IMAGE_TRANSPARENT: i32 = 110;
-const IMAGE_WHITE: i32 = 111;
-const BAR_GRAPH_VALUE_ID_BASE: i32 = 100;
-const TRANSPARENT_PIXEL: [u8; 4] = [255, 0, 0, 0];
-const WHITE_PIXEL: [u8; 4] = [255; 4];
+/// 곡 선택 화면은 고른 곡에 따라 스테이지파일·배경·배너를 모두 바꿔 그린다.
+const SELECT_SYSTEM_IMAGES: [SystemImage; 3] = [
+    SystemImage::StageFile,
+    SystemImage::BackBmp,
+    SystemImage::Banner,
+];
 
 struct Assembler<'a> {
     resolver: &'a PathResolver<'a>,
     images: ImageTable,
-    used_system_images: BTreeSet<i32>,
+    system_images: SystemImages,
     fonts: Vec<Option<crate::lr2font::LoadedFont>>,
     objects: Vec<SelectObject>,
     /// DST_IMAGE·DST_NUMBER·DST_TEXT가 붙을 `objects` 인덱스.
@@ -226,7 +220,7 @@ pub(crate) fn assemble(
     let mut assembler = Assembler {
         resolver,
         images: ImageTable::new(true),
-        used_system_images: BTreeSet::new(),
+        system_images: SystemImages::default(),
         fonts: Vec::new(),
         objects: Vec::new(),
         current: None,
@@ -311,25 +305,7 @@ impl Assembler<'_> {
     }
 
     fn add_font(&mut self, line: &Line) {
-        let font = match self.resolver.resolve(line.text(1)) {
-            None => {
-                log::warn!(
-                    "{}:{}: #LR2FONT file not found: {}",
-                    line.file.display(),
-                    line.line_number,
-                    line.text(1)
-                );
-                None
-            }
-            Some(path) => match load_lr2_font(&path) {
-                Ok(font) => Some(font),
-                Err(error) => {
-                    log::warn!("LR2 font {}: {error}", path.display());
-                    None
-                }
-            },
-        };
-        self.fonts.push(font);
+        self.fonts.push(load_font(line, self.resolver));
     }
 
     fn source(&mut self, line: &Line) -> Option<Source> {
@@ -344,7 +320,7 @@ impl Assembler<'_> {
     fn add_image(&mut self, line: &Line) {
         let gr = line.int(2);
         let source = if gr >= SYSTEM_IMAGE_BASE {
-            self.system_source(line, gr)
+            self.system_source(line)
         } else {
             self.source(line)
         };
@@ -357,26 +333,9 @@ impl Assembler<'_> {
         }
     }
 
-    /// 시스템 이미지는 이미지 전체를 DST 크기로 늘려 그린다(SRC 좌표를 쓰지 않는다).
-    fn system_source(&mut self, line: &Line, gr: i32) -> Option<Source> {
-        if !matches!(
-            gr,
-            IMAGE_STAGEFILE | IMAGE_BACKBMP | IMAGE_BANNER | IMAGE_TRANSPARENT | IMAGE_WHITE
-        ) {
-            self.unsupported.mark(&format!("SRC system image {gr}"));
-            return None;
-        }
-        self.used_system_images.insert(gr);
-        let placeholder = SYSTEM_IMAGE_PLACEHOLDER_BASE + usize::try_from(gr).ok()?;
-        Some(Source {
-            x: 0,
-            y: 0,
-            w: -1,
-            h: -1,
-            div_x: 1,
-            div_y: 1,
-            ..parse_source(line, placeholder)
-        })
+    fn system_source(&mut self, line: &Line) -> Option<Source> {
+        self.system_images
+            .source(line, &mut self.unsupported, &SELECT_SYSTEM_IMAGES)
     }
 
     fn number(&mut self, line: &Line) -> Option<NumberElement> {
@@ -391,9 +350,6 @@ impl Assembler<'_> {
         }
     }
 
-    /// 열 순서: `#SRC_BARGRAPH, (NULL), gr, x, y, w, h, div_x, div_y, cycle, timer, type, muki`.
-    /// 값 번호는 `type + 100`이다(beatoraja `LR2SkinCSVLoader` SRC_BARGRAPH).
-    /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2SkinCSVLoader.java
     fn add_bar_graph(&mut self, line: &Line) {
         if line.int(2) >= SYSTEM_IMAGE_BASE {
             self.unsupported.mark("#SRC_BARGRAPH with a system image");
@@ -404,36 +360,11 @@ impl Assembler<'_> {
             self.current = None;
             return;
         };
-        self.push_object(SelectObject::BarGraph(BarGraph {
-            element: Element {
-                source,
-                ..Element::default()
-            },
-            value_id: line.int(11) + BAR_GRAPH_VALUE_ID_BASE,
-            direction: if line.int(12) == 1 {
-                BarGraphDirection::Down
-            } else {
-                BarGraphDirection::Right
-            },
-        }));
-    }
-
-    /// 열 순서: `#SRC_TEXT, (NULL), font, st, align, edit, panel`. 입력 칸(edit)은 지원하지 않는다.
-    fn text(line: &Line, text_id: i32) -> TextElement {
-        TextElement {
-            font: usize::try_from(line.int(2)).ok(),
-            text_id,
-            align: match line.int(4) {
-                1 => TextAlign::Center,
-                2 => TextAlign::Right,
-                _ => TextAlign::Left,
-            },
-            track: Track::default(),
-        }
+        self.push_object(SelectObject::BarGraph(parse_bar_graph(line, source)));
     }
 
     fn add_text(&mut self, line: &Line) {
-        let text = Self::text(line, line.int(3));
+        let text = parse_text(line, line.int(3));
         self.push_object(SelectObject::Text(text));
     }
 
@@ -506,7 +437,7 @@ impl Assembler<'_> {
     fn set_bar_title(&mut self, line: &Line) {
         self.current = None;
         if let Some(kind) = self.bar_index(line, BAR_TITLE_KIND_COUNT) {
-            self.bar.titles[kind] = Some(Self::text(line, 0));
+            self.bar.titles[kind] = Some(parse_text(line, 0));
         }
     }
 
@@ -552,53 +483,13 @@ impl Assembler<'_> {
 
     fn finish(mut self, header: SkinHeader, ops: &mut OpTable) -> SelectSkin {
         let mut images = std::mem::take(&mut self.images.images);
-        let mut system_images = Vec::new();
-        let mut real_index = BTreeMap::new();
-        for &gr in &self.used_system_images {
-            let index = images.len();
-            real_index.insert(gr, index);
-            let pixel = |rgba: [u8; 4]| {
-                Some(SkinImage {
-                    width: 1,
-                    height: 1,
-                    rgba: rgba.to_vec(),
-                })
-            };
-            let (image, kind) = match gr {
-                IMAGE_STAGEFILE => (None, Some(SystemImage::StageFile)),
-                IMAGE_BACKBMP => (None, Some(SystemImage::BackBmp)),
-                IMAGE_BANNER => (None, Some(SystemImage::Banner)),
-                IMAGE_TRANSPARENT => (pixel(TRANSPARENT_PIXEL), None),
-                _ => (pixel(WHITE_PIXEL), None),
-            };
-            images.push(image);
-            if let Some(kind) = kind {
-                system_images.push(SystemImageSlot { image: index, kind });
-            }
-        }
-        let fonts = self
-            .fonts
-            .into_iter()
-            .map(|font| {
-                let mut loaded = font?;
-                let base = images.len();
-                images.extend(loaded.textures.into_iter().map(Some));
-                for glyph in loaded.font.glyphs.values_mut() {
-                    glyph.image += base;
-                }
-                Some(loaded.font)
-            })
-            .collect();
+        let system_map = self.system_images.finish(&mut images);
+        let fonts = append_fonts(self.fonts, &mut images);
 
         let is_runtime = runtime_op_filter(ops);
         let finalize_element = |mut element: Element, ops: &mut OpTable| {
             element.draw_ops = finalize_draw_ops(&element.keyframes, ops, &is_runtime)?;
-            if element.source.image >= SYSTEM_IMAGE_PLACEHOLDER_BASE {
-                let gr =
-                    i32::try_from(element.source.image - SYSTEM_IMAGE_PLACEHOLDER_BASE).ok()?;
-                element.source.image = *real_index.get(&gr)?;
-            }
-            Some(element)
+            system_map.resolve(element)
         };
         let finalize_track = |mut track: Track, ops: &mut OpTable| {
             track.draw_ops = finalize_draw_ops(&track.keyframes, ops, &is_runtime)?;
@@ -653,7 +544,7 @@ impl Assembler<'_> {
             scene_times: self.scene_times,
             images,
             videos: self.images.videos,
-            system_images,
+            system_images: system_map.slots,
             fonts,
             objects,
             bar,

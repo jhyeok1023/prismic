@@ -6,12 +6,13 @@
 
 use prismic_skin::{
     BAR_BODY_FOLDER, BAR_BODY_KIND_COUNT, BAR_BODY_SONG, BAR_LEVEL_KIND_COUNT, BAR_TITLE_FOLDER,
-    BAR_TITLE_NORMAL, BAR_TITLE_SONG, BarGraph, BarGraphDirection, Element, Lr2Font, NumberAlign,
-    NumberElement, NumberPadding, SelectObject, SelectSkin, TextAlign, TextElement, Track,
+    BAR_TITLE_NORMAL, BAR_TITLE_SONG, Element, Lr2Font, NumberElement, SelectObject, SelectSkin,
+    Track,
 };
 
-use crate::layout::{ImageSize, SpriteInstance, SpriteList, image_sizes};
-use crate::skin_draw::{Animated, Motion, Placement, normalized};
+use crate::layout::{ImageSize, SpriteList, image_sizes};
+use crate::skin_draw::{Animated, Motion};
+use crate::skin_parts::{BarGraphDraw, NumberDraw, SystemFont, TextContext, TextDraw, motion_of};
 use crate::skin_state::SkinClock;
 
 /// beatoraja `SkinProperty` 타이머 번호.
@@ -20,14 +21,6 @@ const TIMER_FADEOUT: usize = 2;
 const TIMER_SONGBAR_CHANGE: usize = 11;
 const TIMER_SLOT_COUNT: usize = 64;
 const NANOS_PER_MILLI: i64 = 1_000_000;
-
-/// 공백에 그림이 없으면 글자 높이의 이 비율만큼 띄운다(beatoraja `SkinTextImage`).
-const SPACE_WIDTH_RATIO: f32 = 0.35;
-const MAX_NUMBER_DIGITS: usize = 16;
-/// 부호 있는 숫자(24칸): 11번 칸이 부호 칸, 12번 칸부터 음수 그림.
-const SIGN_CELL: i64 = 11;
-const NEGATIVE_CELL_OFFSET: i64 = 12;
-const FILLER_CELL: i64 = 10;
 
 /// 곡 선택 화면의 바 하나. 지금은 곡 바만 있다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,22 +56,6 @@ pub trait SelectSource {
     fn text(&self, id: i32) -> &str;
     /// 막대 그래프 값(beatoraja `SkinProperty.RATE_*`). 0~1이고 모르는 값은 0이다.
     fn rate(&self, id: i32) -> f32;
-}
-
-/// LR2 폰트가 없거나 폰트에 없는 글자를 그리는 시스템 폰트.
-pub trait SystemFont {
-    /// 글자 하나를 `px_size`로 그렸을 때 폭(px).
-    fn advance_px(&mut self, ch: char, px_size: u16) -> f32;
-    /// 글자 하나를 줄 상자 왼쪽 위 `top_left_px`에 그린다. 가로만 `x_scale`배 한다.
-    fn draw_char(
-        &mut self,
-        ch: char,
-        top_left_px: [f32; 2],
-        px_size: u16,
-        x_scale: f32,
-        color: [f32; 4],
-        out: &mut SpriteList,
-    );
 }
 
 /// 곡 선택 화면 타이머. 시각은 모두 CLOCK_MONOTONIC ns다.
@@ -155,306 +132,6 @@ impl SkinClock for Clock<'_> {
     fn op(&self, op: i32) -> bool {
         let on = self.source.op(op.saturating_abs());
         if op > 0 { on } else { !on }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct NumberDraw {
-    animated: Animated,
-    value_id: i32,
-    align: NumberAlign,
-    digits: usize,
-    padding: NumberPadding,
-    signed: bool,
-    cells_per_frame: i64,
-    space_px: f32,
-}
-
-impl NumberDraw {
-    pub(crate) fn new(number: &NumberElement, sizes: &[ImageSize]) -> Option<Self> {
-        Some(Self {
-            animated: Animated::new(&number.element, sizes)?,
-            value_id: number.value_id,
-            align: number.align,
-            digits: (number.digits as usize).min(MAX_NUMBER_DIGITS),
-            padding: number.padding,
-            signed: number.signed,
-            cells_per_frame: i64::from(number.cells_per_frame),
-            space_px: number.space_px as f32,
-        })
-    }
-
-    pub(crate) fn value_id(&self) -> i32 {
-        self.value_id
-    }
-
-    /// `offset_px`는 DST 좌표에 더할 값(바 부품이면 바 본문의 왼쪽 위).
-    pub(crate) fn draw(
-        &self,
-        clock: &dyn SkinClock,
-        now_ns: i64,
-        value: Option<i32>,
-        offset_px: [f32; 2],
-        out: &mut SpriteList,
-    ) {
-        let Some(value) = value.filter(|value| *value != i32::MIN && *value != i32::MAX) else {
-            return;
-        };
-        let Some(placement) = self.animated.place(clock, now_ns) else {
-            return;
-        };
-        let mut cells = [None::<i64>; MAX_NUMBER_DIGITS];
-        let cells = &mut cells[..self.digits];
-        number_cells(value, self.signed, self.padding, cells);
-        let blank_count = cells.iter().filter(|cell| cell.is_none()).count() as f32;
-        let [x, y, w, h] = placement.rect_px;
-        let step_px = w + self.space_px;
-        let shift_px = match self.align {
-            NumberAlign::Right => 0.0,
-            NumberAlign::Left => step_px * blank_count,
-            NumberAlign::Center => step_px * blank_count / 2.0,
-        };
-        let source = &self.animated.sprite.source;
-        let frame_count = (self.animated.sprite.cell_count() / self.cells_per_frame).max(1);
-        let frame = self.animated.source_frame(clock, now_ns, frame_count);
-        let left_px = offset_px[0] + x - shift_px;
-        let top_px = offset_px[1] + y;
-        for (position, cell) in cells.iter().enumerate() {
-            if let Some(cell) = cell {
-                let rect = [left_px + step_px * position as f32, top_px, w, h];
-                let index = frame * self.cells_per_frame + cell;
-                if index < i64::from(source.div_x) * i64::from(source.div_y) {
-                    self.animated.push(&placement, rect, index, out);
-                }
-            }
-        }
-    }
-}
-
-/// 왼쪽 칸부터 그릴 칸 번호를 채운다. `None`은 비운 칸이다.
-pub(crate) fn number_cells(
-    value: i32,
-    signed: bool,
-    padding: NumberPadding,
-    cells: &mut [Option<i64>],
-) {
-    let negative_offset = if signed && value < 0 {
-        NEGATIVE_CELL_OFFSET
-    } else {
-        0
-    };
-    let mut remaining = i64::from(value).abs();
-    let mut leading_blank = None;
-    let last = cells.len().saturating_sub(1);
-    for (position, cell) in cells.iter_mut().enumerate().rev() {
-        if remaining > 0 || position == last {
-            *cell = Some(remaining % 10 + negative_offset);
-            remaining /= 10;
-        } else {
-            *cell = match padding {
-                NumberPadding::Blank => None,
-                NumberPadding::Zero => Some(negative_offset),
-                NumberPadding::FillerCell => Some(FILLER_CELL + negative_offset),
-            };
-            leading_blank.get_or_insert(position);
-        }
-    }
-    if !signed {
-        return;
-    }
-    match padding {
-        NumberPadding::Blank => {
-            if let Some(position) = leading_blank {
-                cells[position] = Some(SIGN_CELL + negative_offset);
-            }
-        }
-        NumberPadding::Zero | NumberPadding::FillerCell => {
-            if let Some(first) = cells.first_mut() {
-                *first = Some(SIGN_CELL + negative_offset);
-            }
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-struct TextDraw {
-    motion: Motion,
-    font: Option<usize>,
-    text_id: i32,
-    align: TextAlign,
-}
-
-impl TextDraw {
-    fn new(text: &TextElement, fonts: &[Option<Lr2Font>]) -> Option<Self> {
-        Some(Self {
-            motion: motion_of(&text.track)?,
-            font: text
-                .font
-                .filter(|index| fonts.get(*index).is_some_and(Option::is_some)),
-            text_id: text.text_id,
-            align: text.align,
-        })
-    }
-}
-
-fn motion_of(track: &Track) -> Option<Motion> {
-    let keyframes = track
-        .keyframes
-        .iter()
-        .map(|keyframe| normalized(*keyframe))
-        .collect();
-    Motion::new(keyframes, &track.draw_ops)
-}
-
-/// 글자를 그리는 데 필요한, 화면과 상관없는 것들.
-struct TextContext<'a> {
-    fonts: &'a [Option<Lr2Font>],
-    sizes: &'a [ImageSize],
-}
-
-impl TextContext<'_> {
-    fn char_width(
-        font: Option<&Lr2Font>,
-        system: &mut dyn SystemFont,
-        ch: char,
-        height_px: f32,
-    ) -> f32 {
-        if let Some(font) = font {
-            if let Some(glyph) = font.glyphs.get(&ch) {
-                return glyph.w as f32 * height_px / font.size_px.max(1) as f32;
-            }
-            if ch == ' ' {
-                return height_px * SPACE_WIDTH_RATIO;
-            }
-        }
-        system.advance_px(ch, system_px_size(height_px))
-    }
-
-    /// DST 폭을 넘으면 가로만 줄인다(beatoraja `SkinTextImage`).
-    #[allow(clippy::too_many_arguments)]
-    fn draw(
-        &self,
-        text: &str,
-        font: Option<usize>,
-        align: TextAlign,
-        motion: &Motion,
-        placement: &Placement,
-        offset_px: [f32; 2],
-        system: &mut dyn SystemFont,
-        out: &mut SpriteList,
-    ) {
-        if text.is_empty() || placement.color[3] <= 0.0 {
-            return;
-        }
-        let font = font.and_then(|index| self.fonts.get(index)?.as_ref());
-        let [x, y, width_px, height_px] = placement.rect_px;
-        let margin_px = font.map_or(0.0, |font| font.margin_px as f32);
-        let mut total_px = 0.0;
-        for (index, ch) in text.chars().enumerate() {
-            if index > 0 {
-                total_px += margin_px;
-            }
-            total_px += Self::char_width(font, system, ch, height_px);
-        }
-        if total_px <= 0.0 {
-            return;
-        }
-        let scale = if total_px > width_px {
-            (width_px / total_px).max(0.0)
-        } else {
-            1.0
-        };
-        let drawn_px = total_px * scale;
-        let mut pen_x = offset_px[0]
-            + match align {
-                TextAlign::Left => x,
-                TextAlign::Center => x - drawn_px / 2.0,
-                TextAlign::Right => x - drawn_px,
-            };
-        let top_px = offset_px[1] + y;
-        for ch in text.chars() {
-            let advance = Self::char_width(font, system, ch, height_px) * scale;
-            match font.and_then(|font| font.glyphs.get(&ch)) {
-                Some(glyph) => {
-                    if let Some([image_w, image_h]) = self.sizes.get(glyph.image).copied().flatten()
-                    {
-                        let [u0, v0] = [
-                            glyph.x as f32 / image_w as f32,
-                            glyph.y as f32 / image_h as f32,
-                        ];
-                        let [u1, v1] = [
-                            (glyph.x + glyph.w) as f32 / image_w as f32,
-                            (glyph.y + glyph.h) as f32 / image_h as f32,
-                        ];
-                        out.push(
-                            glyph.image,
-                            motion.blend(),
-                            SpriteInstance {
-                                color: placement.color,
-                                ..SpriteInstance::plain(
-                                    [pen_x, top_px, advance, height_px],
-                                    [u0, v0, u1, v1],
-                                )
-                            },
-                        );
-                    }
-                }
-                None if font.is_some() && ch == ' ' => {}
-                None => system.draw_char(
-                    ch,
-                    [pen_x, top_px],
-                    system_px_size(height_px),
-                    scale,
-                    placement.color,
-                    out,
-                ),
-            }
-            pen_x += advance + margin_px * scale;
-        }
-    }
-}
-
-fn system_px_size(height_px: f32) -> u16 {
-    height_px.round().clamp(1.0, f32::from(u16::MAX)) as u16
-}
-
-#[derive(Debug, Clone)]
-struct BarGraphDraw {
-    animated: Animated,
-    value_id: i32,
-    direction: BarGraphDirection,
-}
-
-impl BarGraphDraw {
-    fn new(graph: &BarGraph, map: &ImageMap, sizes: &[ImageSize]) -> Option<Self> {
-        Some(Self {
-            animated: Animated::new(&map.element(&graph.element), sizes)?,
-            value_id: graph.value_id,
-            direction: graph.direction,
-        })
-    }
-
-    /// beatoraja `SkinGraph.draw`처럼 SRC 칸과 DST를 값만큼 잘라 그린다. 아래 방향은 beatoraja가 DST 높이를
-    /// 음수로 바꿔 그리므로 SRC 칸의 아래쪽이 위아래가 뒤집혀 DST 위쪽부터 붙는다. 그 결과를 그대로 따른다.
-    fn draw(&self, clock: &dyn SkinClock, now_ns: i64, rate: f32, out: &mut SpriteList) {
-        let rate = rate.clamp(0.0, 1.0);
-        if rate <= 0.0 {
-            return;
-        }
-        let Some(placement) = self.animated.place(clock, now_ns) else {
-            return;
-        };
-        let cell = self
-            .animated
-            .source_frame(clock, now_ns, self.animated.sprite.cell_count());
-        let [u0, v0, u1, v1] = self.animated.sprite.cell_uv(cell);
-        let [x, y, w, h] = placement.rect_px;
-        let (rect_px, uv) = match self.direction {
-            BarGraphDirection::Right => ([x, y, w * rate, h], [u0, v0, u0 + (u1 - u0) * rate, v1]),
-            BarGraphDirection::Down => ([x, y, w, h * rate], [u0, v1, u1, v1 - (v1 - v0) * rate]),
-        };
-        self.animated
-            .push_uv(&placement, rect_px, uv, placement.color[3], out);
     }
 }
 
@@ -757,9 +434,13 @@ impl SelectRenderer {
                 SelectObject::Number(number) => {
                     NumberDraw::new(&map.number(number), &sizes).map(DrawObject::Number)
                 }
-                SelectObject::BarGraph(graph) => {
-                    BarGraphDraw::new(graph, &map, &sizes).map(DrawObject::BarGraph)
-                }
+                SelectObject::BarGraph(graph) => BarGraphDraw::new(
+                    &map.element(&graph.element),
+                    graph.value_id,
+                    graph.direction,
+                    &sizes,
+                )
+                .map(DrawObject::BarGraph),
                 SelectObject::Text(text) => TextDraw::new(text, &skin.fonts).map(DrawObject::Text),
                 SelectObject::Bars => Some(DrawObject::Bars),
             })
@@ -792,28 +473,22 @@ impl SelectRenderer {
                     number.draw(
                         &clock,
                         now_ns,
-                        source.number(number.value_id),
+                        source.number(number.value_id()),
                         [0.0; 2],
                         out,
                     );
                 }
                 DrawObject::BarGraph(graph) => {
-                    graph.draw(&clock, now_ns, source.rate(graph.value_id), out);
+                    graph.draw(&clock, now_ns, source.rate(graph.value_id()), out);
                 }
-                DrawObject::Text(text) => {
-                    if let Some(placement) = text.motion.place(&clock, now_ns) {
-                        text_context.draw(
-                            source.text(text.text_id),
-                            text.font,
-                            text.align,
-                            &text.motion,
-                            &placement,
-                            [0.0; 2],
-                            system,
-                            out,
-                        );
-                    }
-                }
+                DrawObject::Text(text) => text.draw_text(
+                    &clock,
+                    now_ns,
+                    source.text(text.text_id),
+                    &text_context,
+                    system,
+                    out,
+                ),
                 DrawObject::Bars => self.bar.draw(&clock, now_ns, &text_context, system, out),
             }
         }

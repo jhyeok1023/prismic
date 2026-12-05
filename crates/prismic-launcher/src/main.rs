@@ -12,7 +12,7 @@ use iced::widget::{
 use iced::{Element, Font, Length, Size, Task};
 use prismic_config::{
     Config, GREEN_NUMBER_RANGE, MAX_FPS_CHOICES, PresentModeSetting, QUANTUM_FRAME_CHOICES,
-    Resolution, STANDARD_RESOLUTIONS, ScreenSkin,
+    Resolution, STANDARD_RESOLUTIONS, ScreenSkin, WHITE_NUMBER_RANGE,
 };
 
 use skins::{Screen, SkinEntry};
@@ -44,6 +44,8 @@ struct Launcher {
     status: Option<String>,
     /// 입력 중인 녹색 숫자 글자. 범위 안 정수일 때만 `config`에 넣는다.
     green_number_text: String,
+    sudden_white_text: String,
+    lift_white_text: String,
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +117,9 @@ enum Message {
     DevicesListed(Result<Vec<DeviceChoice>, String>),
     DeviceSelected(DeviceChoice),
     GreenNumberEdited(String),
+    SuddenPlusToggled(bool),
+    SuddenWhiteEdited(String),
+    LiftWhiteEdited(String),
     Save,
     Launch,
 }
@@ -149,6 +154,8 @@ impl Launcher {
         };
         let launcher = Self {
             green_number_text: config.play.green_number.to_string(),
+            sudden_white_text: config.play.sudden_white.to_string(),
+            lift_white_text: config.play.lift_white.to_string(),
             tab: Tab::Skin,
             config,
             paths,
@@ -234,6 +241,27 @@ impl Launcher {
                     }
                 }
                 self.green_number_text = edited;
+            }
+            Message::SuddenPlusToggled(on) => self.config.play.sudden_plus = on,
+            Message::SuddenWhiteEdited(edited) => {
+                let lift_white = self.config.play.lift_white;
+                self.status = edit_white_number(
+                    "SUD+",
+                    &edited,
+                    lift_white,
+                    &mut self.config.play.sudden_white,
+                );
+                self.sudden_white_text = edited;
+            }
+            Message::LiftWhiteEdited(edited) => {
+                let sudden_white = self.config.play.sudden_white;
+                self.status = edit_white_number(
+                    "LIFT",
+                    &edited,
+                    sudden_white,
+                    &mut self.config.play.lift_white,
+                );
+                self.lift_white_text = edited;
             }
             Message::Save => {
                 self.status = Some(match self.save() {
@@ -702,9 +730,48 @@ impl Launcher {
             ),
             text("플레이 중 Enter(START)를 누른 채 검은 건반은 빠르게, 흰 건반은 느리게 바꾼다. 바꾼 값은 곡이 끝날 때 저장된다.")
                 .size(12),
+            checkbox(self.config.play.sudden_plus)
+                .label("SUD+ (위쪽 레인 커버)")
+                .on_toggle(Message::SuddenPlusToggled),
+            labeled(
+                "SUD+ 흰 숫자",
+                text_input("0", &self.sudden_white_text)
+                    .on_input(Message::SuddenWhiteEdited)
+                    .width(Length::Fill),
+            ),
+            labeled(
+                "LIFT 흰 숫자",
+                text_input("0", &self.lift_white_text)
+                    .on_input(Message::LiftWhiteEdited)
+                    .width(Length::Fill),
+            ),
+            text("흰 숫자는 레인 전체를 1000으로 본 가린 길이다. 녹색 숫자는 가리지 않은 구간의 시간이다. 플레이 중 Enter를 두 번 누르면 SUD+를 켜고 끄고, Enter+스크래치로 SUD+를 내린다(끝에서 0으로 돌아간다). LIFT는 0이면 끈다.")
+                .size(12),
         ]
         .spacing(SPACING)
         .into()
+    }
+}
+
+/// 흰 숫자 입력을 받아 `target`에 넣는다. 다른 덮개(`other_white`)와 합쳐 레인을 다 가리면 넣지 않는다.
+/// 돌려주는 값은 상태 표시줄 문구다.
+fn edit_white_number(
+    name: &str,
+    edited: &str,
+    other_white: u32,
+    target: &mut u32,
+) -> Option<String> {
+    match edited.trim().parse::<u32>() {
+        Ok(white) if WHITE_NUMBER_RANGE.contains(&(white + other_white)) => {
+            *target = white;
+            None
+        }
+        _ => Some(format!(
+            "{name} 흰 숫자는 SUD+와 LIFT 합이 {}~{}인 정수만 됨 (저장값 {} 유지)",
+            WHITE_NUMBER_RANGE.start(),
+            WHITE_NUMBER_RANGE.end(),
+            target
+        )),
     }
 }
 

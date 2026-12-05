@@ -1,17 +1,28 @@
 use prismic_skin::{JUDGMENT_KIND_COUNT, LANE_COUNT, ops};
 
+use crate::scroll::LaneCover;
+
 // LR2 타이머 번호. beatoraja `SkinProperty`의 TIMER_* 상수와 같다.
 // https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinProperty.java
+const TIMER_FADEOUT: usize = 2;
+const TIMER_FAILED: usize = 3;
 const TIMER_READY: usize = 40;
 const TIMER_PLAY: usize = 41;
 const TIMER_JUDGE_1P: usize = 46;
+const TIMER_FULLCOMBO_1P: usize = 48;
 const TIMER_BOMB_1P_SCRATCH: usize = 50;
 const TIMER_HOLD_1P_SCRATCH: usize = 70;
 const TIMER_KEY_ON_1P_SCRATCH: usize = 100;
 const TIMER_KEY_OFF_1P_SCRATCH: usize = 120;
+/// 마디선마다 다시 시작하고 1 beat에 1000ms씩 흐른다(beatoraja `RhythmTimerProcessor`). 시각이 아니라 beat로 재므로
+/// `timers_ns`에 두지 않는다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/play/RhythmTimerProcessor.java
+const TIMER_RHYTHM: i32 = 140;
+const RHYTHM_MS_PER_BEAT: f64 = 1000.0;
 const TIMER_END_OF_NOTE_1P: usize = 143;
-/// 위 번호를 모두 담는 크기. 이보다 큰 번호(콤보 타이머 446 등)는 켜지지 않는 타이머로 본다.
-const TIMER_SLOT_COUNT: usize = TIMER_END_OF_NOTE_1P + 1;
+const TIMER_COMBO_1P: usize = 446;
+/// 위 번호를 모두 담는 크기. 이보다 큰 번호는 켜지지 않는 타이머로 본다.
+const TIMER_SLOT_COUNT: usize = TIMER_COMBO_1P + 1;
 
 /// 봄(50~57)을 켜는 가장 낮은 판정. beatoraja `PlaySkin.judgetimer` 기본값 1(GREAT 이상)과 같다.
 /// IIDX 봄 조건 자료를 찾지 못해 beatoraja를 따른다.
@@ -21,12 +32,19 @@ const BOMB_WORST_KIND: usize = 1;
 const GOOD_KIND: usize = 2;
 const BAD_KIND: usize = 3;
 const POOR_KIND: usize = 4;
+/// 콤보가 이어지는 가장 낮은 판정(GOOD).
+const COMBO_WORST_KIND: usize = GOOD_KIND;
 
 const NANOS_PER_MILLI: i64 = 1_000_000;
 
 // 숫자 값 번호. beatoraja `SkinProperty`의 NUMBER_* 상수와 같다.
 const NUMBER_GROOVEGAUGE: i32 = 107;
 const NUMBER_GROOVEGAUGE_AFTERDOT: i32 = 407;
+const VALUE_JUDGE_1P_DURATION: i32 = 525;
+/// DJ LEVEL 단계 수. 0 = AAA … 7 = F.
+const DJ_LEVEL_COUNT: i32 = 8;
+/// 게이지 구간 op 하나가 맡는 폭(최댓값에 대한 비율).
+const GAUGE_RANGE_STEP: f64 = 0.1;
 const GAUGE_TENTHS_PER_PERCENT: f64 = 10.0;
 
 /// 게이지(%)의 소수 첫째 자리. 0보다 크고 0.1 미만이면 1이다(0.0%로 보이지 않게).
@@ -72,16 +90,28 @@ pub struct SkinState {
     judgment_counts: [u32; JUDGMENT_KIND_COUNT],
     gauge_percent: f64,
     gauge_scale: GaugeScale,
+    /// START를 누르고 있다(레인 커버 조작 중).
+    start_held: bool,
+    sudden_plus: bool,
+    lift_on: bool,
+    /// 지금까지 판정한 노트 기준 DJ LEVEL(0 = AAA … 7 = F).
+    now_dj_level: i32,
+    /// 마디선 위치(beat, 오름차순).
+    bar_line_beats: Vec<f64>,
+    next_bar_line: usize,
+    rhythm_elapsed_ms: Option<i64>,
 }
 
 impl SkinState {
     /// `ready_ns`는 씬이 시작하는(READY 타이머가 켜지는) 차트 시각으로 0 이하여야 한다. 차트 시각 0에 PLAY 타이머가 켜진다.
     /// `last_note_end_ns`가 지나면 마지막 노트 타이머(143)가 켜진다.
+    /// `bar_line_beats`는 마디선 위치(beat, 오름차순)이고 리듬 타이머(140)가 쓴다.
     pub fn new(
         ready_ns: i64,
         last_note_end_ns: i64,
         gauge_percent: f64,
         gauge_scale: GaugeScale,
+        bar_line_beats: Vec<f64>,
     ) -> Self {
         let mut timers_ns = [None; TIMER_SLOT_COUNT];
         timers_ns[TIMER_READY] = Some(ready_ns);
@@ -94,6 +124,13 @@ impl SkinState {
             judgment_counts: [0; JUDGMENT_KIND_COUNT],
             gauge_percent,
             gauge_scale,
+            start_held: false,
+            sudden_plus: false,
+            lift_on: false,
+            now_dj_level: 0,
+            bar_line_beats,
+            next_bar_line: 0,
+            rhythm_elapsed_ms: None,
         }
     }
 
@@ -125,6 +162,9 @@ impl SkinState {
         self.judgment_counts[judge.kind] += 1;
         self.recent_judge = Some(judge);
         self.timers_ns[TIMER_JUDGE_1P] = Some(time_ns);
+        if judge.kind <= COMBO_WORST_KIND {
+            self.timers_ns[TIMER_COMBO_1P] = Some(time_ns);
+        }
         if judge.kind <= BOMB_WORST_KIND && lane < LANE_COUNT {
             self.timers_ns[TIMER_BOMB_1P_SCRATCH + lane] = Some(time_ns);
         }
@@ -147,26 +187,75 @@ impl SkinState {
         self.gauge_percent = gauge_percent;
     }
 
+    /// 지금까지 판정한 노트 기준 DJ LEVEL(0 = AAA … 7 = F). 범위 밖이면 자른다.
+    pub fn set_now_dj_level(&mut self, level: i32) {
+        self.now_dj_level = level.clamp(0, DJ_LEVEL_COUNT - 1);
+    }
+
+    /// 곡이 끝나 페이드아웃을 시작한다(타이머 2). 이미 켜져 있으면 그대로 둔다.
+    pub fn start_fadeout(&mut self, time_ns: i64) {
+        self.timers_ns[TIMER_FADEOUT].get_or_insert(time_ns);
+    }
+
+    /// 플레이를 중단해 FAILED 연출을 시작한다(타이머 3). 이미 켜져 있으면 그대로 둔다.
+    pub fn start_failed(&mut self, time_ns: i64) {
+        self.timers_ns[TIMER_FAILED].get_or_insert(time_ns);
+    }
+
+    /// 모든 노트를 콤보를 끊지 않고 판정했다(타이머 48). `time_ns`는 마지막 판정 시각이다.
+    pub fn on_full_combo(&mut self, time_ns: i64) {
+        self.timers_ns[TIMER_FULLCOMBO_1P].get_or_insert(time_ns);
+    }
+
     /// 매 프레임 그리기 전에 부른다. 시각에 따라 켜지는 타이머를 갱신한다.
-    pub fn update(&mut self, now_ns: i64) {
+    /// `current_beat`는 `now_ns`의 스크롤 위치다.
+    pub fn update(&mut self, now_ns: i64, current_beat: f64) {
         if now_ns >= self.last_note_end_ns && self.timers_ns[TIMER_END_OF_NOTE_1P].is_none() {
             self.timers_ns[TIMER_END_OF_NOTE_1P] = Some(self.last_note_end_ns);
         }
+        while self
+            .bar_line_beats
+            .get(self.next_bar_line)
+            .is_some_and(|&beat| beat <= current_beat)
+        {
+            self.next_bar_line += 1;
+        }
+        // PLAY 타이머가 켜질 때 함께 켜진다(beatoraja `BMSPlayer`의 READY → PLAY).
+        self.rhythm_elapsed_ms = (now_ns >= 0).then(|| {
+            let section_beat = self
+                .next_bar_line
+                .checked_sub(1)
+                .and_then(|index| self.bar_line_beats.get(index))
+                .copied()
+                .unwrap_or(0.0);
+            ((current_beat - section_beat).max(0.0) * RHYTHM_MS_PER_BEAT) as i64
+        });
     }
 
     pub(crate) fn recent_judge(&self) -> Option<RecentJudge> {
         self.recent_judge
     }
 
+    /// 레인 커버 op(270~272)의 상태. `start_held`는 START를 누르고 있는지다.
+    pub fn set_lane_cover(&mut self, start_held: bool, cover: LaneCover) {
+        self.start_held = start_held;
+        self.sudden_plus = cover.sudden_plus;
+        self.lift_on = cover.lift_white > 0;
+    }
+
     pub(crate) fn gauge(&self) -> (f64, GaugeScale) {
         (self.gauge_percent, self.gauge_scale)
     }
 
-    /// 플레이 스킨 숫자 값. 게이지(107, 407)만 있고 나머지는 `None`이다.
+    /// 판정·게이지에서 나오는 숫자 값(게이지 107·407, 판정 타이밍 525). 나머지는 `None`이다.
     pub(crate) fn number(&self, id: i32) -> Option<i32> {
         match id {
             NUMBER_GROOVEGAUGE => Some(self.gauge_percent as i32),
             NUMBER_GROOVEGAUGE_AFTERDOT => Some(gauge_after_dot(self.gauge_percent)),
+            // beatoraja는 FAST를 양수로 그린다(`BooleanPropertyFactory.createNowJudge`의 `> 0`이 FAST).
+            VALUE_JUDGE_1P_DURATION => self
+                .recent_judge
+                .map(|judge| i32::try_from(-judge.offset_ns / NANOS_PER_MILLI).unwrap_or(0)),
             _ => None,
         }
     }
@@ -180,6 +269,9 @@ impl SkinState {
     fn play_timer_ms(&self, timer: i32, now_ns: i64) -> Option<i64> {
         if timer <= 0 {
             return Some(self.scene_ms(now_ns));
+        }
+        if timer == TIMER_RHYTHM {
+            return self.rhythm_elapsed_ms;
         }
         let started_ns = usize::try_from(timer)
             .ok()
@@ -204,6 +296,19 @@ impl SkinState {
             ops::BAD_EXISTS => self.judgment_counts[BAD_KIND] > 0,
             ops::POOR_EXISTS => self.judgment_counts[POOR_KIND] > 0,
             ops::GAUGE_1P_100 => self.gauge_percent >= self.gauge_scale.max_percent,
+            ops::LANECOVER_CHANGING => self.start_held,
+            ops::LANECOVER_ON => self.sudden_plus,
+            ops::LIFT_ON => self.lift_on,
+            ops::NOW_RANK_1P_AAA..=ops::NOW_RANK_1P_F => {
+                id - ops::NOW_RANK_1P_AAA == self.now_dj_level
+            }
+            // beatoraja `GaugeDrawCondition`: 최댓값의 [k/10, (k+1)/10) 구간.
+            ops::GAUGE_1P_RANGE_FIRST..=ops::GAUGE_1P_RANGE_LAST => {
+                let step = f64::from(id - ops::GAUGE_1P_RANGE_FIRST);
+                let max = self.gauge_scale.max_percent;
+                self.gauge_percent >= step * GAUGE_RANGE_STEP * max
+                    && self.gauge_percent < (step + 1.0) * GAUGE_RANGE_STEP * max
+            }
             _ => false,
         };
         if op > 0 { on } else { !on }

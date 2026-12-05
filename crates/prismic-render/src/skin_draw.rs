@@ -3,8 +3,8 @@
 
 use prismic_bms::Note;
 use prismic_skin::{
-    ComboNumber, Destination, Element, GrooveGauge, JUDGMENT_KIND_COUNT, NowJudge, NumberAlign,
-    PlaySkin, SkinObject,
+    ComboNumber, Destination, Element, GrooveGauge, HiddenCover, JUDGMENT_KIND_COUNT, Lr2Font,
+    NowJudge, NumberAlign, PlaySkin, SkinObject, Slider, SliderDirection,
 };
 
 use crate::bga::BgaState;
@@ -12,7 +12,7 @@ use crate::layout::{
     ImageSize, NoteLayout, NoteProgress, Sprite, SpriteBlend, SpriteInstance, SpriteList,
     image_sizes,
 };
-use crate::select_draw::NumberDraw;
+use crate::skin_parts::{BarGraphDraw, NumberDraw, SystemFont, TextContext, TextDraw};
 use crate::skin_state::{SkinClock, SkinState};
 
 /// DST `center` 번호별 회전 중심(가로 비율, 위에서 잰 세로 비율). beatoraja `CENTERX`/`CENTERY`는
@@ -27,6 +27,8 @@ const ACCEL_EASE_OUT: i32 = 2;
 /// 보간하지 않고 앞 키프레임 값을 그대로 쓴다.
 const ACCEL_STEP: i32 = 3;
 const COLOR_MAX: f32 = 255.0;
+/// `prewarm_text`가 버리는 스프라이트를 담을 크기. 넘치면 버려질 뿐 글리프는 만들어진다.
+const PREWARM_SPRITE_CAPACITY: usize = 256;
 
 /// 콤보 숫자 칸 수의 상한. `u32` 콤보는 10자리면 충분하고, 스킨이 더 큰 자릿수를 주면 앞쪽은 빈칸이다.
 const MAX_NUMBER_DIGITS: usize = 16;
@@ -163,6 +165,11 @@ impl Motion {
 
     pub(crate) fn blend(&self) -> SpriteBlend {
         self.blend
+    }
+
+    /// 키프레임마다의 DST 높이(px).
+    pub(crate) fn heights_px(&self) -> impl Iterator<Item = f32> + '_ {
+        self.keyframes.iter().map(|keyframe| keyframe.h as f32)
     }
 
     /// 그리지 않는 시점(조건이 거짓, 타이머가 꺼짐, 첫 키프레임 전, loop -1인데 끝난 뒤)이면 `None`.
@@ -620,24 +627,133 @@ impl GaugeDraw {
 }
 
 #[derive(Debug, Clone)]
+struct SliderDraw {
+    animated: Animated,
+    direction: SliderDirection,
+    range_px: f32,
+    value_id: i32,
+}
+
+impl SliderDraw {
+    fn new(slider: &Slider, sizes: &[ImageSize]) -> Option<Self> {
+        Some(Self {
+            animated: Animated::new(&slider.element, sizes)?,
+            direction: slider.direction,
+            range_px: slider.range_px as f32,
+            value_id: slider.value_id,
+        })
+    }
+
+    /// beatoraja `SkinSlider.draw`와 같다. beatoraja는 아래에서 잰 좌표라 위·아래 부호가 반대다.
+    fn draw(&self, clock: &dyn SkinClock, now_ns: i64, rate: f32, out: &mut SpriteList) {
+        let Some(placement) = self.animated.place(clock, now_ns) else {
+            return;
+        };
+        let offset_px = rate.clamp(0.0, 1.0) * self.range_px;
+        let [x, y, w, h] = placement.rect_px;
+        let rect = match self.direction {
+            SliderDirection::Up => [x, y - offset_px, w, h],
+            SliderDirection::Right => [x + offset_px, y, w, h],
+            SliderDirection::Down => [x, y + offset_px, w, h],
+            SliderDirection::Left => [x - offset_px, y, w, h],
+        };
+        let cell = self
+            .animated
+            .source_frame(clock, now_ns, self.animated.sprite.cell_count());
+        self.animated.push(&placement, rect, cell, out);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct HiddenDraw {
+    animated: Animated,
+    disappear_line_y: Option<f32>,
+    line_follows_lift: bool,
+}
+
+impl HiddenDraw {
+    fn new(hidden: &HiddenCover, sizes: &[ImageSize]) -> Option<Self> {
+        Some(Self {
+            animated: Animated::new(&hidden.element, sizes)?,
+            disappear_line_y: hidden.disappear_line_y.map(|y| y as f32),
+            line_follows_lift: hidden.line_follows_lift,
+        })
+    }
+
+    /// beatoraja `SkinHidden.draw`처럼 LIFT 높이만큼 올리고 사라지는 선 아래 부분을 잘라 낸다.
+    /// HIDDEN+는 구현하지 않으므로 HIDDEN+ 덮개 높이는 늘 0이다.
+    fn draw(&self, state: &SkinState, now_ns: i64, lift_px: f32, out: &mut SpriteList) {
+        let Some(placement) = self.animated.place(state, now_ns) else {
+            return;
+        };
+        let [x, y, w, h] = placement.rect_px;
+        let top_px = y - lift_px;
+        let line_px = self.disappear_line_y.map(|line| {
+            if self.line_follows_lift {
+                line - lift_px
+            } else {
+                line
+            }
+        });
+        let visible_h = match line_px {
+            Some(line) => (line - top_px).min(h),
+            None => h,
+        };
+        if visible_h <= 0.0 {
+            return;
+        }
+        let cell = self
+            .animated
+            .source_frame(state, now_ns, self.animated.sprite.cell_count());
+        let [u0, v0, u1, v1] = self.animated.sprite.cell_uv(cell);
+        let v1 = v0 + (v1 - v0) * (visible_h / h);
+        self.animated.push_uv(
+            &placement,
+            [x, top_px, w, visible_h],
+            [u0, v0, u1, v1],
+            placement.color[3],
+            out,
+        );
+    }
+}
+
+#[derive(Debug, Clone)]
 enum DrawObject {
     Image(Animated),
+    /// LIFT만큼 올려 그린다(beatoraja `LR2PlaySkinLoader`의 DST_JUDGELINE에 붙는 OFFSET_LIFT).
+    JudgeLine(Animated),
     Notes,
     Gauge(Box<GaugeDraw>),
     Number(NumberDraw),
     NowJudge(Box<NowJudgeDraw>),
     /// DST의 위치·크기·색만 쓴다. BGA에 회전이나 가산 합성을 거는 LR2 스킨은 찾지 못해서 지원하지 않는다.
     Bga(Motion),
+    Text(TextDraw),
+    BarGraph(BarGraphDraw),
+    Slider(SliderDraw),
+    Hidden(HiddenDraw),
+}
+
+/// 플레이 화면이 스킨에 보여 줄 값. 번호는 beatoraja `SkinProperty`의 NUMBER_*, STRING_*, `RateType`이다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinProperty.java
+pub trait PlaySource {
+    /// 값이 없으면 `None`(그리지 않는다).
+    fn number(&self, id: i32) -> Option<i32>;
+    /// 값이 없으면 빈 문자열(그리지 않는다).
+    fn text(&self, id: i32) -> &str;
+    /// 막대 그래프(`#SRC_BARGRAPH` 값 번호)와 슬라이더(`#SRC_SLIDER` type) 값. 0~1이고 모르는 값은 0이다.
+    fn rate(&self, id: i32) -> f32;
 }
 
 /// 스킨 밖에서 상태가 바뀌는 그릴 거리.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct PlayObjects<'a> {
     /// `notes`·`progress`는 `NoteLayout::layout`과 같은 약속을 따른다.
     pub notes: &'a [Note],
     pub progress: &'a [NoteProgress],
     /// 없으면 BGA 영역을 그리지 않는다. 있으면 `SkinRenderer::draw`와 같은 `now_ns`로 `BgaState::update`를 먼저 불러 둬야 한다.
     pub bga: Option<&'a BgaState>,
+    pub values: &'a dyn PlaySource,
 }
 
 /// 플레이 스킨 전체를 CSV 순서대로 그린다. 생성할 때만 할당하고 `draw`는 할당하지 않는다.
@@ -648,6 +764,8 @@ pub struct SkinRenderer {
     bar_line: Option<Animated>,
     bar_line_beats: Vec<f64>,
     next_bar_line: usize,
+    fonts: Vec<Option<Lr2Font>>,
+    sizes: Vec<ImageSize>,
 }
 
 impl SkinRenderer {
@@ -655,32 +773,45 @@ impl SkinRenderer {
     /// `bar_line_beats`는 마디선 위치(beat)를 오름차순으로 둔 것이다.
     pub fn new(skin: &PlaySkin, visible_beats: f64, bar_line_beats: Vec<f64>) -> Self {
         let sizes = image_sizes(&skin.images);
-        let objects =
-            skin.objects
-                .iter()
-                .filter_map(|object| match object {
-                    SkinObject::Image(element) | SkinObject::JudgeLine(element) => {
-                        Animated::new(element, &sizes).map(DrawObject::Image)
-                    }
-                    SkinObject::Notes => Some(DrawObject::Notes),
-                    SkinObject::GrooveGauge(gauge) => GaugeDraw::new(gauge, &sizes)
-                        .map(|gauge| DrawObject::Gauge(Box::new(gauge))),
-                    SkinObject::Number(number) => {
-                        NumberDraw::new(number, &sizes).map(DrawObject::Number)
-                    }
-                    SkinObject::NowJudge(now_judge) => Some(DrawObject::NowJudge(Box::new(
-                        NowJudgeDraw::new(now_judge, &sizes),
-                    ))),
-                    SkinObject::Bga(area) => Motion::new(
-                        area.keyframes
-                            .iter()
-                            .map(|keyframe| normalized(*keyframe))
-                            .collect(),
-                        &area.draw_ops,
-                    )
-                    .map(DrawObject::Bga),
-                })
-                .collect();
+        let objects = skin
+            .objects
+            .iter()
+            .filter_map(|object| match object {
+                SkinObject::Image(element) => Animated::new(element, &sizes).map(DrawObject::Image),
+                SkinObject::JudgeLine(element) => {
+                    Animated::new(element, &sizes).map(DrawObject::JudgeLine)
+                }
+                SkinObject::Notes => Some(DrawObject::Notes),
+                SkinObject::GrooveGauge(gauge) => {
+                    GaugeDraw::new(gauge, &sizes).map(|gauge| DrawObject::Gauge(Box::new(gauge)))
+                }
+                SkinObject::Number(number) => {
+                    NumberDraw::new(number, &sizes).map(DrawObject::Number)
+                }
+                SkinObject::NowJudge(now_judge) => Some(DrawObject::NowJudge(Box::new(
+                    NowJudgeDraw::new(now_judge, &sizes),
+                ))),
+                SkinObject::Bga(area) => Motion::new(
+                    area.keyframes
+                        .iter()
+                        .map(|keyframe| normalized(*keyframe))
+                        .collect(),
+                    &area.draw_ops,
+                )
+                .map(DrawObject::Bga),
+                SkinObject::Text(text) => TextDraw::new(text, &skin.fonts).map(DrawObject::Text),
+                SkinObject::BarGraph(graph) => {
+                    BarGraphDraw::new(&graph.element, graph.value_id, graph.direction, &sizes)
+                        .map(DrawObject::BarGraph)
+                }
+                SkinObject::Slider(slider) => {
+                    SliderDraw::new(slider, &sizes).map(DrawObject::Slider)
+                }
+                SkinObject::Hidden(hidden) => {
+                    HiddenDraw::new(hidden, &sizes).map(DrawObject::Hidden)
+                }
+            })
+            .collect();
         Self {
             objects,
             notes: NoteLayout::new(skin, visible_beats),
@@ -690,12 +821,54 @@ impl SkinRenderer {
                 .and_then(|element| Animated::new(element, &sizes)),
             bar_line_beats,
             next_bar_line: 0,
+            fonts: skin.fonts.clone(),
+            sizes,
         }
     }
 
-    /// 플레이 중 하이스피드 변경. 다음 `draw`부터 쓴다. `visible_beats`는 양수여야 한다.
+    /// 스킨 글자를 키프레임 높이마다 한 번씩 그려 시스템 폰트가 글리프를 미리 만들게 한다.
+    /// 플레이 중 글리프를 처음 래스터화하며 할당하지 않게 하려는 것이다. 글자 값은 플레이 중에 바뀌지 않아야 한다.
+    pub fn prewarm_text(&self, values: &dyn PlaySource, system: &mut dyn SystemFont) {
+        let context = TextContext {
+            fonts: &self.fonts,
+            sizes: &self.sizes,
+        };
+        let mut scratch = SpriteList::with_capacity(PREWARM_SPRITE_CAPACITY);
+        for object in &self.objects {
+            let DrawObject::Text(text) = object else {
+                continue;
+            };
+            let value = values.text(text.text_id);
+            for height_px in text.motion.heights_px() {
+                let placement = Placement {
+                    rect_px: [0.0, 0.0, f32::MAX, height_px],
+                    color: [1.0; 4],
+                    angle_deg: 0.0,
+                };
+                scratch.clear();
+                context.draw(
+                    value,
+                    text.font,
+                    text.align,
+                    &text.motion,
+                    &placement,
+                    [0.0; 2],
+                    system,
+                    &mut scratch,
+                );
+            }
+        }
+    }
+
+    /// 플레이 중 하이스피드·레인 커버 변경. 다음 `draw`부터 쓴다. `visible_beats`는 레인 전체 길이에 해당하는
+    /// beat 수(`lane_beats`)로 양수여야 한다.
     pub fn set_visible_beats(&mut self, visible_beats: f64) {
         self.notes.set_visible_beats(visible_beats);
+    }
+
+    /// 판정선·노트·마디선·LIFT 덮개를 레인 전체 길이의 `lift_fraction`(0 이상 1 미만)만큼 올린다.
+    pub fn set_lift(&mut self, lift_fraction: f64) {
+        self.notes.set_lift(lift_fraction);
     }
 
     /// `now_ns`는 디스플레이 오프셋을 더한 차트 시각이고 호출마다 줄어들면 안 된다.
@@ -704,20 +877,56 @@ impl SkinRenderer {
         &mut self,
         state: &SkinState,
         objects: PlayObjects<'_>,
+        system: &mut dyn SystemFont,
         now_ns: i64,
         current_beat: f64,
         out: &mut SpriteList,
     ) {
         let animation_ms = state.scene_ms(now_ns);
+        let values = objects.values;
         for index in 0..self.objects.len() {
             match &mut self.objects[index] {
+                DrawObject::Text(text) => {
+                    let text_context = TextContext {
+                        fonts: &self.fonts,
+                        sizes: &self.sizes,
+                    };
+                    text.draw_text(
+                        state,
+                        now_ns,
+                        values.text(text.text_id),
+                        &text_context,
+                        system,
+                        out,
+                    );
+                }
+                DrawObject::BarGraph(graph) => {
+                    graph.draw(state, now_ns, values.rate(graph.value_id()), out);
+                }
+                DrawObject::Slider(slider) => {
+                    slider.draw(state, now_ns, values.rate(slider.value_id), out);
+                }
+                DrawObject::Hidden(hidden) => {
+                    hidden.draw(state, now_ns, self.notes.lift_px(), out);
+                }
                 DrawObject::Image(animated) => animated.draw_image(state, now_ns, out),
+                DrawObject::JudgeLine(animated) => {
+                    if let Some(placement) = animated.place(state, now_ns) {
+                        let [x, y, w, h] = placement.rect_px;
+                        let cell =
+                            animated.source_frame(state, now_ns, animated.sprite.cell_count());
+                        let lifted = [x, y - self.notes.lift_px(), w, h];
+                        animated.push(&placement, lifted, cell, out);
+                    }
+                }
                 DrawObject::Gauge(gauge) => gauge.draw(state, now_ns, out),
                 DrawObject::Number(number) => {
                     number.draw(
                         state,
                         now_ns,
-                        state.number(number.value_id()),
+                        state
+                            .number(number.value_id())
+                            .or_else(|| values.number(number.value_id())),
                         [0.0; 2],
                         out,
                     );

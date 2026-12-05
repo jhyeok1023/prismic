@@ -495,6 +495,93 @@ fn play_numbers_keep_value_id_cells_and_gauge_full_op() {
 }
 
 #[test]
+fn play_skin_reads_text_graph_slider_covers_and_system_images() {
+    let skin = TempSkin::new();
+    skin.write_cim("parts.cim", 100, 100);
+    let loaded = skin.load(&format!(
+        "{HEADER}#IMAGE,.\\LR2files\\Theme\\T\\parts.cim\n\
+         #SRC_TEXT,0,2,12,2\n#DST_TEXT,0,0,50,60,400,24,0,255,255,255,255\n\
+         #SRC_BARGRAPH,0,0,0,0,10,100,1,1,0,0,10,1\n#DST_BARGRAPH,0,0,5,5,10,100,0,255,255,255,255\n\
+         #SRC_SLIDER,0,0,0,0,10,10,1,1,0,140,2,609,6,1\n#DST_SLIDER,0,0,41,47,10,10,0,255,255,255,255\n\
+         #SRC_HIDDEN,0,0,0,0,100,100,1,1,0,0,723\n#DST_HIDDEN,0,0,75,723,100,100,0,255,255,255,255\n\
+         #SRC_LIFT,0,0,0,0,100,100,1,1,0,0,,0\n#DST_LIFT,0,0,75,723,100,100,0,255,255,255,255\n\
+         #SRC_IMAGE,0,100,0,0,-1,-1,1,1,0,0\n#DST_IMAGE,0,0,10,10,640,480,0,255,255,255,255\n\
+         #SRC_IMAGE,0,110,0,0,1,1,1,1,0,0\n#DST_IMAGE,0,0,0,0,10,10,0,255,255,255,255\n"
+    ));
+    let objects = &loaded.objects;
+    assert_eq!(objects.len(), 7);
+    let SkinObject::Text(text) = &objects[0] else {
+        panic!()
+    };
+    assert_eq!(
+        (
+            text.font,
+            text.text_id,
+            text.align,
+            text.track.keyframes[0].y
+        ),
+        (Some(2), 12, TextAlign::Right, 60)
+    );
+    let SkinObject::BarGraph(graph) = &objects[1] else {
+        panic!()
+    };
+    assert_eq!(
+        (graph.value_id, graph.direction),
+        (110, BarGraphDirection::Down)
+    );
+    let SkinObject::Slider(slider) = &objects[2] else {
+        panic!()
+    };
+    assert_eq!(
+        (slider.direction, slider.range_px, slider.value_id),
+        (SliderDirection::Down, 609, 6)
+    );
+    let SkinObject::Hidden(hidden) = &objects[3] else {
+        panic!()
+    };
+    assert_eq!(
+        (
+            hidden.disappear_line_y,
+            hidden.line_follows_lift,
+            hidden.follows_hidden_cover
+        ),
+        (Some(723), true, true)
+    );
+    let SkinObject::Hidden(lift) = &objects[4] else {
+        panic!()
+    };
+    assert_eq!(
+        (
+            lift.disappear_line_y,
+            lift.line_follows_lift,
+            lift.follows_hidden_cover
+        ),
+        (None, false, false)
+    );
+    let SkinObject::Image(stage_file) = &objects[5] else {
+        panic!()
+    };
+    assert_eq!(
+        loaded.system_images,
+        [SystemImageSlot {
+            image: stage_file.source.image,
+            kind: SystemImage::StageFile
+        }]
+    );
+    assert!(loaded.images[stage_file.source.image].is_none());
+    let SkinObject::Image(transparent) = &objects[6] else {
+        panic!()
+    };
+    assert_eq!(
+        loaded.images[transparent.source.image]
+            .as_ref()
+            .unwrap()
+            .rgba,
+        [255, 0, 0, 0]
+    );
+}
+
+#[test]
 fn non_play_skin_is_rejected() {
     let skin = TempSkin::new();
     let path = skin.write("select.lr2skin", b"#INFORMATION,5,Select,maker\n");

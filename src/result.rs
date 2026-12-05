@@ -12,85 +12,7 @@ use prismic_record::{
 use prismic_skin::SystemOps;
 
 use crate::select_skin::{ScreenValues, SystemImagePaths, SystemPresence, difficulty_number};
-
-/// beatoraja `SkinProperty`의 번호들. 결과 화면 스킨(LITONE5)이 쓰는 것만 둔다.
-/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinProperty.java
-mod property {
-    pub const OPTION_RESULT_CLEAR: i32 = 90;
-    pub const OPTION_RESULT_FAIL: i32 = 91;
-    /// 150 = 난이도 없음, 151~155 = BEGINNER~INSANE.
-    pub const OPTION_DIFFICULTY0: i32 = 150;
-    pub const OPTION_DIFFICULTY5: i32 = 155;
-    pub const OPTION_7KEYSONG: i32 = 160;
-    pub const OPTION_NO_LN: i32 = 172;
-    pub const OPTION_LN: i32 = 173;
-    pub const OPTION_NO_STAGEFILE: i32 = 190;
-    pub const OPTION_STAGEFILE: i32 = 191;
-    pub const OPTION_NO_REPLAYDATA: i32 = 196;
-    /// 300~307 = 이번 점수의 AAA~F.
-    pub const OPTION_RESULT_AAA_1P: i32 = 300;
-    pub const OPTION_RESULT_F_1P: i32 = 307;
-    /// 340~347 = 지금까지 친 노트 기준 AAA~F. 결과 화면에서는 이번 점수와 같다.
-    /// 320~327 = 이전 최고 점수의 AAA~F.
-    pub const OPTION_BEST_AAA_1P: i32 = 320;
-    pub const OPTION_BEST_F_1P: i32 = 327;
-    pub const OPTION_UPDATE_SCORE: i32 = 330;
-    pub const OPTION_UPDATE_MAXCOMBO: i32 = 331;
-    pub const OPTION_UPDATE_MISSCOUNT: i32 = 332;
-    pub const OPTION_UPDATE_SCORERANK: i32 = 335;
-    pub const OPTION_DRAW_SCORE: i32 = 1330;
-    pub const OPTION_DRAW_MAXCOMBO: i32 = 1331;
-    pub const OPTION_DRAW_MISSCOUNT: i32 = 1332;
-    pub const OPTION_DRAW_SCORERANK: i32 = 1335;
-    pub const OPTION_NOW_AAA_1P: i32 = 340;
-    pub const OPTION_NOW_F_1P: i32 = 347;
-    pub const OPTION_NO_REPLAYDATA2: i32 = 1196;
-    pub const OPTION_NO_REPLAYDATA3: i32 = 1199;
-    pub const OPTION_NO_REPLAYDATA4: i32 = 1202;
-    pub const OPTION_BAD_EXIST: i32 = 2244;
-    pub const OPTION_POOR_EXIST: i32 = 2245;
-
-    pub const NUMBER_SCORE: i32 = 71;
-    pub const NUMBER_MAXCOMBO: i32 = 75;
-    pub const NUMBER_MISSCOUNT: i32 = 76;
-    pub const NUMBER_PLAYLEVEL: i32 = 96;
-    pub const NUMBER_SCORE_RATE: i32 = 102;
-    pub const NUMBER_SCORE_RATE_AFTERDOT: i32 = 103;
-    pub const NUMBER_TOTALNOTES2: i32 = 106;
-    pub const NUMBER_HIGHSCORE: i32 = 150;
-    pub const NUMBER_DIFF_HIGHSCORE: i32 = 152;
-    pub const NUMBER_DIFF_NEXTRANK: i32 = 154;
-    pub const NUMBER_HIGHSCORE2: i32 = 170;
-    pub const NUMBER_DIFF_HIGHSCORE2: i32 = 172;
-    pub const NUMBER_TARGET_MAXCOMBO: i32 = 173;
-    pub const NUMBER_DIFF_MAXCOMBO: i32 = 175;
-    pub const NUMBER_TARGET_MISSCOUNT: i32 = 176;
-    pub const NUMBER_DIFF_MISSCOUNT: i32 = 178;
-    pub const NUMBER_BEST_RATE: i32 = 183;
-    pub const NUMBER_BEST_RATE_AFTERDOT: i32 = 184;
-    pub const NUMBER_GROOVEGAUGE: i32 = 107;
-    /// 110~114 = PGREAT, GREAT, GOOD, BAD, POOR.
-    pub const NUMBER_PERFECT: i32 = 110;
-    pub const NUMBER_POOR: i32 = 114;
-    pub const NUMBER_GROOVEGAUGE_AFTERDOT: i32 = 407;
-    /// 410~419 = PGREAT~POOR의 FAST, SLOW가 번갈아 온다.
-    pub const NUMBER_EARLY_PERFECT: i32 = 410;
-    pub const NUMBER_LATE_POOR: i32 = 419;
-    /// 空POOR.
-    pub const NUMBER_MISS: i32 = 420;
-    pub const NUMBER_EARLY_MISS: i32 = 421;
-    pub const NUMBER_LATE_MISS: i32 = 422;
-    pub const NUMBER_TOTALEARLY: i32 = 423;
-    pub const NUMBER_TOTALLATE: i32 = 424;
-
-    pub const STRING_TITLE: i32 = 10;
-    pub const STRING_SUBTITLE: i32 = 11;
-    pub const STRING_FULLTITLE: i32 = 12;
-    pub const STRING_GENRE: i32 = 13;
-    pub const STRING_ARTIST: i32 = 14;
-    pub const STRING_SUBARTIST: i32 = 15;
-    pub const STRING_FULLARTIST: i32 = 16;
-}
+use crate::skin_property as property;
 
 /// 결과 스킨의 `#IF`는 클리어 여부로 평가한다. LR2 결과 스킨은 로드 때 CLEAR/FAILED로 배경과 연출을 고른다.
 pub(crate) fn result_skin_ops(clear: bool) -> SystemOps {
@@ -106,7 +28,7 @@ pub(crate) fn result_skin_ops(clear: bool) -> SystemOps {
 }
 
 /// beatoraja 판정 번호 순서(PGREAT, GREAT, GOOD, BAD, POOR, 空POOR). 스킨 숫자 번호가 이 순서를 따른다.
-const SKIN_JUDGMENT_ORDER: [Judgment; Judgment::COUNT] = [
+pub(crate) const SKIN_JUDGMENT_ORDER: [Judgment; Judgment::COUNT] = [
     Judgment::PGreat,
     Judgment::Great,
     Judgment::Good,
@@ -299,11 +221,11 @@ impl PlayResult {
     }
 }
 
-fn signed(value: i64) -> Option<i32> {
+pub(crate) fn signed(value: i64) -> Option<i32> {
     i32::try_from(value).ok()
 }
 
-fn join_nonempty(first: &str, second: &str) -> String {
+pub(crate) fn join_nonempty(first: &str, second: &str) -> String {
     match (first.is_empty(), second.is_empty()) {
         (_, true) => first.to_owned(),
         (true, false) => second.to_owned(),
@@ -323,7 +245,7 @@ pub(crate) fn rate_basis_points(ex_score: u32, max_ex_score: u32) -> u64 {
 /// 다음 DJ LEVEL까지 남은 EX 점수. AAA면 최대 EX 점수까지 남은 점수다(beatoraja `ScoreDataProperty.nextrank`).
 /// beatoraja는 1/9 단위 경계를 모두 보지만 IIDX에는 1/9 경계(F→E 사이)가 없으므로 DJ LEVEL 경계만 본다.
 /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/ScoreDataProperty.java
-fn points_to_next_dj_level(ex_score: u32, max_ex_score: u32) -> i64 {
+pub(crate) fn points_to_next_dj_level(ex_score: u32, max_ex_score: u32) -> i64 {
     let level = dj_level(ex_score, max_ex_score);
     let max = i64::from(max_ex_score);
     if level == 0 {

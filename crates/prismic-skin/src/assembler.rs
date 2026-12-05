@@ -1,18 +1,36 @@
 //! 스킨 종류(플레이, 곡 선택)와 상관없이 CSV 줄을 오브젝트로 모을 때 같이 쓰는 도구.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use crate::condition::OpTable;
 use crate::csv::Line;
 use crate::element::{Destination, Element, Source, parse_source};
 use crate::image::{SkinImage, load_image};
+use crate::lr2font::{LoadedFont, Lr2Font, load_lr2_font};
 use crate::path::PathResolver;
 use crate::play::NumberAlign;
-use crate::select::{NumberElement, NumberPadding};
+use crate::select::{
+    BarGraph, BarGraphDirection, NumberElement, NumberPadding, SystemImage, SystemImageSlot,
+    TextAlign, TextElement, Track,
+};
 
 /// LR2 시스템 이미지(`gr` 100 이상: STAGEFILE, BANNER 등)의 시작 번호.
 pub(crate) const SYSTEM_IMAGE_BASE: i32 = 100;
+
+/// 시스템 이미지 SRC는 이미지 목록이 다 모인 뒤 진짜 번호로 바꾼다. 그때까지 쓰는 임시 번호의 시작이다.
+const SYSTEM_IMAGE_PLACEHOLDER_BASE: usize = usize::MAX / 2;
+/// beatoraja `SkinSourceReference`: 100 스테이지파일, 101 배경, 102 배너, 110 투명(이름은 BLACK이지만
+/// 알파 0), 111 흰색 1x1.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinSourceReference.java
+const IMAGE_STAGEFILE: i32 = 100;
+const IMAGE_BACKBMP: i32 = 101;
+const IMAGE_BANNER: i32 = 102;
+const IMAGE_TRANSPARENT: i32 = 110;
+const IMAGE_WHITE: i32 = 111;
+const TRANSPARENT_PIXEL: [u8; 4] = [255, 0, 0, 0];
+const WHITE_PIXEL: [u8; 4] = [255; 4];
+const BAR_GRAPH_VALUE_ID_BASE: i32 = 100;
 
 const SIGNED_NUMBER_CELLS: i32 = 24;
 const DIGIT_CELLS: i32 = 10;
@@ -227,4 +245,163 @@ pub(crate) fn parse_number(
         cells_per_frame: cells_per_frame as u32,
         space_px: line.int(15),
     })
+}
+
+/// 스킨이 쓰는 시스템 이미지(`gr >= 100`). SRC에는 임시 번호를 주고, 이미지 목록이 다 모이면 `finish`로 자리를 만든다.
+#[derive(Default)]
+pub(crate) struct SystemImages {
+    used: BTreeSet<i32>,
+}
+
+/// `SystemImages::finish` 결과. 임시 번호를 진짜 이미지 번호로 바꾼다.
+pub(crate) struct SystemImageMap {
+    real_index: BTreeMap<i32, usize>,
+    pub(crate) slots: Vec<SystemImageSlot>,
+}
+
+impl SystemImages {
+    /// 시스템 이미지는 이미지 전체를 DST 크기로 늘려 그린다(SRC 좌표를 쓰지 않는다).
+    /// `allowed`에 없는 종류(곡마다 바뀌는 이미지 중 그 화면에 없는 것)는 지원하지 않는다.
+    pub(crate) fn source(
+        &mut self,
+        line: &Line,
+        unsupported: &mut Unsupported,
+        allowed: &[SystemImage],
+    ) -> Option<Source> {
+        let gr = line.int(2);
+        let supported = match gr {
+            IMAGE_TRANSPARENT | IMAGE_WHITE => true,
+            _ => system_image_kind(gr).is_some_and(|kind| allowed.contains(&kind)),
+        };
+        if !supported {
+            unsupported.mark(&format!("SRC system image {gr}"));
+            return None;
+        }
+        self.used.insert(gr);
+        let placeholder = SYSTEM_IMAGE_PLACEHOLDER_BASE + usize::try_from(gr).ok()?;
+        Some(Source {
+            x: 0,
+            y: 0,
+            w: -1,
+            h: -1,
+            div_x: 1,
+            div_y: 1,
+            ..parse_source(line, placeholder)
+        })
+    }
+
+    /// 쓰인 시스템 이미지 자리를 `images` 뒤에 붙인다. 흑·백은 1x1 이미지이고, 곡마다 바뀌는 이미지는 `None`이다.
+    pub(crate) fn finish(self, images: &mut Vec<Option<SkinImage>>) -> SystemImageMap {
+        let mut real_index = BTreeMap::new();
+        let mut slots = Vec::new();
+        for gr in self.used {
+            let index = images.len();
+            real_index.insert(gr, index);
+            let pixel = |rgba: [u8; 4]| SkinImage {
+                width: 1,
+                height: 1,
+                rgba: rgba.to_vec(),
+            };
+            match system_image_kind(gr) {
+                Some(kind) => {
+                    images.push(None);
+                    slots.push(SystemImageSlot { image: index, kind });
+                }
+                None if gr == IMAGE_TRANSPARENT => images.push(Some(pixel(TRANSPARENT_PIXEL))),
+                None => images.push(Some(pixel(WHITE_PIXEL))),
+            }
+        }
+        SystemImageMap { real_index, slots }
+    }
+}
+
+fn system_image_kind(gr: i32) -> Option<SystemImage> {
+    match gr {
+        IMAGE_STAGEFILE => Some(SystemImage::StageFile),
+        IMAGE_BACKBMP => Some(SystemImage::BackBmp),
+        IMAGE_BANNER => Some(SystemImage::Banner),
+        _ => None,
+    }
+}
+
+impl SystemImageMap {
+    /// 임시 번호를 가리키는 SRC를 진짜 번호로 바꾼다. 자리가 없으면 `None`.
+    pub(crate) fn resolve(&self, mut element: Element) -> Option<Element> {
+        if element.source.image >= SYSTEM_IMAGE_PLACEHOLDER_BASE {
+            let gr = i32::try_from(element.source.image - SYSTEM_IMAGE_PLACEHOLDER_BASE).ok()?;
+            element.source.image = *self.real_index.get(&gr)?;
+        }
+        Some(element)
+    }
+}
+
+/// `#LR2FONT`를 읽는다. 읽지 못하면 경고하고 `None`(그 폰트를 쓰는 글자는 시스템 폰트로 그린다).
+pub(crate) fn load_font(line: &Line, resolver: &PathResolver<'_>) -> Option<LoadedFont> {
+    let Some(path) = resolver.resolve(line.text(1)) else {
+        log::warn!(
+            "{}:{}: #LR2FONT file not found: {}",
+            line.file.display(),
+            line.line_number,
+            line.text(1)
+        );
+        return None;
+    };
+    match load_lr2_font(&path) {
+        Ok(font) => Some(font),
+        Err(error) => {
+            log::warn!("LR2 font {}: {error}", path.display());
+            None
+        }
+    }
+}
+
+/// 폰트 텍스처를 `images` 뒤에 붙이고 글리프가 그 번호를 가리키게 한다.
+pub(crate) fn append_fonts(
+    fonts: Vec<Option<LoadedFont>>,
+    images: &mut Vec<Option<SkinImage>>,
+) -> Vec<Option<Lr2Font>> {
+    fonts
+        .into_iter()
+        .map(|font| {
+            let mut loaded = font?;
+            let base = images.len();
+            images.extend(loaded.textures.into_iter().map(Some));
+            for glyph in loaded.font.glyphs.values_mut() {
+                glyph.image += base;
+            }
+            Some(loaded.font)
+        })
+        .collect()
+}
+
+/// 열 순서: `#SRC_TEXT, (NULL), font, st, align, edit, panel`. 입력 칸(edit)은 지원하지 않는다.
+pub(crate) fn parse_text(line: &Line, text_id: i32) -> TextElement {
+    TextElement {
+        font: usize::try_from(line.int(2)).ok(),
+        text_id,
+        align: match line.int(4) {
+            1 => TextAlign::Center,
+            2 => TextAlign::Right,
+            _ => TextAlign::Left,
+        },
+        track: Track::default(),
+    }
+}
+
+/// 열 순서: `#SRC_BARGRAPH, (NULL), gr, x, y, w, h, div_x, div_y, cycle, timer, type, muki`.
+/// 값 번호는 `type + 100`이다(beatoraja `LR2SkinCSVLoader` SRC_BARGRAPH).
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2SkinCSVLoader.java
+pub(crate) fn parse_bar_graph(line: &Line, source: Source) -> BarGraph {
+    BarGraph {
+        element: Element {
+            source,
+            ..Element::default()
+        },
+        value_id: line.int(11) + BAR_GRAPH_VALUE_ID_BASE,
+        direction: if line.int(12) == 1 {
+            BarGraphDirection::Down
+        } else {
+            BarGraphDirection::Right
+        },
+    }
 }

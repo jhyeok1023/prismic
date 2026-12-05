@@ -271,7 +271,8 @@ fn build(mut skin: SelectSkin, atlas_size_px: [u32; 2]) -> LoadedScreen {
     }
 }
 
-fn system_image_size(kind: SystemImage) -> [u32; 2] {
+/// 곡마다 바뀌는 시스템 이미지를 줄여 올릴 크기.
+pub(crate) fn system_image_size(kind: SystemImage) -> [u32; 2] {
     match kind {
         SystemImage::StageFile | SystemImage::BackBmp => STAGE_FILE_SIZE_PX,
         SystemImage::Banner => BANNER_SIZE_PX,
@@ -739,9 +740,10 @@ pub(crate) fn write_full_names(
     }
 }
 
-struct AtlasFont<'a> {
-    text: &'a mut TextRenderer,
-    image: usize,
+/// 시스템 폰트 글자를 장면 세트의 글자 아틀라스 이미지(`image`)로 그린다.
+pub(crate) struct AtlasFont<'a> {
+    pub(crate) text: &'a mut TextRenderer,
+    pub(crate) image: usize,
 }
 
 impl SystemFont for AtlasFont<'_> {

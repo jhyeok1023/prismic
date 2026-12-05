@@ -1,0 +1,125 @@
+//! beatoraja `SkinProperty`의 번호들. 결과·플레이 화면 스킨(LITONE5)이 쓰는 것만 둔다.
+//! https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinProperty.java
+
+pub const OPTION_RESULT_CLEAR: i32 = 90;
+pub const OPTION_RESULT_FAIL: i32 = 91;
+/// 150 = 난이도 없음, 151~155 = BEGINNER~INSANE.
+pub const OPTION_DIFFICULTY0: i32 = 150;
+pub const OPTION_DIFFICULTY5: i32 = 155;
+pub const OPTION_7KEYSONG: i32 = 160;
+pub const OPTION_NO_LN: i32 = 172;
+pub const OPTION_LN: i32 = 173;
+pub const OPTION_NO_STAGEFILE: i32 = 190;
+pub const OPTION_STAGEFILE: i32 = 191;
+pub const OPTION_NO_REPLAYDATA: i32 = 196;
+/// 300~307 = 이번 점수의 AAA~F.
+pub const OPTION_RESULT_AAA_1P: i32 = 300;
+pub const OPTION_RESULT_F_1P: i32 = 307;
+/// 340~347 = 지금까지 친 노트 기준 AAA~F. 결과 화면에서는 이번 점수와 같다.
+/// 320~327 = 이전 최고 점수의 AAA~F.
+pub const OPTION_BEST_AAA_1P: i32 = 320;
+pub const OPTION_BEST_F_1P: i32 = 327;
+pub const OPTION_UPDATE_SCORE: i32 = 330;
+pub const OPTION_UPDATE_MAXCOMBO: i32 = 331;
+pub const OPTION_UPDATE_MISSCOUNT: i32 = 332;
+pub const OPTION_UPDATE_SCORERANK: i32 = 335;
+pub const OPTION_DRAW_SCORE: i32 = 1330;
+pub const OPTION_DRAW_MAXCOMBO: i32 = 1331;
+pub const OPTION_DRAW_MISSCOUNT: i32 = 1332;
+pub const OPTION_DRAW_SCORERANK: i32 = 1335;
+pub const OPTION_NOW_AAA_1P: i32 = 340;
+pub const OPTION_NOW_F_1P: i32 = 347;
+pub const OPTION_NO_REPLAYDATA2: i32 = 1196;
+pub const OPTION_NO_REPLAYDATA3: i32 = 1199;
+pub const OPTION_NO_REPLAYDATA4: i32 = 1202;
+pub const OPTION_BAD_EXIST: i32 = 2244;
+pub const OPTION_POOR_EXIST: i32 = 2245;
+
+pub const NUMBER_SCORE: i32 = 71;
+pub const NUMBER_MAXCOMBO: i32 = 75;
+pub const NUMBER_MISSCOUNT: i32 = 76;
+pub const NUMBER_PLAYLEVEL: i32 = 96;
+pub const NUMBER_SCORE_RATE: i32 = 102;
+pub const NUMBER_SCORE_RATE_AFTERDOT: i32 = 103;
+pub const NUMBER_TOTALNOTES2: i32 = 106;
+pub const NUMBER_HIGHSCORE: i32 = 150;
+pub const NUMBER_DIFF_HIGHSCORE: i32 = 152;
+pub const NUMBER_DIFF_NEXTRANK: i32 = 154;
+pub const NUMBER_HIGHSCORE2: i32 = 170;
+pub const NUMBER_DIFF_HIGHSCORE2: i32 = 172;
+pub const NUMBER_TARGET_MAXCOMBO: i32 = 173;
+pub const NUMBER_DIFF_MAXCOMBO: i32 = 175;
+pub const NUMBER_TARGET_MISSCOUNT: i32 = 176;
+pub const NUMBER_DIFF_MISSCOUNT: i32 = 178;
+pub const NUMBER_BEST_RATE: i32 = 183;
+pub const NUMBER_BEST_RATE_AFTERDOT: i32 = 184;
+pub const NUMBER_GROOVEGAUGE: i32 = 107;
+/// 110~114 = PGREAT, GREAT, GOOD, BAD, POOR.
+pub const NUMBER_PERFECT: i32 = 110;
+pub const NUMBER_POOR: i32 = 114;
+pub const NUMBER_GROOVEGAUGE_AFTERDOT: i32 = 407;
+/// 410~419 = PGREAT~POOR의 FAST, SLOW가 번갈아 온다.
+pub const NUMBER_EARLY_PERFECT: i32 = 410;
+pub const NUMBER_LATE_POOR: i32 = 419;
+/// 空POOR.
+pub const NUMBER_MISS: i32 = 420;
+pub const NUMBER_EARLY_MISS: i32 = 421;
+pub const NUMBER_LATE_MISS: i32 = 422;
+pub const NUMBER_TOTALEARLY: i32 = 423;
+pub const NUMBER_TOTALLATE: i32 = 424;
+
+pub const STRING_TITLE: i32 = 10;
+pub const STRING_SUBTITLE: i32 = 11;
+pub const STRING_FULLTITLE: i32 = 12;
+pub const STRING_GENRE: i32 = 13;
+pub const STRING_ARTIST: i32 = 14;
+pub const STRING_SUBARTIST: i32 = 15;
+pub const STRING_FULLARTIST: i32 = 16;
+
+pub const OPTION_BGANORMAL: i32 = 30;
+pub const OPTION_BGAEXTEND: i32 = 31;
+pub const OPTION_CHART_NO_BPMCHANGE: i32 = 176;
+pub const OPTION_CHART_BPMCHANGE: i32 = 177;
+/// 180 = VERY HARD, 181 = HARD, 182 = NORMAL, 183 = EASY, 184 = VERY EASY.
+pub const OPTION_JUDGE_VERYHARD: i32 = 180;
+pub const OPTION_JUDGE_NORMAL: i32 = 182;
+pub const OPTION_JUDGE_VERYEASY: i32 = 184;
+pub const OPTION_NO_BACKBMP: i32 = 194;
+pub const OPTION_BACKBMP: i32 = 195;
+
+pub const NUMBER_LANECOVER1: i32 = 14;
+pub const NUMBER_MAXBPM: i32 = 90;
+pub const NUMBER_MINBPM: i32 = 91;
+pub const NUMBER_POINT: i32 = 100;
+pub const NUMBER_SCORE2: i32 = 101;
+pub const NUMBER_COMBO: i32 = 104;
+pub const NUMBER_MAXCOMBO2: i32 = 105;
+pub const NUMBER_TOTAL_RATE: i32 = 115;
+pub const NUMBER_TOTAL_RATE_AFTERDOT: i32 = 116;
+pub const NUMBER_NOWBPM: i32 = 160;
+pub const NUMBER_PLAYTIME_MINUTE: i32 = 161;
+pub const NUMBER_PLAYTIME_SECOND: i32 = 162;
+pub const NUMBER_TIMELEFT_MINUTE: i32 = 163;
+pub const NUMBER_TIMELEFT_SECOND: i32 = 164;
+pub const NUMBER_HISPEED: i32 = 310;
+pub const NUMBER_HISPEED_AFTERDOT: i32 = 311;
+pub const NUMBER_DURATION: i32 = 312;
+pub const NUMBER_DURATION_GREEN: i32 = 313;
+pub const NUMBER_LIFT1: i32 = 314;
+pub const NUMBER_COMBOBREAK: i32 = 425;
+
+/// `RateType`(막대 그래프는 LR2 종류 + 100, 슬라이더는 type 그대로).
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/property/RateType.java
+pub const RATE_LANECOVER: i32 = 4;
+pub const RATE_LANECOVER2: i32 = 5;
+pub const RATE_MUSIC_PROGRESS: i32 = 6;
+pub const RATE_MUSIC_PROGRESS_BAR: i32 = 101;
+pub const RATE_SCORE: i32 = 110;
+pub const RATE_SCORE_FINAL: i32 = 111;
+pub const RATE_BESTSCORE_NOW: i32 = 112;
+pub const RATE_BESTSCORE: i32 = 113;
+/// 140~144 = PGREAT~POOR 수 ÷ 총 노트 수.
+pub const RATE_PGREAT: i32 = 140;
+pub const RATE_POOR: i32 = 144;
+pub const RATE_MAXCOMBO: i32 = 145;
+pub const RATE_EXSCORE: i32 = 147;

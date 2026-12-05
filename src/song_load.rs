@@ -8,9 +8,19 @@ use prismic_audio::{KeysoundBank, TimelineEvent, frame_from_chart_ns, load_keyso
 use prismic_bga::BgaLoadResult;
 use prismic_bms::{Chart, NoteKind, load_chart_file};
 use prismic_config::ScreenSkin;
-use prismic_skin::{PlaySkin, SkinObject, SkinSettings, SystemOps, load_play_skin};
+use prismic_library::Difficulty;
+use prismic_skin::{
+    PlaySkin, SkinImage, SkinObject, SkinSettings, SystemImage, SystemOps, load_play_skin,
+};
 
 use crate::bga_assets;
+use crate::select_skin::{difficulty_number, system_image_size};
+use crate::skin_property::{
+    OPTION_7KEYSONG, OPTION_BACKBMP, OPTION_BGAEXTEND, OPTION_BGANORMAL, OPTION_CHART_BPMCHANGE,
+    OPTION_CHART_NO_BPMCHANGE, OPTION_DIFFICULTY0, OPTION_DIFFICULTY5, OPTION_JUDGE_NORMAL,
+    OPTION_JUDGE_VERYEASY, OPTION_JUDGE_VERYHARD, OPTION_LN, OPTION_NO_BACKBMP, OPTION_NO_LN,
+    OPTION_NO_STAGEFILE, OPTION_STAGEFILE,
+};
 
 const NANOS_PER_SECOND: i64 = 1_000_000_000;
 // 로드 때 참으로 두는 LR2 시스템 op. 번호는 beatoraja `SkinProperty`와 같다.
@@ -178,25 +188,93 @@ fn load_and_report_skin(
     } else {
         OPTION_CHART_WITH_BGA
     };
-    let system_ops = SystemOps {
-        enabled: [
-            autoplay_op,
-            OPTION_LOADED,
-            OPTION_GAUGE_GROOVE,
-            OPTION_BGA_ON,
-            chart_bga_op,
-        ]
-        .into_iter()
-        .collect(),
-        ..SystemOps::default()
-    };
+    let system_ops = play_system_ops(chart, [autoplay_op, chart_bga_op]);
     let settings = SkinSettings {
         option_choices: skin_settings.options.clone(),
         file_choices: skin_settings.files.clone(),
     };
-    let skin = load_play_skin(skin_path, skins_dir, &settings, &system_ops)?;
+    let mut skin = load_play_skin(skin_path, skins_dir, &settings, &system_ops)?;
+    fill_system_images(&mut skin, chart);
     print_skin_summary(&skin, started.elapsed().as_secs_f64());
     Ok(skin)
+}
+
+/// 로드 때 정해지는 op. 참인 op의 반대쪽은 `disabled`에 넣어 모르는 op 경고를 남기지 않는다.
+fn play_system_ops(chart: &Chart, extra: [i32; 2]) -> SystemOps {
+    let difficulty =
+        OPTION_DIFFICULTY0 + difficulty_number(Difficulty::from_bms(chart.meta.difficulty)) as i32;
+    let has_long_notes = chart
+        .notes
+        .iter()
+        .any(|note| matches!(note.kind, NoteKind::Long { .. }));
+    let has_stage_file = chart.meta.stage_file.as_deref().is_some_and(Path::is_file);
+    let bpms = chart
+        .timing
+        .iter()
+        .map(|segment| segment.bpm)
+        .filter(|bpm| *bpm > 0.0);
+    let bpm_changes = bpms.clone().fold(f64::INFINITY, f64::min) < bpms.fold(0.0, f64::max);
+    let pick = |on: bool, yes: i32, no: i32| if on { (yes, no) } else { (no, yes) };
+    let choices = [
+        pick(has_long_notes, OPTION_LN, OPTION_NO_LN),
+        pick(has_stage_file, OPTION_STAGEFILE, OPTION_NO_STAGEFILE),
+        // `#BACKBMP`는 읽지 않는다.
+        (OPTION_NO_BACKBMP, OPTION_BACKBMP),
+        pick(
+            bpm_changes,
+            OPTION_CHART_BPMCHANGE,
+            OPTION_CHART_NO_BPMCHANGE,
+        ),
+        // BGA 확대 설정은 없다.
+        (OPTION_BGANORMAL, OPTION_BGAEXTEND),
+    ];
+    let mut enabled: std::collections::BTreeSet<i32> = [
+        OPTION_LOADED,
+        OPTION_GAUGE_GROOVE,
+        OPTION_BGA_ON,
+        OPTION_7KEYSONG,
+        difficulty,
+        // 판정 폭은 IIDX 고정이므로 `#RANK`와 상관없이 NORMAL로 보여준다.
+        OPTION_JUDGE_NORMAL,
+    ]
+    .into_iter()
+    .chain(extra)
+    .collect();
+    let mut disabled: std::collections::BTreeSet<i32> = (OPTION_DIFFICULTY0..=OPTION_DIFFICULTY5)
+        .chain(OPTION_JUDGE_VERYHARD..=OPTION_JUDGE_VERYEASY)
+        .filter(|op| !enabled.contains(op))
+        .collect();
+    for (on, off) in choices {
+        enabled.insert(on);
+        disabled.insert(off);
+    }
+    SystemOps { enabled, disabled }
+}
+
+/// 스킨의 스테이지파일·배너 자리에 이 차트의 이미지를 넣는다. 없거나 읽지 못하면 비워 두고 그 오브젝트는 그리지 않는다.
+fn fill_system_images(skin: &mut PlaySkin, chart: &Chart) {
+    for slot in skin.system_images.clone() {
+        let path = match slot.kind {
+            SystemImage::StageFile => chart.meta.stage_file.as_deref(),
+            SystemImage::Banner => chart.meta.banner.as_deref(),
+            SystemImage::BackBmp => None,
+        };
+        let Some(path) = path else {
+            continue;
+        };
+        match prismic_bga::load_image_resized(path, system_image_size(slot.kind)) {
+            Ok(image) => {
+                if let Some(target) = skin.images.get_mut(slot.image) {
+                    *target = Some(SkinImage {
+                        width: image.width,
+                        height: image.height,
+                        rgba: image.rgba,
+                    });
+                }
+            }
+            Err(error) => log::info!("{}: {error}", path.display()),
+        }
+    }
 }
 
 fn print_skin_summary(skin: &PlaySkin, load_sec: f64) {

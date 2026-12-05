@@ -2,9 +2,9 @@
 //! 결정 화면이 끝나면 시작한다(`start`).
 
 #[cfg(target_os = "linux")]
-pub(crate) use linux::PlaySession;
+pub(crate) use linux::{PlaySession, PlayStatus};
 #[cfg(not(target_os = "linux"))]
-pub(crate) use unsupported::PlaySession;
+pub(crate) use unsupported::{PlaySession, PlayStatus};
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -24,15 +24,19 @@ mod linux {
     use prismic_input::{EvdevInput, LaneEvent};
     use prismic_judge::{GrooveGauge, Judge, JudgeEvent, Judgment, NotePart, ScoreBoard};
     use prismic_pipewire::{PlaybackStream, StreamOptions, monotonic_now_ns};
+    use prismic_record::BestRecord;
     use prismic_render::{
-        BgaState, GaugeScale, GreenNumber, NoteProgress, PlayObjects, RecentJudge, ScrollMap,
-        SkinRenderer, SkinState, SpriteList, step_hi_speed, visible_beats,
+        BgaState, GaugeScale, GreenNumber, LaneCover, NoteProgress, PlayObjects, RecentJudge,
+        ScrollMap, SkinRenderer, SkinState, SpriteList, SystemFont, lane_beats, step_hi_speed,
     };
     use prismic_skin::SkinImage;
+    use prismic_text::{ATLAS_SIZE_PX, TextRenderer};
     use sdl3::keyboard::Keycode;
 
     use crate::bga_assets::{self, BgaImageRef};
+    use crate::play_values::{PlayInfo, PlayView};
     use crate::result::PlayResult;
+    use crate::select_skin::AtlasFont;
     use crate::song_load::LoadedSong;
     use crate::texture_upload::{TEXTURE_UPLOAD_BYTES_PER_FRAME, UploadQueue};
     use crate::window::Gpu;
@@ -51,6 +55,29 @@ mod linux {
     const JUDGE_OFFSET_NS: i64 = crate::JUDGE_OFFSET_MS * NANOS_PER_MILLI;
     /// IIDX START 버튼. 하이스피드 변경에만 쓰므로 입력 스레드가 아니라 창 키 이벤트로 받는다.
     const START_KEY: Keycode = Keycode::Return;
+    /// START 두 번 누름으로 SUD+를 켜고 끌 때 두 누름의 최대 간격. IIDX 자료가 없어 사용자가 정했다.
+    const START_DOUBLE_TAP: Duration = Duration::from_millis(300);
+    /// START+스크래치 한 번에 SUD+를 내리는 흰 숫자. IIDX 자료가 없어 사용자가 정했다.
+    const COVER_STEP_WHITE: u32 = 50;
+
+    /// 매 프레임 `PlaySession::update`의 결과.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum PlayStatus {
+        Playing,
+        /// 곡 끝·FAILED 연출까지 끝났다. `finish`를 부른다.
+        Finished,
+    }
+
+    /// 곡이 끝난 뒤의 연출. beatoraja `BMSPlayer`의 STATE_FINISHED/STATE_FAILED를 따른다.
+    /// IIDX의 곡 끝 대기 시간 자료를 찾지 못해 스킨의 `#FADEOUT`·`#CLOSE`를 쓴다.
+    /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/play/BMSPlayer.java
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Ending {
+        /// 페이드아웃 타이머(2)를 켠 차트 시각. `#FADEOUT`이 지나면 결과로 간다.
+        FadeOut { started_ns: i64 },
+        /// FAILED 타이머(3)를 켠 차트 시각. `#CLOSE`가 지나면 결과로 간다.
+        Failed { started_ns: i64 },
+    }
 
     /// 입력 스레드가 메인 스레드로 보내는 것. 키 입력은 키빔 같은 스킨 타이머에 쓴다.
     #[derive(Debug, Clone, Copy)]
@@ -111,16 +138,29 @@ mod linux {
         scene: PlayScene,
         stream: Option<PlaybackStream>,
         started_at: Option<Instant>,
-        quit_requested: bool,
+        /// ESC를 눌렀고 아직 처리하지 않았다.
+        escape_pending: bool,
+        /// 노트가 남은 채 ESC로 끝냈다. 결과는 FAILED다.
+        aborted: bool,
+        ending: Option<Ending>,
+        /// 연출 중에 ESC를 다시 눌러 연출을 건너뛴다.
+        skip_ending: bool,
+        /// 스킨 `#FADEOUT`·`#CLOSE`(ms). 스킨이 없으면 기다리지 않는다.
+        fade_out_ms: i64,
+        close_ms: i64,
     }
 
     impl PlaySession {
         /// 플레이 세트를 만들고, 키보드와 오디오 스트림을 연다. 이미지는 `pump_uploads`로 올린다.
+        /// `best`는 이 차트의 지금까지 최고 기록이다. `text`가 있으면 스킨 글자의 글리프를 미리 만든다.
         pub(crate) fn prepare(
             loaded: LoadedSong,
             gpu: &mut Gpu<'_>,
             audio: &AudioConfig,
             green_number: GreenNumber,
+            lane_cover: LaneCover,
+            best: Option<BestRecord>,
+            text: Option<&mut TextRenderer>,
         ) -> Result<Self, String> {
             let LoadedSong {
                 chart,
@@ -146,11 +186,13 @@ mod linux {
                     .iter()
                     .map(|&time_ns| scroll.beat_at(time_ns))
                     .collect();
-                SkinRenderer::new(
+                let mut renderer = SkinRenderer::new(
                     skin,
-                    visible_beats(green_number, chart.meta.initial_bpm),
+                    lane_beats(green_number, chart.meta.initial_bpm, lane_cover),
                     bar_line_beats,
-                )
+                );
+                renderer.set_lift(lane_cover.lift_fraction());
+                renderer
             });
             let skin_images = skin
                 .as_mut()
@@ -160,7 +202,8 @@ mod linux {
                 Some(BgaLoadResult { assets, videos, .. }) => (assets, Some(videos)),
                 None => (Vec::new(), None),
             };
-            let mut streaming_sizes_px = Vec::new();
+            // 스트리밍 슬롯 0은 글자 아틀라스다(다른 장면 세트와 같다).
+            let mut streaming_sizes_px = vec![[ATLAS_SIZE_PX, ATLAS_SIZE_PX]];
             let mut bga_refs = Vec::new();
             let bga = videos.map(|videos| {
                 let (layout, refs) = bga_assets::layout(
@@ -186,6 +229,26 @@ mod linux {
                 bga_assets,
                 bga_refs,
             };
+            let atlas_image = pending_images.len();
+            let info = PlayInfo::new(&chart, best);
+            if let (Some(renderer), Some(text)) = (&renderer, text) {
+                let score = ScoreBoard::default();
+                let view = PlayView {
+                    info: &info,
+                    score: &score,
+                    scroll: &scroll,
+                    green_number,
+                    lane_cover,
+                    now_ns: 0,
+                };
+                renderer.prewarm_text(
+                    &view,
+                    &mut AtlasFont {
+                        text,
+                        image: atlas_image,
+                    },
+                );
+            }
             let coordinate_size_px =
                 skin.as_ref()
                     .map_or(crate::window::UNSKINNED_COORDINATE_SIZE_PX, |skin| {
@@ -228,26 +291,32 @@ mod linux {
             let start_lead_ns = skin.as_ref().map_or(START_LEAD_NS, |skin| {
                 START_LEAD_NS.max(i64::from(skin.scene_times.play_start_ms) * NANOS_PER_MILLI)
             });
-            let last_note_end_ns = chart
-                .notes
+            let last_note_end_ns = info.song_length_ns();
+            let (fade_out_ms, close_ms) = skin.as_ref().map_or((0, 0), |skin| {
+                (
+                    i64::from(skin.scene_times.fade_out_ms.max(0)),
+                    i64::from(skin.scene_times.close_ms.max(0)),
+                )
+            });
+            let bar_line_beats: Vec<f64> = chart
+                .bar_lines_ns
                 .iter()
-                .map(|note| match note.kind {
-                    NoteKind::Long { end_time_ns, .. } => end_time_ns,
-                    NoteKind::Normal | NoteKind::Mine { .. } => note.time_ns,
-                })
-                .max()
-                .unwrap_or(0);
+                .map(|&time_ns| scroll.beat_at(time_ns))
+                .collect();
             let (start_sender, start_receiver) = mpsc::channel();
+            let mut skin_state = SkinState::new(
+                -start_lead_ns,
+                last_note_end_ns,
+                gauge.value_percent(),
+                GAUGE_SCALE,
+                bar_line_beats,
+            );
+            skin_state.set_lane_cover(false, lane_cover);
             let scene = PlayScene {
                 control,
                 progress: vec![NoteProgress::Pending; chart.notes.len()],
                 skin: renderer,
-                skin_state: SkinState::new(
-                    -start_lead_ns,
-                    last_note_end_ns,
-                    gauge.value_percent(),
-                    GAUGE_SCALE,
-                ),
+                skin_state,
                 chart,
                 scroll,
                 start_lead_ns,
@@ -262,7 +331,11 @@ mod linux {
                 warned_cycle: false,
                 requested_quantum_frames: mixer_config.quantum_frames(),
                 green_number,
+                lane_cover,
                 start_held: false,
+                last_start_press: None,
+                info,
+                atlas_image,
             };
             Ok(Self {
                 set,
@@ -278,7 +351,12 @@ mod linux {
                 scene,
                 stream: Some(stream),
                 started_at: None,
-                quit_requested: false,
+                escape_pending: false,
+                aborted: false,
+                ending: None,
+                skip_ending: false,
+                fade_out_ms,
+                close_ms,
             })
         }
 
@@ -339,33 +417,73 @@ mod linux {
             Ok(())
         }
 
-        /// 매 프레임 부른다. 곡이 끝났거나 ESC를 눌렀거나 오디오가 시작하지 않으면 `Ok(false)`, 실패면 에러다.
-        pub(crate) fn update(&mut self) -> Result<bool, String> {
+        /// 매 프레임 부른다. 곡 끝·FAILED 연출이 끝나면 `Finished`, 실패면 에러다.
+        pub(crate) fn update(&mut self) -> Result<PlayStatus, String> {
             let Some(started_at) = self.started_at else {
-                return Ok(true);
+                return Ok(PlayStatus::Playing);
             };
-            if self.quit_requested {
-                return Ok(false);
-            }
             if self.scene.chart_zero_frame.is_none() && !self.scene.try_start_timeline() {
+                if self.escape_pending {
+                    self.aborted = true;
+                    return Ok(PlayStatus::Finished);
+                }
                 if started_at.elapsed() > FIRST_CYCLE_TIMEOUT {
                     return Err(format!(
                         "PipeWire did not process its first cycle within {FIRST_CYCLE_TIMEOUT:?}"
                     ));
                 }
-                return Ok(true);
+                return Ok(PlayStatus::Playing);
             }
             self.scene.check_cycle();
             self.scene.drain_play_events();
-            let finished = self.scene.control.is_finished()
-                && self.shared.judge_complete.load(Ordering::Acquire);
-            Ok(!finished)
+            let Some(now_ns) = self.scene.display_now_ns() else {
+                return Ok(PlayStatus::Playing);
+            };
+            let judge_complete = self.shared.judge_complete.load(Ordering::Acquire);
+            if self.ending.is_none() {
+                if std::mem::take(&mut self.escape_pending) {
+                    self.begin_ending_on_escape(judge_complete, now_ns);
+                } else if judge_complete && self.scene.control.is_finished() {
+                    self.ending = Some(Ending::FadeOut { started_ns: now_ns });
+                    self.scene.skin_state.start_fadeout(now_ns);
+                }
+            }
+            let Some(ending) = self.ending else {
+                return Ok(PlayStatus::Playing);
+            };
+            let (started_ns, wait_ms) = match ending {
+                Ending::FadeOut { started_ns } => (started_ns, self.fade_out_ms),
+                Ending::Failed { started_ns } => (started_ns, self.close_ms),
+            };
+            let done = self.skip_ending || now_ns - started_ns >= wait_ms * NANOS_PER_MILLI;
+            Ok(if done {
+                PlayStatus::Finished
+            } else {
+                PlayStatus::Playing
+            })
+        }
+
+        /// 노트를 다 판정한 뒤의 ESC는 곡 끝과 같고, 그 전이면 FAILED다(beatoraja `BMSPlayer.stopPlay`).
+        fn begin_ending_on_escape(&mut self, judge_complete: bool, now_ns: i64) {
+            if judge_complete {
+                self.ending = Some(Ending::FadeOut { started_ns: now_ns });
+                self.scene.skin_state.start_fadeout(now_ns);
+                return;
+            }
+            self.aborted = true;
+            self.ending = Some(Ending::Failed { started_ns: now_ns });
+            self.scene.skin_state.start_failed(now_ns);
+            // 판정과 키음을 멈춘다. 입력 스레드는 종료 플래그를 보고 끝난다.
+            self.shared.stop.store(true, Ordering::Release);
+            self.scene.control.send(MixerCommand::StopTimeline);
+            self.scene.control.send(MixerCommand::StopAllVoices);
         }
 
         pub(crate) fn on_key_down(&mut self, key: Keycode) {
             match key {
-                Keycode::Escape => self.quit_requested = true,
-                START_KEY => self.scene.start_held = true,
+                Keycode::Escape if self.ending.is_some() => self.skip_ending = true,
+                Keycode::Escape => self.escape_pending = true,
+                START_KEY => self.scene.on_start_pressed(Instant::now()),
                 _ => {}
             }
         }
@@ -373,6 +491,9 @@ mod linux {
         pub(crate) fn on_key_up(&mut self, key: Keycode) {
             if key == START_KEY {
                 self.scene.start_held = false;
+                self.scene
+                    .skin_state
+                    .set_lane_cover(false, self.scene.lane_cover);
             }
         }
 
@@ -381,12 +502,19 @@ mod linux {
             self.scene.green_number
         }
 
+        /// 지금 레인 커버. 플레이 중 START 두 번·START+스크래치로 바뀌었을 수 있다.
+        pub(crate) fn lane_cover(&self) -> LaneCover {
+            self.scene.lane_cover
+        }
+
+        /// `text`가 없으면 스킨 글자 중 LR2 폰트에 없는 글자를 그리지 않는다.
         pub(crate) fn draw(
             &mut self,
             sprites: &mut SpriteList,
             uploader: &mut TextureUploader<'_>,
+            text: Option<&mut TextRenderer>,
         ) {
-            self.scene.draw(sprites, uploader);
+            self.scene.draw(sprites, uploader, text);
         }
 
         /// 시작하지 않고 버린다. 플레이 세트를 지운다. 스레드와 오디오는 drop이 멈춘다.
@@ -430,7 +558,7 @@ mod linux {
                 &self.scene.chart,
                 &self.scene.score,
                 &self.scene.gauge,
-                self.quit_requested,
+                self.aborted,
             ))
         }
 
@@ -642,7 +770,33 @@ mod linux {
         warned_cycle: bool,
         requested_quantum_frames: u32,
         green_number: GreenNumber,
+        lane_cover: LaneCover,
         start_held: bool,
+        /// 마지막 START 누름(두 번 누름 판정용). 두 번 누름을 처리하면 지운다.
+        last_start_press: Option<Instant>,
+        info: PlayInfo,
+        /// 시스템 폰트 글자 아틀라스의 GPU 이미지 번호.
+        atlas_image: usize,
+    }
+
+    /// 시스템 폰트가 없을 때(폰트를 찾지 못한 CLI 경로) 쓴다. 글자를 그리지 않는다.
+    struct NoFont;
+
+    impl SystemFont for NoFont {
+        fn advance_px(&mut self, _ch: char, _px_size: u16) -> f32 {
+            0.0
+        }
+
+        fn draw_char(
+            &mut self,
+            _ch: char,
+            _top_left_px: [f32; 2],
+            _px_size: u16,
+            _x_scale: f32,
+            _color: [f32; 4],
+            _out: &mut SpriteList,
+        ) {
+        }
     }
 
     impl PlayScene {
@@ -684,10 +838,47 @@ mod linux {
                     } => {
                         self.skin_state.on_key(lane.index(), pressed, time_ns);
                         if pressed && self.start_held {
-                            self.change_hi_speed(lane);
+                            if lane == Lane::Scratch {
+                                self.set_lane_cover(self.lane_cover.lower_sudden(COVER_STEP_WHITE));
+                            } else {
+                                self.change_hi_speed(lane);
+                            }
                         }
                     }
                 }
+            }
+        }
+
+        /// IIDX: START를 두 번 누르면 SUD+를 켜고 끈다. 키 반복으로 들어온 누름은 무시한다.
+        /// https://keionkakimasen.hatenadiary.com/entry/2022/11/12/190000
+        fn on_start_pressed(&mut self, now: Instant) {
+            if self.start_held {
+                return;
+            }
+            self.start_held = true;
+            let double_tap = self
+                .last_start_press
+                .is_some_and(|last| now.duration_since(last) <= START_DOUBLE_TAP);
+            if double_tap {
+                self.last_start_press = None;
+                self.set_lane_cover(self.lane_cover.toggle_sudden_plus());
+            } else {
+                self.last_start_press = Some(now);
+                self.skin_state.set_lane_cover(true, self.lane_cover);
+            }
+        }
+
+        /// 녹색 숫자는 그대로 두고 레인 전체 길이(beat)만 다시 정한다(IIDX FHS).
+        /// https://keionkakimasen.hatenadiary.com/entry/2022/11/12/190000 (「ハイスピード」 항목)
+        fn set_lane_cover(&mut self, lane_cover: LaneCover) {
+            self.lane_cover = lane_cover;
+            self.skin_state.set_lane_cover(self.start_held, lane_cover);
+            if let Some(skin) = &mut self.skin {
+                skin.set_visible_beats(lane_beats(
+                    self.green_number,
+                    self.chart.meta.initial_bpm,
+                    lane_cover,
+                ));
             }
         }
 
@@ -700,18 +891,18 @@ mod linux {
                 Lane::Scratch => return,
             };
             let base_bpm = self.chart.meta.initial_bpm;
-            let green_number = step_hi_speed(self.green_number, base_bpm, faster);
+            let green_number = step_hi_speed(self.green_number, base_bpm, self.lane_cover, faster);
             if green_number == self.green_number {
                 return;
             }
             self.green_number = green_number;
             if let Some(skin) = &mut self.skin {
-                skin.set_visible_beats(visible_beats(green_number, base_bpm));
+                skin.set_visible_beats(lane_beats(green_number, base_bpm, self.lane_cover));
             }
             log::info!(
                 "green number {} (HS {:.2})",
                 green_number.0,
-                green_number.hi_speed(base_bpm)
+                green_number.hi_speed(base_bpm, self.lane_cover)
             );
         }
 
@@ -750,6 +941,9 @@ mod linux {
             self.skin_state
                 .on_hold(lane, progress == NoteProgress::Holding, time_ns);
             self.progress[event.note_index as usize] = progress;
+            if self.info.is_full_combo(&self.score) {
+                self.skin_state.on_full_combo(time_ns);
+            }
         }
 
         /// 오토플레이는 판정이 없으므로 시각으로 노트를 지운다.
@@ -774,16 +968,27 @@ mod linux {
             }
         }
 
+        /// 지금 화면에 보이는 차트 시각(디스플레이 오프셋 포함). 타임라인을 시작하기 전이면 `None`.
         /// 화면 시각은 오디오 시계로 잰다. 프레임 간격을 누적하지 않는다.
-        fn draw(&mut self, sprites: &mut SpriteList, uploader: &mut TextureUploader<'_>) {
-            let (Some(chart_zero_frame), Some(clock)) =
-                (self.chart_zero_frame, self.control.clock())
-            else {
+        fn display_now_ns(&self) -> Option<i64> {
+            let chart_zero_frame = self.chart_zero_frame?;
+            let clock = self.control.clock()?;
+            let heard_frame = clock.frame_at(monotonic_now_ns());
+            Some(
+                chart_ns_from_frame(heard_frame, chart_zero_frame)
+                    + crate::DISPLAY_OFFSET_MS * NANOS_PER_MILLI,
+            )
+        }
+
+        fn draw(
+            &mut self,
+            sprites: &mut SpriteList,
+            uploader: &mut TextureUploader<'_>,
+            text: Option<&mut TextRenderer>,
+        ) {
+            let Some(now_ns) = self.display_now_ns() else {
                 return;
             };
-            let heard_frame = clock.frame_at(monotonic_now_ns());
-            let now_ns = chart_ns_from_frame(heard_frame, chart_zero_frame)
-                + crate::DISPLAY_OFFSET_MS * NANOS_PER_MILLI;
             if crate::AUTOPLAY {
                 self.update_autoplay_progress(now_ns);
             }
@@ -793,15 +998,37 @@ mod linux {
             let Some(skin) = self.skin.as_mut() else {
                 return;
             };
-            self.skin_state.update(now_ns);
+            let view = PlayView {
+                info: &self.info,
+                score: &self.score,
+                scroll: &self.scroll,
+                green_number: self.green_number,
+                lane_cover: self.lane_cover,
+                now_ns,
+            };
+            self.skin_state.set_now_dj_level(view.now_dj_level());
             let current_beat = self.scroll.beat_at(now_ns);
+            self.skin_state.update(now_ns, current_beat);
+            let mut atlas_font;
+            let system: &mut dyn SystemFont = match text {
+                Some(text) => {
+                    atlas_font = AtlasFont {
+                        text,
+                        image: self.atlas_image,
+                    };
+                    &mut atlas_font
+                }
+                None => &mut NoFont,
+            };
             skin.draw(
                 &self.skin_state,
                 PlayObjects {
                     notes: &self.chart.notes,
                     progress: &self.progress,
                     bga: self.bga.as_ref().map(|bga| &bga.state),
+                    values: &view,
                 },
+                system,
                 now_ns,
                 current_beat,
                 sprites,
@@ -814,12 +1041,20 @@ mod linux {
 mod unsupported {
     use prismic_config::AudioConfig;
     use prismic_gpu::{TextureSetId, TextureUploader};
-    use prismic_render::{GreenNumber, SpriteList};
+    use prismic_record::BestRecord;
+    use prismic_render::{GreenNumber, LaneCover, SpriteList};
+    use prismic_text::TextRenderer;
     use sdl3::keyboard::Keycode;
 
     use crate::result::PlayResult;
     use crate::song_load::LoadedSong;
     use crate::window::Gpu;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum PlayStatus {
+        Playing,
+        Finished,
+    }
 
     /// 오디오 출력과 입력 백엔드가 아직 없는 플랫폼. 만들 수 없다.
     pub(crate) enum PlaySession {}
@@ -830,6 +1065,9 @@ mod unsupported {
             _gpu: &mut Gpu<'_>,
             _audio: &AudioConfig,
             _green_number: GreenNumber,
+            _lane_cover: LaneCover,
+            _best: Option<BestRecord>,
+            _text: Option<&mut TextRenderer>,
         ) -> Result<Self, String> {
             Err(String::from(
                 "audio output is not available on this platform yet",
@@ -852,7 +1090,7 @@ mod unsupported {
             match *self {}
         }
 
-        pub(crate) fn update(&mut self) -> Result<bool, String> {
+        pub(crate) fn update(&mut self) -> Result<PlayStatus, String> {
             match *self {}
         }
 
@@ -868,10 +1106,15 @@ mod unsupported {
             match *self {}
         }
 
+        pub(crate) fn lane_cover(&self) -> LaneCover {
+            match *self {}
+        }
+
         pub(crate) fn draw(
             &mut self,
             _sprites: &mut SpriteList,
             _uploader: &mut TextureUploader<'_>,
+            _text: Option<&mut TextRenderer>,
         ) {
             match *self {}
         }

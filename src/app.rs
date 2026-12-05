@@ -10,12 +10,12 @@ use std::time::{Duration, Instant};
 use prismic_config::{AudioConfig, Config, ScreenSkin};
 use prismic_gpu::{GpuError, ImageRgba8, TextureSetId, TextureUploader};
 use prismic_record::{BestRecord, BestRecords, RecordStore};
-use prismic_render::{GreenNumber, SpriteList};
+use prismic_render::{GreenNumber, LaneCover, SpriteList};
 use prismic_text::{ATLAS_SIZE_PX, TextRenderer};
 use sdl3::keyboard::Keycode;
 
 use crate::menu::{self, Boot, Select, State, Ui};
-use crate::play::PlaySession;
+use crate::play::{PlaySession, PlayStatus};
 use crate::preview::SongPreview;
 use crate::result::{self, PlayResult};
 use crate::select_skin::{self, LoadedScreen, SkinImages, SkinnedScreen, SystemImagePaths};
@@ -453,6 +453,7 @@ pub(crate) struct App {
     audio: AudioConfig,
     /// 플레이 중 START+건반으로 바뀌면 다음 곡에도 이어 쓴다.
     green_number: GreenNumber,
+    lane_cover: LaneCover,
     skins_dir: PathBuf,
     play_skin: ScreenSkin,
     /// 스킨 화면의 시스템 폰트 글자. CLI 경로에서 폰트를 찾지 못하면 `None`이고 결과 화면을 건너뛴다.
@@ -498,6 +499,7 @@ impl App {
         let app = Self {
             audio: config.audio.clone(),
             green_number: GreenNumber::new(config.play.green_number),
+            lane_cover: lane_cover_of(&config.play),
             result_screens: ResultScreens::start(&config.skin.result, &skins_dir),
             skins_dir,
             play_skin: config.skin.play.clone(),
@@ -537,6 +539,7 @@ impl App {
         Self {
             audio: config.audio.clone(),
             green_number: GreenNumber::new(config.play.green_number),
+            lane_cover: lane_cover_of(&config.play),
             skins_dir,
             play_skin: config.skin.play.clone(),
             text,
@@ -555,16 +558,18 @@ impl App {
     }
 
     /// 곡 선택이 있으면 다른 곡을 고를 수 있으므로 종료 코드에 남기지 않는다.
-    /// 플레이 중 바뀐 녹색 숫자를 다음 곡에 쓰고 `config.toml`에도 남긴다.
-    /// 파일을 다시 읽어 녹색 숫자만 바꾼다. 게임이 뜬 뒤 런처가 저장한 다른 값을 덮지 않게 하려는 것이다.
-    fn remember_green_number(&mut self, play: &PlaySession) {
+    /// 플레이 중 바뀐 녹색 숫자·SUD+를 다음 곡에 쓰고 `config.toml`에도 남긴다.
+    /// 파일을 다시 읽어 그 값만 바꾼다. 게임이 뜬 뒤 런처가 저장한 다른 값을 덮지 않게 하려는 것이다.
+    fn remember_play_speed(&mut self, play: &PlaySession) {
         let green_number = play.green_number();
-        if green_number == self.green_number {
+        let lane_cover = play.lane_cover();
+        if green_number == self.green_number && lane_cover == self.lane_cover {
             return;
         }
         self.green_number = green_number;
-        if let Err(error) = save_green_number(green_number) {
-            log::warn!("failed to save the green number: {error}");
+        self.lane_cover = lane_cover;
+        if let Err(error) = save_play_speed(green_number, lane_cover) {
+            log::warn!("failed to save the green number and sudden+: {error}");
         }
     }
 
@@ -673,11 +678,16 @@ impl App {
             && let Some(result) = song.poll()
         {
             loading.song = None;
+            let loaded = result?;
+            let best = self.best_records.get(&loaded.chart.meta.sha256).copied();
             loading.play = Some(PlaySession::prepare(
-                result?,
+                loaded,
                 gpu,
                 &self.audio,
                 self.green_number,
+                self.lane_cover,
+                best,
+                self.text.as_mut(),
             )?);
         }
         if let Some(play) = &mut loading.play {
@@ -767,10 +777,20 @@ impl App {
     }
 }
 
-fn save_green_number(green_number: GreenNumber) -> Result<(), Box<dyn std::error::Error>> {
+fn lane_cover_of(play: &prismic_config::PlayConfig) -> LaneCover {
+    LaneCover::new(play.sudden_plus, play.sudden_white, play.lift_white)
+}
+
+/// LIFT는 플레이 중에 바뀌지 않으므로 쓰지 않는다.
+fn save_play_speed(
+    green_number: GreenNumber,
+    lane_cover: LaneCover,
+) -> Result<(), Box<dyn std::error::Error>> {
     let path = prismic_config::config_path()?;
     let mut config = prismic_config::load(&path)?;
     config.play.green_number = green_number.0;
+    config.play.sudden_plus = lane_cover.sudden_plus;
+    config.play.sudden_white = lane_cover.sudden_white;
     prismic_config::save(&path, &config)?;
     Ok(())
 }
@@ -841,7 +861,13 @@ impl window::App for App {
                         loading.longest_frame_gap.as_secs_f64() * 1000.0
                     );
                     match play.start() {
-                        Ok(()) => self.phase = Phase::Playing(Box::new(play)),
+                        Ok(()) => {
+                            // 플레이 세트의 아틀라스 슬롯은 비어 있으므로 다음 프레임에 통째로 올린다.
+                            if let Some(text) = &mut self.text {
+                                text.mark_atlas_dirty();
+                            }
+                            self.phase = Phase::Playing(Box::new(play));
+                        }
                         Err(error) => {
                             log::error!("{error}");
                             self.song_failed();
@@ -857,16 +883,16 @@ impl window::App for App {
                 }
             },
             Phase::Playing(mut play) => match play.update() {
-                Ok(true) => self.phase = Phase::Playing(play),
-                Ok(false) => {
-                    self.remember_green_number(&play);
+                Ok(PlayStatus::Playing) => self.phase = Phase::Playing(play),
+                Ok(PlayStatus::Finished) => {
+                    self.remember_play_speed(&play);
                     let result = play.finish(gpu);
                     self.show_result(result);
                 }
                 Err(error) => {
                     log::error!("{error}");
                     self.song_failed();
-                    self.remember_green_number(&play);
+                    self.remember_play_speed(&play);
                     play.finish(gpu);
                     self.return_to_menu();
                 }
@@ -904,7 +930,12 @@ impl window::App for App {
 
     fn draw(&mut self, sprites: &mut SpriteList, uploader: &mut TextureUploader<'_>) {
         match &mut self.phase {
-            Phase::Playing(play) => play.draw(sprites, uploader),
+            Phase::Playing(play) => {
+                play.draw(sprites, uploader, self.text.as_mut());
+                if let Some(text) = &mut self.text {
+                    upload_atlas(text, uploader);
+                }
+            }
             Phase::Quit => {}
             Phase::Result(scene) => {
                 let (Some(text), Some(screen)) = (

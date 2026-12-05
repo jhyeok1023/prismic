@@ -12,7 +12,45 @@ const NO_OBJECTS: PlayObjects<'static> = PlayObjects {
     notes: &[],
     progress: &[],
     bga: None,
+    values: &NoValues,
 };
+
+/// 값이 하나도 없는 플레이 화면.
+struct NoValues;
+
+impl PlaySource for NoValues {
+    fn number(&self, _id: i32) -> Option<i32> {
+        None
+    }
+
+    fn text(&self, _id: i32) -> &str {
+        ""
+    }
+
+    fn rate(&self, _id: i32) -> f32 {
+        0.0
+    }
+}
+
+/// 글자를 그리지 않는 시스템 폰트.
+struct NoFont;
+
+impl SystemFont for NoFont {
+    fn advance_px(&mut self, _ch: char, _px_size: u16) -> f32 {
+        0.0
+    }
+
+    fn draw_char(
+        &mut self,
+        _ch: char,
+        _top_left_px: [f32; 2],
+        _px_size: u16,
+        _x_scale: f32,
+        _color: [f32; 4],
+        _out: &mut SpriteList,
+    ) {
+    }
+}
 const EPSILON: f64 = 1e-9;
 
 fn segment(time_sec: f64, beat: f64, bpm: f64) -> TimingSegment {
@@ -59,24 +97,33 @@ fn beat_holds_during_stop() {
     assert_close(map.beat_at(4 * NANOS_PER_SECOND), 6.0);
 }
 
+const NO_COVER: LaneCover = LaneCover {
+    sudden_plus: false,
+    sudden_white: 0,
+    lift_white: 0,
+};
+
 #[test]
 fn green_number_is_tenths_of_60fps_frames() {
     assert_close(GreenNumber(300).visible_sec(), 0.5);
     // 150 BPM에서 0.5초 = 1.25beat.
-    assert_close(visible_beats(GreenNumber(300), 150.0), 1.25);
+    assert_close(lane_beats(GreenNumber(300), 150.0, NO_COVER), 1.25);
 }
 
 #[test]
 fn hi_speed_follows_iidx_green_number_product() {
     // 174800 ÷ (BPM 150 × 녹색 300) = HS 3.8844...
-    assert_close(GreenNumber(300).hi_speed(150.0), 174_800.0 / 45_000.0);
+    assert_close(
+        GreenNumber(300).hi_speed(150.0, NO_COVER),
+        174_800.0 / 45_000.0,
+    );
 }
 
 #[test]
 fn black_key_raises_hi_speed_and_white_key_lowers_it() {
     let start = GreenNumber(300);
-    let faster = step_hi_speed(start, 150.0, true);
-    let slower = step_hi_speed(start, 150.0, false);
+    let faster = step_hi_speed(start, 150.0, NO_COVER, true);
+    let slower = step_hi_speed(start, 150.0, NO_COVER, false);
     // HS 3.8844 + 0.25 = 4.1344 → 녹색 281.8, − 0.25 = 3.6344 → 녹색 320.6.
     assert_eq!(faster, GreenNumber(282));
     assert_eq!(slower, GreenNumber(321));
@@ -87,24 +134,27 @@ fn hi_speed_is_clamped_to_its_range() {
     // HS 10.00(150BPM에서 녹색 116.5)를 넘지 않는다.
     let mut green = GreenNumber(300);
     for _ in 0..100 {
-        green = step_hi_speed(green, 150.0, true);
+        green = step_hi_speed(green, 150.0, NO_COVER, true);
     }
     assert_eq!(green, GreenNumber(117));
-    assert_eq!(step_hi_speed(green, 150.0, true), green);
+    assert_eq!(step_hi_speed(green, 150.0, NO_COVER, true), green);
     // HS 0.50(녹색 2330.7)보다 느려지지 않는다.
     for _ in 0..100 {
-        green = step_hi_speed(green, 150.0, false);
+        green = step_hi_speed(green, 150.0, NO_COVER, false);
     }
     assert_eq!(green, GreenNumber(2331));
-    assert_eq!(step_hi_speed(green, 150.0, false), green);
+    assert_eq!(step_hi_speed(green, 150.0, NO_COVER, false), green);
 }
 
 #[test]
 fn out_of_range_start_only_moves_the_requested_way() {
     // 150BPM 녹색 9999는 HS 0.12로 하한 밖이다. 느리게는 그대로, 빠르게는 하한 HS로 간다.
     let slow = GreenNumber(9999);
-    assert_eq!(step_hi_speed(slow, 150.0, false), slow);
-    assert_eq!(step_hi_speed(slow, 150.0, true), GreenNumber(2331));
+    assert_eq!(step_hi_speed(slow, 150.0, NO_COVER, false), slow);
+    assert_eq!(
+        step_hi_speed(slow, 150.0, NO_COVER, true),
+        GreenNumber(2331)
+    );
 }
 
 #[test]
@@ -112,10 +162,44 @@ fn repeated_round_trips_do_not_drift() {
     let start = GreenNumber(300);
     let mut green = start;
     for _ in 0..20 {
-        green = step_hi_speed(green, 150.0, true);
-        green = step_hi_speed(green, 150.0, false);
+        green = step_hi_speed(green, 150.0, NO_COVER, true);
+        green = step_hi_speed(green, 150.0, NO_COVER, false);
     }
     assert!(green.0.abs_diff(start.0) <= 1, "drifted to {green:?}");
+}
+
+#[test]
+fn lane_cover_keeps_green_and_lengthens_the_lane() {
+    // 흰 숫자 500이면 가리지 않은 절반이 녹색 300(0.5초)이므로 레인 전체는 1초 = 150BPM에서 2.5beat.
+    let half = LaneCover::new(true, 500, 0);
+    assert_close(lane_beats(GreenNumber(300), 150.0, half), 2.5);
+    // 같은 녹색이면 HS는 절반이다(174800 × 0.5 ÷ (150 × 300)).
+    assert_close(
+        GreenNumber(300).hi_speed(150.0, half),
+        GreenNumber(300).hi_speed(150.0, NO_COVER) / 2.0,
+    );
+    // LIFT도 가린 길이에 들어간다.
+    let lifted = LaneCover::new(true, 300, 200);
+    assert_close(lane_beats(GreenNumber(300), 150.0, lifted), 2.5);
+    // SUD+를 끄면 SUD+ 길이는 빠진다.
+    assert_close(
+        lane_beats(GreenNumber(300), 150.0, half.toggle_sudden_plus()),
+        1.25,
+    );
+}
+
+#[test]
+fn lowering_sudden_wraps_before_covering_the_lane() {
+    let mut cover = LaneCover::new(true, 0, 100);
+    for _ in 0..17 {
+        cover = cover.lower_sudden(50);
+    }
+    assert_eq!(cover.sudden_white, 850);
+    assert_eq!(cover.lower_sudden(50).sudden_white, 0);
+    let off = LaneCover::new(false, 100, 0);
+    assert_eq!(off.lower_sudden(50), off);
+    // 합이 1000 이상인 설정은 SUD+ 길이를 버린다.
+    assert_eq!(LaneCover::new(true, 900, 100).sudden_white, 0);
 }
 
 #[test]
@@ -198,6 +282,8 @@ fn skin() -> PlaySkin {
             rgba: vec![0; (IMAGE_SIZE_PX * IMAGE_SIZE_PX * 4) as usize],
         })],
         objects: Vec::new(),
+        fonts: Vec::new(),
+        system_images: Vec::new(),
         lanes: std::array::from_fn(|index| {
             if index == 0 {
                 scratch.clone()
@@ -465,7 +551,7 @@ fn ms(value: i64) -> i64 {
 
 /// 씬 시작이 차트 시각 −1초인 상태.
 fn skin_state() -> SkinState {
-    SkinState::new(ms(-1000), ms(60_000), 22.0, GAUGE_SCALE)
+    SkinState::new(ms(-1000), ms(60_000), 22.0, GAUGE_SCALE, vec![0.0, 4.0])
 }
 
 fn keyframe(time_ms: i32, x: i32) -> Destination {
@@ -489,7 +575,7 @@ fn image_skin(element: Element) -> PlaySkin {
 /// 노트 없이 스킨 오브젝트만 그린다.
 fn draw_skin(renderer: &mut SkinRenderer, state: &SkinState, now_ns: i64) -> Vec<SpriteInstance> {
     let mut sprites = SpriteList::with_capacity(256);
-    renderer.draw(state, NO_OBJECTS, now_ns, 0.0, &mut sprites);
+    renderer.draw(state, NO_OBJECTS, &mut NoFont, now_ns, 0.0, &mut sprites);
     sprites.instances().to_vec()
 }
 
@@ -752,7 +838,7 @@ fn bar_lines_scroll_with_notes_and_vanish_after_passing() {
     let mut renderer = SkinRenderer::new(&skin, 4.0, vec![0.0, 2.0, 8.0]);
     let state = skin_state();
     let mut sprites = SpriteList::with_capacity(16);
-    renderer.draw(&state, NO_OBJECTS, 0, 1.0, &mut sprites);
+    renderer.draw(&state, NO_OBJECTS, &mut NoFont, 0, 1.0, &mut sprites);
     // beat 0은 지났고, beat 2는 1beat 앞(레인 400px의 1/4 위), beat 8은 화면 밖.
     let ys: Vec<f32> = sprites
         .instances()
@@ -839,6 +925,7 @@ fn draw_bga(bga: &mut BgaState, now_ms: i64) -> Vec<(usize, [f32; 4], [f32; 4])>
             bga: Some(bga),
             ..NO_OBJECTS
         },
+        &mut NoFont,
         ms(now_ms),
         0.0,
         &mut sprites,
@@ -1003,7 +1090,7 @@ mod select {
     };
 
     use super::*;
-    use crate::select_draw::number_cells;
+    use crate::skin_parts::number_cells;
 
     fn cells(value: i32, signed: bool, padding: NumberPadding, digits: usize) -> Vec<Option<i64>> {
         let mut cells = vec![None; digits];
@@ -1321,4 +1408,380 @@ fn select_state_fadeout_starts_once() {
     state.start_fadeout(400 * MS);
     state.start_fadeout(500 * MS);
     assert_eq!(state.fadeout_elapsed_ms(650 * MS), Some(250));
+}
+
+/// 슬라이더 값, 막대 그래프 값, 글자를 정해서 주는 플레이 값.
+struct FixedValues {
+    rate: f32,
+    text: &'static str,
+}
+
+impl PlaySource for FixedValues {
+    fn number(&self, _id: i32) -> Option<i32> {
+        None
+    }
+
+    fn text(&self, _id: i32) -> &str {
+        self.text
+    }
+
+    fn rate(&self, _id: i32) -> f32 {
+        self.rate
+    }
+}
+
+fn draw_with_values(
+    renderer: &mut SkinRenderer,
+    state: &SkinState,
+    values: &dyn PlaySource,
+    system: &mut dyn SystemFont,
+) -> Vec<SpriteInstance> {
+    let mut sprites = SpriteList::with_capacity(256);
+    renderer.draw(
+        state,
+        PlayObjects {
+            values,
+            ..NO_OBJECTS
+        },
+        system,
+        0,
+        0.0,
+        &mut sprites,
+    );
+    sprites.instances().to_vec()
+}
+
+#[test]
+fn slider_moves_by_rate_times_range_in_its_direction() {
+    let slider = |direction| {
+        SkinObject::Slider(prismic_skin::Slider {
+            element: Element {
+                source: source(0),
+                keyframes: vec![keyframe(0, 100)],
+                draw_ops: Vec::new(),
+            },
+            direction,
+            range_px: 200,
+            value_id: 6,
+        })
+    };
+    let skin = PlaySkin {
+        objects: vec![
+            slider(prismic_skin::SliderDirection::Down),
+            slider(prismic_skin::SliderDirection::Left),
+        ],
+        ..skin()
+    };
+    let mut renderer = SkinRenderer::new(&skin, 1.0, Vec::new());
+    let values = FixedValues {
+        rate: 0.25,
+        text: "",
+    };
+    let drawn = draw_with_values(&mut renderer, &skin_state(), &values, &mut NoFont);
+    assert_eq!(drawn[0].dst_px[..2], [100.0, 50.0]);
+    assert_eq!(drawn[1].dst_px[..2], [50.0, 0.0]);
+}
+
+#[test]
+fn bar_graph_grows_with_its_rate() {
+    let skin = PlaySkin {
+        objects: vec![SkinObject::BarGraph(prismic_skin::BarGraph {
+            element: Element {
+                source: source(0),
+                keyframes: vec![Destination {
+                    w: 100,
+                    ..keyframe(0, 0)
+                }],
+                draw_ops: Vec::new(),
+            },
+            value_id: 110,
+            direction: prismic_skin::BarGraphDirection::Right,
+        })],
+        ..skin()
+    };
+    let mut renderer = SkinRenderer::new(&skin, 1.0, Vec::new());
+    let values = FixedValues {
+        rate: 0.5,
+        text: "",
+    };
+    let drawn = draw_with_values(&mut renderer, &skin_state(), &values, &mut NoFont);
+    assert_eq!(drawn[0].dst_px[2], 50.0);
+}
+
+#[test]
+fn hidden_cover_is_cut_below_its_disappear_line() {
+    let skin = PlaySkin {
+        objects: vec![SkinObject::Hidden(prismic_skin::HiddenCover {
+            element: Element {
+                source: source(0),
+                keyframes: vec![Destination {
+                    y: 40,
+                    h: 100,
+                    ..keyframe(0, 0)
+                }],
+                draw_ops: Vec::new(),
+            },
+            disappear_line_y: Some(100),
+            line_follows_lift: true,
+            follows_hidden_cover: true,
+        })],
+        ..skin()
+    };
+    let mut renderer = SkinRenderer::new(&skin, 1.0, Vec::new());
+    let drawn = draw_skin(&mut renderer, &skin_state(), 0);
+    assert_eq!(drawn[0].dst_px, [0.0, 40.0, 10.0, 60.0]);
+    let [_, v0, _, v1] = drawn[0].uv;
+    assert!((v1 - v0 - 0.6 * 10.0 / IMAGE_SIZE_PX as f32).abs() < 1e-6);
+}
+
+#[test]
+fn text_draws_with_the_system_font_and_prewarm_draws_each_height() {
+    #[derive(Default)]
+    struct CountingFont(usize);
+
+    impl SystemFont for CountingFont {
+        fn advance_px(&mut self, _ch: char, _px_size: u16) -> f32 {
+            8.0
+        }
+
+        fn draw_char(
+            &mut self,
+            _ch: char,
+            _top_left_px: [f32; 2],
+            _px_size: u16,
+            _x_scale: f32,
+            _color: [f32; 4],
+            _out: &mut SpriteList,
+        ) {
+            self.0 += 1;
+        }
+    }
+
+    let skin = PlaySkin {
+        objects: vec![SkinObject::Text(prismic_skin::TextElement {
+            font: None,
+            text_id: 10,
+            align: prismic_skin::TextAlign::Left,
+            track: prismic_skin::Track {
+                keyframes: vec![
+                    Destination {
+                        w: 400,
+                        h: 20,
+                        ..keyframe(0, 0)
+                    },
+                    Destination {
+                        w: 400,
+                        h: 30,
+                        ..keyframe(100, 0)
+                    },
+                ],
+                draw_ops: Vec::new(),
+            },
+        })],
+        ..skin()
+    };
+    let mut renderer = SkinRenderer::new(&skin, 1.0, Vec::new());
+    let values = FixedValues {
+        rate: 0.0,
+        text: "abc",
+    };
+    let mut font = CountingFont::default();
+    renderer.prewarm_text(&values, &mut font);
+    assert_eq!(font.0, 6, "three glyphs at two keyframe heights");
+    font.0 = 0;
+    draw_with_values(&mut renderer, &skin_state(), &values, &mut font);
+    assert_eq!(font.0, 3);
+}
+
+#[test]
+fn judge_timing_number_is_positive_for_fast() {
+    let mut state = skin_state();
+    assert_eq!(state.number(525), None);
+    state.on_judge(
+        1,
+        RecentJudge {
+            kind: 1,
+            combo: 1,
+            offset_ns: ms(-12),
+        },
+        0,
+    );
+    assert_eq!(state.number(525), Some(12));
+}
+
+#[test]
+fn now_rank_and_gauge_range_ops_follow_play_state() {
+    use crate::skin_state::SkinClock;
+    use prismic_skin::ops;
+    let mut state = skin_state();
+    state.set_now_dj_level(2);
+    assert!(state.op(ops::NOW_RANK_1P_AAA + 2));
+    assert!(!state.op(ops::NOW_RANK_1P_AAA));
+    // 게이지 22%는 20~30% 구간(232)이다.
+    assert!(state.op(ops::GAUGE_1P_RANGE_FIRST + 2));
+    assert!(!state.op(ops::GAUGE_1P_RANGE_FIRST + 1));
+}
+
+#[test]
+fn held_long_note_uses_the_active_body() {
+    let mut skin = skin();
+    skin.lanes[0].ln_body_active = Some(source(30));
+    let mut layout = NoteLayout::new(&skin, VISIBLE_BEATS);
+    let notes = [note(
+        0.0,
+        0.0,
+        NoteKind::Long {
+            end_time_ns: 2 * NANOS_PER_SECOND,
+            end_beat: 2.0,
+            end_keysound: None,
+        },
+    )];
+    let mut sprites = SpriteList::with_capacity(8);
+    layout.layout(&notes, &[NoteProgress::Holding], 0, 0.5, 0, &mut sprites);
+    assert_eq!(sprites.instances()[0].uv[0], source_u0(30));
+    sprites.clear();
+    layout.layout(&notes, &[NoteProgress::Pending], 0, 0.5, 0, &mut sprites);
+    assert_eq!(sprites.instances()[0].uv[0], source_u0(80));
+}
+
+#[test]
+fn bpm_at_returns_the_segment_bpm() {
+    let map = ScrollMap::new(&[segment(0.0, 0.0, 120.0), segment(1.0, 2.0, 180.0)]);
+    assert_eq!(map.bpm_at(-NANOS_PER_SECOND), 120.0);
+    assert_eq!(map.bpm_at(NANOS_PER_SECOND / 2), 120.0);
+    assert_eq!(map.bpm_at(NANOS_PER_SECOND), 180.0);
+}
+
+fn timer_image_skin(timer: i32) -> PlaySkin {
+    image_skin(Element {
+        source: source(0),
+        keyframes: vec![
+            Destination {
+                timer,
+                ..keyframe(0, 0)
+            },
+            keyframe(1000, 1000),
+        ],
+        draw_ops: Vec::new(),
+    })
+}
+
+#[test]
+fn rhythm_timer_restarts_at_each_bar_line_and_counts_beats() {
+    let mut renderer = SkinRenderer::new(&timer_image_skin(140), 1.0, Vec::new());
+    let mut state = skin_state();
+    state.update(ms(-10), -0.02);
+    assert!(draw_skin(&mut renderer, &state, ms(-10)).is_empty());
+    // 마디선은 beat 0과 4. beat 0.5 → 500ms.
+    state.update(ms(250), 0.5);
+    assert_eq!(
+        draw_skin(&mut renderer, &state, ms(250))[0].dst_px[0],
+        500.0
+    );
+    // beat 4.25 → 다음 마디에서 0.25 beat → 250ms.
+    state.update(ms(2125), 4.25);
+    assert_eq!(
+        draw_skin(&mut renderer, &state, ms(2125))[0].dst_px[0],
+        250.0
+    );
+}
+
+#[test]
+fn ending_timers_start_once() {
+    for (timer, start) in [
+        (2, SkinState::start_fadeout as fn(&mut SkinState, i64)),
+        (3, SkinState::start_failed),
+        (48, SkinState::on_full_combo),
+    ] {
+        let mut renderer = SkinRenderer::new(&timer_image_skin(timer), 1.0, Vec::new());
+        let mut state = skin_state();
+        assert!(draw_skin(&mut renderer, &state, ms(100)).is_empty());
+        start(&mut state, ms(100));
+        start(&mut state, ms(300));
+        assert_eq!(
+            draw_skin(&mut renderer, &state, ms(400))[0].dst_px[0],
+            300.0
+        );
+    }
+}
+
+#[test]
+fn combo_timer_restarts_only_when_combo_continues() {
+    let mut renderer = SkinRenderer::new(&timer_image_skin(446), 1.0, Vec::new());
+    let mut state = skin_state();
+    let great = RecentJudge {
+        kind: 1,
+        combo: 1,
+        offset_ns: 0,
+    };
+    state.on_judge(1, great, ms(100));
+    state.on_judge(
+        1,
+        RecentJudge {
+            kind: 3,
+            combo: 0,
+            ..great
+        },
+        ms(200),
+    );
+    assert_eq!(
+        draw_skin(&mut renderer, &state, ms(300))[0].dst_px[0],
+        200.0
+    );
+}
+
+#[test]
+fn lift_raises_judge_line_notes_and_cut_line() {
+    let mut skin = skin();
+    skin.objects = vec![
+        SkinObject::JudgeLine(Element {
+            source: source(0),
+            keyframes: vec![Destination {
+                y: 395,
+                h: 5,
+                ..keyframe(0, 0)
+            }],
+            draw_ops: Vec::new(),
+        }),
+        SkinObject::Notes,
+    ];
+    let mut renderer = SkinRenderer::new(&skin, VISIBLE_BEATS, Vec::new());
+    // 판정선 y 400 = 레인 전체 길이. LIFT 1/4 → 100px 올라간다.
+    renderer.set_lift(0.25);
+    let notes = [note(1.0, 1.0, NoteKind::Normal)];
+    let progress = [NoteProgress::Pending];
+    let mut sprites = SpriteList::with_capacity(16);
+    renderer.draw(
+        &skin_state(),
+        PlayObjects {
+            notes: &notes,
+            progress: &progress,
+            ..NO_OBJECTS
+        },
+        &mut NoFont,
+        0,
+        0.0,
+        &mut sprites,
+    );
+    let [judge_line, note] = sprites.instances() else {
+        panic!("{:?}", sprites.instances());
+    };
+    assert_eq!(judge_line.dst_px[1], 295.0);
+    // 1beat 앞 = 레인 길이 400px의 1/4 = 100px 위.
+    assert_eq!(note.dst_px[1], 300.0 - 100.0 - NOTE_HEIGHT_PX as f32);
+}
+
+#[test]
+fn lane_cover_ops_follow_start_and_cover_state() {
+    use crate::skin_state::SkinClock;
+    use prismic_skin::ops;
+    let mut state = skin_state();
+    assert!(!state.op(ops::LANECOVER_ON));
+    state.set_lane_cover(true, LaneCover::new(true, 100, 50));
+    assert!(state.op(ops::LANECOVER_CHANGING));
+    assert!(state.op(ops::LANECOVER_ON));
+    assert!(state.op(ops::LIFT_ON));
+    state.set_lane_cover(false, LaneCover::new(false, 100, 0));
+    assert!(!state.op(ops::LANECOVER_CHANGING));
+    assert!(!state.op(ops::LIFT_ON));
 }

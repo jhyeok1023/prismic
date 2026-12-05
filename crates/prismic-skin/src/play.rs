@@ -1,12 +1,16 @@
-use crate::assembler::{ImageTable, Unsupported, finalize_draw_ops, parse_number};
+use crate::assembler::{
+    ImageTable, SYSTEM_IMAGE_BASE, SystemImageMap, SystemImages, Unsupported, append_fonts,
+    finalize_draw_ops, load_font, parse_bar_graph, parse_number, parse_text,
+};
 use crate::condition::OpTable;
 use crate::csv::Line;
 use crate::element::{Destination, Element, Source, parse_destination};
 use crate::header::SkinHeader;
 use crate::image::SkinImage;
+use crate::lr2font::{LoadedFont, Lr2Font};
 use crate::ops::is_runtime_op;
 use crate::path::PathResolver;
-use crate::select::NumberElement;
+use crate::select::{BarGraph, NumberElement, SystemImage, SystemImageSlot, TextElement};
 
 /// 스크래치 1 + 건반 7.
 pub const LANE_COUNT: usize = 8;
@@ -85,6 +89,41 @@ pub struct BgaArea {
     pub draw_ops: Vec<i32>,
 }
 
+/// 슬라이더가 움직이는 방향(`#SRC_SLIDER` 11번 열 muki). 화면 좌표(아래가 +y) 기준이다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SliderDirection {
+    Up,
+    Right,
+    Down,
+    Left,
+}
+
+/// `#SRC_SLIDER`. 값(0~1) × `range_px`만큼 DST를 `direction`으로 옮겨 그린다.
+/// 해석은 beatoraja `LR2SkinCSVLoader` SRC_SLIDER와 `SkinSlider`를 따른다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinSlider.java
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slider {
+    pub element: Element,
+    pub direction: SliderDirection,
+    pub range_px: i32,
+    /// 값 번호(beatoraja `RateType`: 4 = 레인 커버, 6 = 곡 진행 등).
+    pub value_id: i32,
+}
+
+/// `#SRC_HIDDEN`/`#SRC_LIFT` 덮개. LIFT 높이만큼 위로 올려 그린다.
+/// 해석은 beatoraja `LR2PlaySkinLoader.setSrcHidden`과 `SkinHidden`을 따른다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/play/SkinHidden.java
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiddenCover {
+    pub element: Element,
+    /// 이 y(스킨 좌표, 위에서 잼)보다 아래 부분은 그리지 않는다.
+    pub disappear_line_y: Option<i32>,
+    /// 참이면 `disappear_line_y`도 LIFT 높이만큼 올린다.
+    pub line_follows_lift: bool,
+    /// `#SRC_HIDDEN`이면 참. HIDDEN+ 높이만큼 더 올린다(`#SRC_LIFT`는 LIFT만).
+    pub follows_hidden_cover: bool,
+}
+
 /// 그리는 순서대로 나열한 스킨 오브젝트. LR2는 CSV에 나온 순서대로 그린다.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SkinObject {
@@ -97,6 +136,10 @@ pub enum SkinObject {
     /// 첫 `#SRC_NOWJUDGE_1P` 자리에 하나만 생긴다.
     NowJudge(Box<NowJudge>),
     Bga(BgaArea),
+    Text(TextElement),
+    BarGraph(BarGraph),
+    Slider(Slider),
+    Hidden(HiddenCover),
 }
 
 /// 씬 타이머 값(ms). 커맨드가 없으면 0이다.
@@ -123,6 +166,10 @@ pub struct PlaySkin {
     pub lanes: [LaneSprites; LANE_COUNT],
     /// `#SRC_LINE` 0번(1P 마디선). DST는 판정선 위치에 놓인 마디선 하나의 자리다.
     pub bar_line: Option<Element>,
+    /// `#LR2FONT` 순서. 읽지 못한 폰트는 `None`이다. 글리프 이미지는 `images` 뒤쪽에 붙어 있다.
+    pub fonts: Vec<Option<Lr2Font>>,
+    /// 곡에 따라 채울 시스템 이미지 자리(스테이지파일, 배경, 배너). 그 자리의 `images` 값은 `None`이다.
+    pub system_images: Vec<SystemImageSlot>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -143,6 +190,12 @@ enum LaneSlot {
 
 /// `#SRC_LINE`/`#DST_LINE`에서 1P 마디선 번호.
 const BAR_LINE_INDEX: i32 = 0;
+/// 플레이 화면에서는 곡이 정해진 뒤 스킨을 읽으므로 곡마다 바뀌는 시스템 이미지를 모두 정적 이미지로 채울 수 있다.
+const PLAY_SYSTEM_IMAGES: [SystemImage; 3] = [
+    SystemImage::StageFile,
+    SystemImage::BackBmp,
+    SystemImage::Banner,
+];
 
 struct Assembler<'a> {
     resolver: &'a PathResolver<'a>,
@@ -154,6 +207,8 @@ struct Assembler<'a> {
     bar_line: Option<Element>,
     scene_times: SceneTimes,
     unsupported: Unsupported,
+    system_images: SystemImages,
+    fonts: Vec<Option<LoadedFont>>,
 }
 
 pub(crate) fn assemble(
@@ -172,72 +227,118 @@ pub(crate) fn assemble(
         bar_line: None,
         scene_times: SceneTimes::default(),
         unsupported: Unsupported::default(),
+        system_images: SystemImages::default(),
+        fonts: Vec::new(),
     };
     for line in lines {
         assembler.process(line);
     }
     assembler.unsupported.report();
+    let mut images = assembler.images.images;
+    let system_map = assembler.system_images.finish(&mut images);
+    let fonts = append_fonts(assembler.fonts, &mut images);
+    let mut finalize = Finalizer {
+        ops,
+        system_map: &system_map,
+    };
     let objects = assembler
         .objects
         .into_iter()
-        .filter_map(|object| finalize_object(object, ops))
+        .filter_map(|object| finalize.object(object))
         .collect();
     let bar_line = assembler
         .bar_line
-        .and_then(|element| finalize_element(element, ops));
+        .and_then(|element| finalize.element(element));
     PlaySkin {
         header,
         scene_times: assembler.scene_times,
-        images: assembler.images.images,
+        images,
         objects,
         lanes: assembler.lanes,
         bar_line,
+        fonts,
+        system_images: system_map.slots,
     }
 }
 
-/// 그려질 수 없는 오브젝트(DST 없음, 로드 때 거짓인 op)는 버린다(beatoraja `Skin.prepare`와 같음).
-/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/Skin.java
-fn finalize_object(object: SkinObject, ops: &mut OpTable) -> Option<SkinObject> {
-    match object {
-        SkinObject::Notes => Some(SkinObject::Notes),
-        SkinObject::Image(element) => finalize_element(element, ops).map(SkinObject::Image),
-        SkinObject::JudgeLine(element) => finalize_element(element, ops).map(SkinObject::JudgeLine),
-        SkinObject::GrooveGauge(mut gauge) => {
-            gauge.element = finalize_element(gauge.element, ops)?;
-            Some(SkinObject::GrooveGauge(gauge))
-        }
-        SkinObject::Number(mut number) => {
-            number.element = finalize_element(number.element, ops)?;
-            Some(SkinObject::Number(number))
-        }
-        SkinObject::Bga(mut area) => {
-            area.draw_ops = finalize_draw_ops(&area.keyframes, ops, &is_runtime_op)?;
-            Some(SkinObject::Bga(area))
-        }
-        SkinObject::NowJudge(mut now_judge) => {
-            for judgment in &mut now_judge.judgments {
-                *judgment = judgment
-                    .take()
-                    .and_then(|element| finalize_element(element, ops));
-            }
-            for combo in &mut now_judge.combos {
-                *combo = combo.take().and_then(|mut combo| {
-                    combo.element = finalize_element(combo.element, ops)?;
-                    Some(combo)
-                });
-            }
-            now_judge
-                .judgments
-                .iter()
-                .any(Option::is_some)
-                .then_some(SkinObject::NowJudge(now_judge))
-        }
-    }
+/// 로드 때 op를 평가하고 시스템 이미지 임시 번호를 바꾼다.
+struct Finalizer<'a, 'b> {
+    ops: &'b mut OpTable,
+    system_map: &'a SystemImageMap,
 }
 
-fn finalize_element(mut element: Element, ops: &mut OpTable) -> Option<Element> {
-    element.draw_ops = finalize_draw_ops(&element.keyframes, ops, &is_runtime_op)?;
-    Some(element)
+impl Finalizer<'_, '_> {
+    /// 그려질 수 없는 오브젝트(DST 없음, 로드 때 거짓인 op)는 버린다(beatoraja `Skin.prepare`와 같음).
+    /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/Skin.java
+    fn object(&mut self, object: SkinObject) -> Option<SkinObject> {
+        match object {
+            SkinObject::Notes => Some(SkinObject::Notes),
+            SkinObject::Image(element) => self.element(element).map(SkinObject::Image),
+            SkinObject::JudgeLine(element) => self.element(element).map(SkinObject::JudgeLine),
+            SkinObject::GrooveGauge(mut gauge) => {
+                gauge.element = self.element(gauge.element)?;
+                Some(SkinObject::GrooveGauge(gauge))
+            }
+            SkinObject::Number(mut number) => {
+                number.element = self.element(number.element)?;
+                Some(SkinObject::Number(number))
+            }
+            SkinObject::Bga(mut area) => {
+                area.draw_ops = self.draw_ops(&area.keyframes)?;
+                Some(SkinObject::Bga(area))
+            }
+            SkinObject::NowJudge(mut now_judge) => {
+                for judgment in &mut now_judge.judgments {
+                    *judgment = match judgment.take() {
+                        Some(element) => self.element(element),
+                        None => None,
+                    };
+                }
+                for slot in &mut now_judge.combos {
+                    *slot = match slot.take() {
+                        Some(mut combo) => {
+                            let element = std::mem::take(&mut combo.element);
+                            self.element(element).map(|element| {
+                                combo.element = element;
+                                combo
+                            })
+                        }
+                        None => None,
+                    };
+                }
+                now_judge
+                    .judgments
+                    .iter()
+                    .any(Option::is_some)
+                    .then_some(SkinObject::NowJudge(now_judge))
+            }
+            SkinObject::Text(mut text) => {
+                text.track.draw_ops = self.draw_ops(&text.track.keyframes)?;
+                Some(SkinObject::Text(text))
+            }
+            SkinObject::BarGraph(mut graph) => {
+                graph.element = self.element(graph.element)?;
+                Some(SkinObject::BarGraph(graph))
+            }
+            SkinObject::Slider(mut slider) => {
+                slider.element = self.element(slider.element)?;
+                Some(SkinObject::Slider(slider))
+            }
+            SkinObject::Hidden(mut hidden) => {
+                hidden.element = self.element(hidden.element)?;
+                Some(SkinObject::Hidden(hidden))
+            }
+        }
+    }
+
+    fn element(&mut self, mut element: Element) -> Option<Element> {
+        element.draw_ops = self.draw_ops(&element.keyframes)?;
+        self.system_map.resolve(element)
+    }
+
+    fn draw_ops(&mut self, keyframes: &[Destination]) -> Option<Vec<i32>> {
+        finalize_draw_ops(keyframes, self.ops, &is_runtime_op)
+    }
 }
 
 impl Assembler<'_> {
@@ -255,7 +356,15 @@ impl Assembler<'_> {
             "FADEOUT" => self.scene_times.fade_out_ms = line.int(1),
             "CLOSE" => self.scene_times.close_ms = line.int(1),
             "IMAGE" => self.images.push(line, self.resolver),
+            "LR2FONT" => self.fonts.push(load_font(line, self.resolver)),
+            // beatoraja는 `#FONT`를 읽지 않는다. `#LR2FONT`가 없는 글자는 시스템 폰트로 그린다.
+            "FONT" => {}
             "SRC_IMAGE" => self.add_object(line, SkinObject::Image),
+            "SRC_TEXT" => self.push_object(SkinObject::Text(parse_text(line, line.int(3)))),
+            "SRC_BARGRAPH" => self.add_bar_graph(line),
+            "SRC_SLIDER" => self.add_slider(line),
+            "SRC_HIDDEN" => self.add_hidden(line, true),
+            "SRC_LIFT" => self.add_hidden(line, false),
             "SRC_LINE" => self.set_bar_line(line),
             "DST_LINE" => {
                 if line.int(1) == BAR_LINE_INDEX
@@ -274,7 +383,8 @@ impl Assembler<'_> {
                 self.objects.push(SkinObject::Bga(BgaArea::default()));
                 self.current_object = Some(self.objects.len() - 1);
             }
-            "DST_IMAGE" | "DST_NUMBER" | "DST_JUDGELINE" | "DST_GROOVEGAUGE" | "DST_BGA" => {
+            "DST_IMAGE" | "DST_NUMBER" | "DST_JUDGELINE" | "DST_GROOVEGAUGE" | "DST_BGA"
+            | "DST_TEXT" | "DST_BARGRAPH" | "DST_SLIDER" | "DST_HIDDEN" | "DST_LIFT" => {
                 self.add_keyframe(line);
             }
             "SRC_NOWJUDGE_1P" => self.set_now_judge_source(line),
@@ -307,8 +417,70 @@ impl Assembler<'_> {
         self.unsupported.mark(feature);
     }
 
+    /// 시스템 이미지(`gr >= 100`)도 받는다.
     fn source(&mut self, line: &Line) -> Option<Source> {
-        self.images.source(line, &mut self.unsupported)
+        if line.int(2) >= SYSTEM_IMAGE_BASE {
+            self.system_images
+                .source(line, &mut self.unsupported, &PLAY_SYSTEM_IMAGES)
+        } else {
+            self.images.source(line, &mut self.unsupported)
+        }
+    }
+
+    fn push_object(&mut self, object: SkinObject) {
+        self.objects.push(object);
+        self.current_object = Some(self.objects.len() - 1);
+    }
+
+    fn add_bar_graph(&mut self, line: &Line) {
+        match self.source(line) {
+            Some(source) => self.push_object(SkinObject::BarGraph(parse_bar_graph(line, source))),
+            None => self.current_object = None,
+        }
+    }
+
+    /// 열 순서: `#SRC_SLIDER, (NULL), gr, x, y, w, h, div_x, div_y, cycle, timer, muki, range, type, disable`.
+    /// 스킨 좌표로 그리므로 beatoraja가 range에 곱하는 해상도 비율은 1이다. 마우스 조작(disable)은 지원하지 않는다.
+    fn add_slider(&mut self, line: &Line) {
+        let Some(source) = self.source(line) else {
+            self.current_object = None;
+            return;
+        };
+        let direction = match line.int(11) {
+            1 => SliderDirection::Right,
+            2 => SliderDirection::Down,
+            3 => SliderDirection::Left,
+            _ => SliderDirection::Up,
+        };
+        self.push_object(SkinObject::Slider(Slider {
+            element: Element {
+                source,
+                ..Element::default()
+            },
+            direction,
+            range_px: line.int(12),
+            value_id: line.int(13),
+        }));
+    }
+
+    /// 열 순서: `#SRC_HIDDEN, (NULL), gr, x, y, w, h, div_x, div_y, cycle, timer, disapear_line, link_lift`.
+    /// 빈 `link_lift`는 연동으로 본다(beatoraja `setSrcHidden`).
+    fn add_hidden(&mut self, line: &Line, follows_hidden_cover: bool) {
+        let Some(source) = self.source(line) else {
+            self.current_object = None;
+            return;
+        };
+        let disappear_line_y =
+            (!line.text(11).is_empty() && line.int(11) > 0).then(|| line.int(11));
+        self.push_object(SkinObject::Hidden(HiddenCover {
+            element: Element {
+                source,
+                ..Element::default()
+            },
+            disappear_line_y,
+            line_follows_lift: line.text(12).is_empty() || line.int(12) != 0,
+            follows_hidden_cover,
+        }));
     }
 
     fn add_number(&mut self, line: &Line) {
@@ -485,7 +657,13 @@ impl Assembler<'_> {
         };
         let keyframes = match (line.command.as_str(), object) {
             ("DST_IMAGE", SkinObject::Image(element))
-            | ("DST_JUDGELINE", SkinObject::JudgeLine(element)) => &mut element.keyframes,
+            | ("DST_JUDGELINE", SkinObject::JudgeLine(element))
+            | ("DST_BARGRAPH", SkinObject::BarGraph(BarGraph { element, .. }))
+            | ("DST_SLIDER", SkinObject::Slider(Slider { element, .. }))
+            | ("DST_HIDDEN" | "DST_LIFT", SkinObject::Hidden(HiddenCover { element, .. })) => {
+                &mut element.keyframes
+            }
+            ("DST_TEXT", SkinObject::Text(TextElement { track, .. })) => &mut track.keyframes,
             ("DST_GROOVEGAUGE", SkinObject::GrooveGauge(gauge)) => &mut gauge.element.keyframes,
             ("DST_NUMBER", SkinObject::Number(number)) => &mut number.element.keyframes,
             // beatoraja는 DST_BGA의 시각 열을 읽지 않고 0으로 둔다(LR2PlaySkinLoader DST_BGA).

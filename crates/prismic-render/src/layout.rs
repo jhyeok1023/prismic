@@ -188,13 +188,17 @@ struct LaneLayout {
     x_px: f32,
     width_px: f32,
     note_height_px: f32,
-    /// 판정선 y. 판정 시각의 노트는 바닥이 여기에 닿는다.
+    /// 판정선 y. 판정 시각의 노트는 바닥이 여기에 닿는다. LIFT만큼 올라간 자리다.
     judge_y_px: f32,
+    /// 스킨이 정한(LIFT 전) 판정선 y. 레인 전체 길이이기도 하다.
+    skin_judge_y_px: f32,
     note: Option<Sprite>,
     mine: Option<Sprite>,
     ln_start: Option<Sprite>,
     ln_end: Option<Sprite>,
     ln_body: Option<Sprite>,
+    /// CN을 누르고 있는 동안의 몸통.
+    ln_body_active: Option<Sprite>,
 }
 
 impl LaneLayout {
@@ -203,22 +207,24 @@ impl LaneLayout {
     /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2PlaySkinLoader.java
     fn new(sprites: &LaneSprites, sizes: &[ImageSize]) -> Option<Self> {
         let area = sprites.note_area?;
-        // CN·HCN 처리가 정해지지 않아 판정 상태와 무관한 LN 그림(비활성 몸통)만 쓴다.
+        // LN은 모두 CN이므로 HCN 그림은 쓰지 않는다.
         Some(Self {
             x_px: area.x as f32,
             width_px: area.w as f32,
             note_height_px: area.h as f32,
             judge_y_px: (area.y + area.h) as f32,
+            skin_judge_y_px: (area.y + area.h) as f32,
             note: Sprite::resolve(sprites.note, sizes),
             mine: Sprite::resolve(sprites.mine, sizes),
             ln_start: Sprite::resolve(sprites.ln_start, sizes),
             ln_end: Sprite::resolve(sprites.ln_end, sizes),
             ln_body: Sprite::resolve(sprites.ln_body_inactive, sizes),
+            ln_body_active: Sprite::resolve(sprites.ln_body_active, sizes),
         })
     }
 
     fn lane_length_px(&self) -> f32 {
-        self.judge_y_px
+        self.skin_judge_y_px
     }
 
     /// 노트 바닥 y. `beats_ahead`는 판정선까지 남은 beat 수다.
@@ -291,7 +297,7 @@ pub struct NoteLayout {
 }
 
 impl NoteLayout {
-    /// `visible_beats`는 레인 전체 길이에 해당하는 beat 수다(`visible_beats` 함수). 양수여야 한다.
+    /// `visible_beats`는 레인 전체 길이에 해당하는 beat 수다(`lane_beats` 함수). 양수여야 한다.
     pub fn new(skin: &PlaySkin, visible_beats: f64) -> Self {
         let sizes = image_sizes(&skin.images);
         Self {
@@ -301,11 +307,29 @@ impl NoteLayout {
         }
     }
 
-    /// 판정선에서 `beats_ahead`만큼 위에 있는 물체를 판정선 자리에서 옮길 거리(px, 위쪽이 음수).
-    /// 노트 레인이 하나도 없으면 `None`. 마디선처럼 레인과 상관없는 물체는 첫 레인의 길이를 쓴다.
+    /// 스킨 판정선에서 `beats_ahead`만큼 위에 있는 물체를 스킨 판정선 자리에서 옮길 거리(px, 위쪽이 음수).
+    /// LIFT 높이가 들어 있다. 노트 레인이 하나도 없으면 `None`.
+    /// 마디선처럼 레인과 상관없는 물체는 첫 레인의 길이를 쓴다.
     pub(crate) fn scroll_offset_px(&self, beats_ahead: f64) -> Option<f32> {
         let lane = self.lanes.iter().flatten().next()?;
-        Some(lane.bottom_y_px(beats_ahead, self.visible_beats) - lane.judge_y_px)
+        Some(lane.bottom_y_px(beats_ahead, self.visible_beats) - lane.skin_judge_y_px)
+    }
+
+    /// LIFT로 판정선을 올린 높이(px). 첫 레인 기준이고, 레인이 없으면 0이다.
+    pub(crate) fn lift_px(&self) -> f32 {
+        self.lanes
+            .iter()
+            .flatten()
+            .next()
+            .map_or(0.0, |lane| lane.skin_judge_y_px - lane.judge_y_px)
+    }
+
+    /// 판정선을 레인 전체 길이의 `lift_fraction`(0 이상 1 미만)만큼 올린다(beatoraja `LaneRenderer`의 lift).
+    /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/play/LaneRenderer.java
+    pub fn set_lift(&mut self, lift_fraction: f64) {
+        for lane in self.lanes.iter_mut().flatten() {
+            lane.judge_y_px = lane.skin_judge_y_px * (1.0 - lift_fraction as f32);
+        }
     }
 
     pub(crate) fn visible_beats(&self) -> f64 {
@@ -361,8 +385,14 @@ impl NoteLayout {
                     };
                     let end_bottom_y_px =
                         lane.bottom_y_px(end_beat - current_beat, self.visible_beats);
+                    let body = if note_progress == NoteProgress::Holding {
+                        lane.ln_body_active.or(lane.ln_body)
+                    } else {
+                        lane.ln_body
+                    };
                     self.push_long_note(
                         lane,
+                        body,
                         start_bottom_y_px,
                         end_bottom_y_px,
                         animation_ms,
@@ -377,6 +407,7 @@ impl NoteLayout {
     fn push_long_note(
         &self,
         lane: &LaneLayout,
+        body: Option<Sprite>,
         start_bottom_y_px: f32,
         end_bottom_y_px: f32,
         animation_ms: i64,
@@ -384,7 +415,7 @@ impl NoteLayout {
     ) {
         let body_top_y_px = end_bottom_y_px.max(0.0);
         let body_bottom_y_px = start_bottom_y_px - lane.note_height_px;
-        if let Some(body) = lane.ln_body
+        if let Some(body) = body
             && body_bottom_y_px > body_top_y_px
         {
             lane.push_rect(
