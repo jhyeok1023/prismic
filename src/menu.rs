@@ -13,6 +13,7 @@ use prismic_text::TextRenderer;
 
 use crate::result;
 use crate::select_skin::{self, SelectView};
+use crate::song_folder::{self, Folder, FolderEntry, FolderKind};
 
 /// 스킨 없이 그리는 화면의 좌표계. 스킨이 있으면 스킨 해상도에 맞게 늘인다.
 pub(crate) const SCREEN_SIZE_PX: [u32; 2] = [1280, 720];
@@ -90,11 +91,14 @@ pub(crate) struct Boot {
     /// 스캔이 끝났지만 화면 스킨을 기다리는 동안 들고 있는 결과.
     result: Option<ScanResult>,
     latest: Option<BootProgress>,
+    /// `config.bms.folders`. 곡 선택의 디스크 루트 폴더다.
+    roots: Vec<PathBuf>,
 }
 
 impl Boot {
     /// 창이 뜨는 동안에도 스캔이 진행되도록 바로 스레드를 띄운다.
     pub(crate) fn start(folders: Vec<PathBuf>) -> Self {
+        let roots = folders.clone();
         let (sender, progress) = mpsc::channel();
         let scan = std::thread::spawn(move || {
             let paths = prismic_library::collect_chart_paths(&folders);
@@ -112,7 +116,12 @@ impl Boot {
             scan: Some(scan),
             result: None,
             latest: None,
+            roots,
         }
+    }
+
+    pub(crate) fn roots(&self) -> &[PathBuf] {
+        &self.roots
     }
 
     /// 진행 상황을 받고, 스캔이 끝났으면 결과를 받아 둔다.
@@ -148,12 +157,20 @@ fn progress_label(path: &Path) -> String {
 
 pub(crate) struct Select {
     pub songs: Vec<Song>,
-    song: usize,
-    /// `songs[song].charts`의 인덱스.
+    /// 곡마다 들어 있는 설정 루트(`config.bms.folders`)의 인덱스.
+    song_roots: Vec<Option<usize>>,
+    folders: Vec<Folder>,
+    /// 열린 폴더(`folders` 인덱스). `None`이면 최상위라 바는 `folders`다.
+    open: Option<usize>,
+    /// 열린 폴더의 곡 바.
+    entries: Vec<FolderEntry>,
+    /// 지금 바 목록(`folders` 또는 `entries`)의 인덱스.
+    cursor: usize,
+    /// 곡 바를 골랐을 때 그 곡의 `Song::charts` 인덱스.
     chart: usize,
     /// 곡을 옮겨도 같은 난이도를 고르게 기억해 둔다(IIDX 선곡 화면처럼).
     preferred: Difficulty,
-    /// 스킨의 제목+부제, 아티스트+서브 아티스트. 고른 차트가 바뀔 때만 다시 만든다.
+    /// 스킨의 제목+부제(폴더 바면 폴더 제목), 아티스트+서브 아티스트. 고른 바·차트가 바뀔 때만 다시 만든다.
     full_title: String,
     full_artist: String,
     /// 고른 차트의 노트 종류 분포. 고른 차트가 바뀔 때만 다시 채운다.
@@ -214,11 +231,21 @@ impl BarScroll {
     }
 }
 
+/// 곡 선택 위치: (열린 폴더, 바, 차트). 바뀌었는지 볼 때 쓴다.
+pub(crate) type SelectPosition = (Option<usize>, usize, usize);
+
 impl Select {
-    pub(crate) fn new(songs: Vec<Song>) -> Self {
+    /// `roots`는 `config.bms.folders`다. 처음에는 최상위 첫 폴더 바를 고른다.
+    pub(crate) fn new(songs: Vec<Song>, roots: &[PathBuf], best_records: &BestRecords) -> Self {
+        let song_roots = song_folder::song_roots(&songs, roots);
+        let folders = song_folder::build_folders(&songs, &song_roots, roots);
         let mut select = Self {
             songs,
-            song: 0,
+            song_roots,
+            folders,
+            open: None,
+            entries: Vec::new(),
+            cursor: 0,
             chart: 0,
             preferred: Difficulty::Hyper,
             full_title: String::new(),
@@ -228,39 +255,70 @@ impl Select {
             scroll: BarScroll::default(),
             epoch: Instant::now(),
         };
-        select.pick_preferred_chart();
+        select.refresh_records(best_records);
         select
     }
 
-    /// (곡, 차트) 인덱스. 선택이 바뀌었는지 볼 때 쓴다.
-    pub(crate) fn position(&self) -> (usize, usize) {
-        (self.song, self.chart)
+    pub(crate) fn position(&self) -> SelectPosition {
+        (self.open, self.cursor, self.chart)
     }
 
+    pub(crate) fn is_folder_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    fn bar_count(&self) -> usize {
+        match self.open {
+            Some(_) => self.entries.len(),
+            None => self.folders.len(),
+        }
+    }
+
+    fn selected_entry(&self) -> Option<&FolderEntry> {
+        self.open?;
+        self.entries.get(self.cursor)
+    }
+
+    /// 지금 고른 폴더 바. 곡 바를 골랐으면 `None`이다.
+    fn selected_folder(&self) -> Option<&Folder> {
+        match self.open {
+            Some(_) => None,
+            None => self.folders.get(self.cursor),
+        }
+    }
+
+    /// 곡 바를 골랐을 때만 그 차트다.
     pub(crate) fn chart_entry(&self) -> Option<&ChartEntry> {
-        self.songs.get(self.song)?.charts.get(self.chart)
+        let entry = self.selected_entry()?;
+        self.songs.get(entry.song)?.charts.get(self.chart)
     }
 
-    /// 위·아래로 한 칸 옮겼을 때 고르게 될 차트. 곡이 하나뿐이면 비어 있다.
+    /// 위·아래로 한 칸 옮겼을 때 고르게 될 곡 바의 차트. 폴더 바는 내지 않는다.
     pub(crate) fn neighbor_charts(&self) -> impl Iterator<Item = &ChartEntry> {
-        let count = self.songs.len();
-        // 곡이 둘이면 위·아래가 같은 곡이라 하나만 낸다.
+        let count = match self.open {
+            Some(_) => self.entries.len(),
+            None => 0,
+        };
+        // 바가 둘이면 위·아래가 같은 바라 하나만 낸다.
         let neighbor_count = count.saturating_sub(1).min(2);
-        let previous = (self.song + count.max(1) - 1) % count.max(1);
-        let next = (self.song + 1) % count.max(1);
+        let previous = (self.cursor + count.max(1) - 1) % count.max(1);
+        let next = (self.cursor + 1) % count.max(1);
         [previous, next]
             .into_iter()
             .take(neighbor_count)
             .map(|index| {
-                let song = &self.songs[index];
-                &song.charts[select_skin::preferred_chart(song, self.preferred)]
+                let entry = &self.entries[index];
+                let song = &self.songs[entry.song];
+                &song.charts[select_skin::preferred_chart(song, &entry.charts, self.preferred)]
             })
     }
 
     pub(crate) fn view<'a>(&'a self, best_records: &'a BestRecords) -> SelectView<'a> {
         SelectView {
             songs: &self.songs,
-            song: self.song,
+            folders: &self.folders,
+            entries: self.open.map(|_| self.entries.as_slice()),
+            cursor: self.cursor,
             chart: self.chart,
             preferred: self.preferred,
             full_title: &self.full_title,
@@ -293,7 +351,7 @@ impl Select {
         self.scroll = BarScroll::default();
     }
 
-    /// 누르고 있는 키로 곡을 옮긴다. 매 프레임과 키를 누른 직후에 부른다.
+    /// 누르고 있는 키로 바를 옮긴다. 매 프레임과 키를 누른 직후에 부른다.
     pub(crate) fn tick(&mut self) {
         let moves = self.scroll.update(self.now_ms(), self.held);
         if moves != 0 {
@@ -302,38 +360,137 @@ impl Select {
     }
 
     pub(crate) fn move_song(&mut self, forward: bool) {
-        let count = self.songs.len();
+        let count = self.bar_count();
         if count == 0 {
             return;
         }
-        self.song = if forward {
-            (self.song + 1) % count
+        self.cursor = if forward {
+            (self.cursor + 1) % count
         } else {
-            (self.song + count - 1) % count
+            (self.cursor + count - 1) % count
         };
         self.pick_preferred_chart();
     }
 
+    /// 지금 곡 바의 이 폴더에서 고를 수 있는 차트 사이에서 옮긴다.
     pub(crate) fn move_chart(&mut self, forward: bool) {
-        let Some(song) = self.songs.get(self.song) else {
+        let Some(entry) = self.selected_entry() else {
             return;
         };
+        let position = entry
+            .charts
+            .iter()
+            .position(|&chart| chart == self.chart)
+            .unwrap_or(0);
         let next = if forward {
-            (self.chart + 1).min(song.charts.len() - 1)
+            (position + 1).min(entry.charts.len() - 1)
         } else {
-            self.chart.saturating_sub(1)
+            position.saturating_sub(1)
         };
-        self.chart = next;
-        self.preferred = song.charts[next].difficulty;
+        let chart = entry.charts[next];
+        self.preferred = self.songs[entry.song].charts[chart].difficulty;
+        self.chart = chart;
         self.refresh_selected_chart();
     }
 
+    /// 고른 폴더 바를 연다. 최상위가 아니거나 폴더가 비어 있으면 아무것도 하지 않고 거짓이다.
+    pub(crate) fn open_folder(&mut self, best_records: &BestRecords) -> bool {
+        let Some(folder) = self.selected_folder() else {
+            return false;
+        };
+        let kind = folder.kind;
+        song_folder::write_entries(
+            kind,
+            &self.songs,
+            &self.song_roots,
+            best_records,
+            &mut self.entries,
+        );
+        if self.entries.is_empty() {
+            return false;
+        }
+        self.open = Some(self.cursor);
+        self.cursor = 0;
+        self.scroll = BarScroll::default();
+        self.pick_preferred_chart();
+        true
+    }
+
+    /// 열린 폴더를 닫고 그 폴더 바를 고른다(beatoraja `BarManager.close`). 최상위면 거짓이다.
+    pub(crate) fn close_folder(&mut self) -> bool {
+        let Some(folder) = self.open.take() else {
+            return false;
+        };
+        self.cursor = folder;
+        self.entries.clear();
+        self.scroll = BarScroll::default();
+        self.refresh_selected_chart();
+        true
+    }
+
+    /// 기록이 바뀌었다. 폴더 램프 수를 다시 세고, 램프 폴더가 열려 있으면 곡 바를 다시 만든다.
+    pub(crate) fn refresh_records(&mut self, best_records: &BestRecords) {
+        song_folder::refresh_lamp_counts(
+            &mut self.folders,
+            &self.songs,
+            &self.song_roots,
+            best_records,
+        );
+        let Some(open) = self.open else {
+            self.refresh_selected_chart();
+            return;
+        };
+        let kind = self.folders[open].kind;
+        if !matches!(kind, FolderKind::Lamp(_)) {
+            return;
+        }
+        let song = self.selected_entry().map(|entry| entry.song);
+        song_folder::write_entries(
+            kind,
+            &self.songs,
+            &self.song_roots,
+            best_records,
+            &mut self.entries,
+        );
+        if self.entries.is_empty() {
+            self.close_folder();
+            return;
+        }
+        self.cursor = self
+            .entries
+            .iter()
+            .position(|entry| Some(entry.song) == song)
+            .unwrap_or(self.cursor.min(self.entries.len() - 1));
+        let keeps_chart = Some(self.entries[self.cursor].song) == song
+            && self.entries[self.cursor].charts.contains(&self.chart);
+        if keeps_chart {
+            self.refresh_selected_chart();
+        } else {
+            self.pick_preferred_chart();
+        }
+    }
+
+    /// 텍스트 화면 목록의 바 하나: (제목, 아티스트).
+    fn bar_text(&self, index: usize) -> (&str, Option<&str>) {
+        match self.open {
+            Some(_) => {
+                let song = &self.songs[self.entries[index].song];
+                (&song.title, song.artist.as_deref())
+            }
+            None => (&self.folders[index].title, None),
+        }
+    }
+
     fn refresh_selected_chart(&mut self) {
-        let chart = self
-            .songs
-            .get(self.song)
-            .and_then(|song| song.charts.get(self.chart));
+        let (entry, folder) = match self.open {
+            Some(_) => (self.entries.get(self.cursor), None),
+            None => (None, self.folders.get(self.cursor)),
+        };
+        let chart = entry.and_then(|entry| self.songs.get(entry.song)?.charts.get(self.chart));
         select_skin::write_full_names(chart, &mut self.full_title, &mut self.full_artist);
+        if let Some(folder) = folder {
+            self.full_title.push_str(&folder.title);
+        }
         self.note_columns.clear();
         if let Some(chart) = chart {
             self.note_columns.extend(
@@ -348,10 +505,15 @@ impl Select {
 
     /// 기억한 난이도와 가장 가까운 차트를 고른다. 같으면 낮은 쪽이다.
     fn pick_preferred_chart(&mut self) {
-        let Some(song) = self.songs.get(self.song) else {
-            return;
-        };
-        self.chart = select_skin::preferred_chart(song, self.preferred);
+        if let Some(entry) = self.selected_entry() {
+            self.chart = select_skin::preferred_chart(
+                &self.songs[entry.song],
+                &entry.charts,
+                self.preferred,
+            );
+        } else {
+            self.chart = 0;
+        }
         self.refresh_selected_chart();
     }
 }
@@ -430,8 +592,13 @@ pub(crate) fn draw_select(
     let row_height = ui.px(LIST_ROW_HEIGHT_PX);
     let list_px = ui.text_px(LIST_TEXT_PX);
     let artist_px = ui.text_px(ARTIST_TEXT_PX);
+    line.clear();
+    line.push_str("SELECT MUSIC");
+    if let Some(folder) = select.open {
+        let _ = write!(line, " / {}", select.folders[folder].title);
+    }
     text.draw(
-        "SELECT MUSIC",
+        line,
         [margin, ui.px(40.0)],
         ui.text_px(HEADER_TEXT_PX),
         full_width,
@@ -439,7 +606,8 @@ pub(crate) fn draw_select(
         ui.atlas_image,
         sprites,
     );
-    if select.songs.is_empty() {
+    let bar_count = select.bar_count();
+    if select.songs.is_empty() || bar_count == 0 {
         text.draw(
             "No songs. Add BMS folders in the launcher.",
             [margin, center_y],
@@ -470,16 +638,16 @@ pub(crate) fn draw_select(
             },
         );
     }
-    let first = select.song.saturating_sub(LIST_ROWS_AROUND);
-    let last = (select.song + LIST_ROWS_AROUND).min(select.songs.len() - 1);
-    for (index, song) in select.songs[first..=last].iter().enumerate() {
-        let index = first + index;
-        let row_offset = index as f32 - select.song as f32;
+    let first = select.cursor.saturating_sub(LIST_ROWS_AROUND);
+    let last = (select.cursor + LIST_ROWS_AROUND).min(bar_count - 1);
+    for index in first..=last {
+        let (title, artist) = select.bar_text(index);
+        let row_offset = index as f32 - select.cursor as f32;
         let y = center_y + row_offset * row_height;
-        let selected = index == select.song;
+        let selected = index == select.cursor;
         let title_y = y + (row_height - text.line_height_px(list_px)) / 2.0;
         text.draw(
-            &song.title,
+            title,
             [margin, title_y],
             list_px,
             ui.px(LIST_TITLE_WIDTH_PX),
@@ -487,7 +655,7 @@ pub(crate) fn draw_select(
             ui.atlas_image,
             sprites,
         );
-        if let Some(artist) = &song.artist {
+        if let Some(artist) = artist {
             let artist_y = y + (row_height - text.line_height_px(artist_px)) / 2.0;
             text.draw(
                 artist,
@@ -501,9 +669,13 @@ pub(crate) fn draw_select(
         }
     }
 
-    let song = &select.songs[select.song];
+    let Some(entry) = select.selected_entry() else {
+        return;
+    };
+    let song = &select.songs[entry.song];
     let mut x = margin;
-    for (index, chart) in song.charts.iter().enumerate() {
+    for &index in &entry.charts {
+        let chart = &song.charts[index];
         line.clear();
         line.push_str(chart.difficulty.label());
         if let Some(level) = chart.play_level {
@@ -608,19 +780,31 @@ mod tests {
         assert_eq!(scroll.remaining(750), -0.5);
     }
 
+    /// 루트 없이 만들면 최상위 첫 폴더가 ALL SONGS다. 그것을 연 곡 선택.
+    fn opened(songs: Vec<Song>) -> Select {
+        let records = BestRecords::new();
+        let mut select = Select::new(songs, &[], &records);
+        select.open_folder(&records);
+        select
+    }
+
+    fn selected_song(select: &Select) -> Option<usize> {
+        select.selected_entry().map(|entry| entry.song)
+    }
+
     #[test]
     fn song_list_wraps_around() {
-        let mut select = Select::new(vec![song(&[Difficulty::Hyper]); 3]);
+        let mut select = opened(vec![song(&[Difficulty::Hyper]); 3]);
         select.move_song(false);
-        assert_eq!(select.song, 2);
+        assert_eq!(selected_song(&select), Some(2));
         select.move_song(true);
-        assert_eq!(select.song, 0);
+        assert_eq!(selected_song(&select), Some(0));
     }
 
     #[test]
     fn neighbors_are_the_songs_above_and_below_without_repeats() {
         let neighbor_count = |song_count| {
-            Select::new(vec![song(&[Difficulty::Hyper]); song_count])
+            opened(vec![song(&[Difficulty::Hyper]); song_count])
                 .neighbor_charts()
                 .count()
         };
@@ -630,7 +814,7 @@ mod tests {
         assert_eq!(neighbor_count(5), 2);
 
         use Difficulty::*;
-        let select = Select::new(vec![
+        let select = opened(vec![
             song(&[Hyper]),
             song(&[Normal, Another]),
             song(&[Beginner, Hyper]),
@@ -645,7 +829,7 @@ mod tests {
     #[test]
     fn keeps_the_closest_difficulty_when_changing_songs() {
         use Difficulty::*;
-        let mut select = Select::new(vec![
+        let mut select = opened(vec![
             song(&[Normal, Hyper, Another]),
             song(&[Beginner, Normal]),
             song(&[Hyper, Another, Leggendaria]),
@@ -660,5 +844,117 @@ mod tests {
         select.move_chart(true);
         select.move_chart(true);
         assert_eq!(select.chart, 2);
+    }
+
+    fn leveled(levels: &[(Difficulty, u8)], id: u8) -> Song {
+        let mut song = song(&levels.iter().map(|(d, _)| *d).collect::<Vec<_>>());
+        for (index, chart) in song.charts.iter_mut().enumerate() {
+            chart.play_level = Some(levels[index].1);
+            chart.sha256 = [id * 10 + index as u8; 32];
+        }
+        song
+    }
+
+    fn folder_index(select: &Select, title: &str) -> usize {
+        select
+            .folders
+            .iter()
+            .position(|folder| folder.title == title)
+            .unwrap()
+    }
+
+    #[test]
+    fn closing_a_folder_returns_to_its_bar_and_top_level_has_no_chart() {
+        use Difficulty::*;
+        let records = BestRecords::new();
+        let mut select = Select::new(
+            vec![leveled(&[(Hyper, 7)], 1), leveled(&[(Another, 12)], 2)],
+            &[],
+            &records,
+        );
+        assert!(!select.is_folder_open());
+        assert!(select.chart_entry().is_none());
+        assert_eq!(select.full_title, "ALL SONGS");
+        let level_12 = folder_index(&select, "LEVEL 12");
+        while select.cursor != level_12 {
+            select.move_song(true);
+        }
+        assert!(select.open_folder(&records));
+        assert_eq!(selected_song(&select), Some(1));
+        assert!(select.position() != (None, level_12, 0));
+        assert!(!select.open_folder(&records));
+        assert!(select.close_folder());
+        assert_eq!(select.position(), (None, level_12, 0));
+        assert!(!select.close_folder());
+        // 비어 있는 램프 폴더는 열리지 않는다.
+        let full_combo = folder_index(&select, "FULL COMBO");
+        while select.cursor != full_combo {
+            select.move_song(true);
+        }
+        assert!(!select.open_folder(&records));
+        assert!(!select.is_folder_open());
+    }
+
+    #[test]
+    fn level_folder_moves_only_between_its_charts() {
+        use Difficulty::*;
+        let records = BestRecords::new();
+        let mut select = Select::new(
+            vec![leveled(&[(Normal, 7), (Hyper, 9), (Another, 7)], 1)],
+            &[],
+            &records,
+        );
+        let level_7 = folder_index(&select, "LEVEL 7");
+        while select.cursor != level_7 {
+            select.move_song(true);
+        }
+        select.open_folder(&records);
+        // HYPER(9)는 고를 수 없어 가장 가까운 NORMAL(같으면 낮은 쪽)을 고른다.
+        assert_eq!(select.chart, 0);
+        select.move_chart(true);
+        assert_eq!(select.chart, 2);
+        select.move_chart(true);
+        assert_eq!(select.chart, 2);
+        select.move_chart(false);
+        assert_eq!(select.chart, 0);
+    }
+
+    #[test]
+    fn records_refresh_rebuilds_an_open_lamp_folder() {
+        use Difficulty::*;
+        let mut records = BestRecords::new();
+        let mut select = Select::new(
+            vec![leveled(&[(Hyper, 7)], 1), leveled(&[(Hyper, 8)], 2)],
+            &[],
+            &records,
+        );
+        let no_play = folder_index(&select, "NO PLAY");
+        while select.cursor != no_play {
+            select.move_song(true);
+        }
+        select.open_folder(&records);
+        select.move_song(true);
+        assert_eq!(selected_song(&select), Some(1));
+        let cleared = prismic_record::BestRecord {
+            lamp: prismic_record::ClearLamp::Clear,
+            ex_score: 0,
+            ex_score_counts: Default::default(),
+            max_combo: 0,
+            note_count: 0,
+            miss_count: None,
+            play_count: 1,
+            clear_count: 1,
+        };
+        // 고르지 않은 곡이 빠지면 고른 곡에 커서가 남는다.
+        records.insert([10; 32], cleared);
+        select.refresh_records(&records);
+        assert_eq!(select.entries.len(), 1);
+        assert_eq!(selected_song(&select), Some(1));
+        // 폴더가 비면 닫고 그 폴더 바로 돌아간다.
+        records.insert([20; 32], cleared);
+        select.refresh_records(&records);
+        assert_eq!(select.position(), (None, no_play, 0));
+        let clear = folder_index(&select, "CLEAR");
+        assert_eq!(select.folders[clear].lamp_counts[3], 2);
     }
 }

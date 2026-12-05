@@ -142,6 +142,19 @@ fn groups_by_folder_and_sorts_songs_and_charts() {
 }
 
 #[test]
+fn root_index_picks_the_deepest_root_containing_the_folder() {
+    let roots = [
+        PathBuf::from("/bms"),
+        PathBuf::from("/bms/new"),
+        PathBuf::from("/other"),
+    ];
+    assert_eq!(root_index(Path::new("/bms/old/song"), &roots), Some(0));
+    assert_eq!(root_index(Path::new("/bms/new/song"), &roots), Some(1));
+    assert_eq!(root_index(Path::new("/other"), &roots), Some(2));
+    assert_eq!(root_index(Path::new("/bmsx/song"), &roots), None);
+}
+
+#[test]
 fn difficulty_labels_follow_bms_values() {
     let labels: Vec<_> = (0..=6)
         .map(|value| Difficulty::from_bms(Some(value)).label())

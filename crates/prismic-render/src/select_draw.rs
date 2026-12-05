@@ -5,9 +5,9 @@
 //! https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/select/BarRenderer.java
 
 use prismic_skin::{
-    BAR_BODY_FOLDER, BAR_BODY_KIND_COUNT, BAR_BODY_SONG, BAR_LEVEL_KIND_COUNT, BAR_TITLE_FOLDER,
-    BAR_TITLE_NORMAL, BAR_TITLE_SONG, BpmChart, Element, GaugeChart, ImageIndex, Lr2Font,
-    NoteChart, NoteChartKind, NumberElement, SelectObject, SelectSkin, StretchType, Track,
+    BAR_BODY_FOLDER, BAR_BODY_KIND_COUNT, BAR_BODY_SONG, BAR_LAMP_KIND_COUNT, BAR_LEVEL_KIND_COUNT,
+    BAR_TITLE_FOLDER, BAR_TITLE_NORMAL, BAR_TITLE_SONG, BpmChart, Element, GaugeChart, ImageIndex,
+    Lr2Font, NoteChart, NoteChartKind, NumberElement, SelectObject, SelectSkin, StretchType, Track,
 };
 
 use crate::layout::{ImageSize, SpriteList, image_sizes};
@@ -31,7 +31,7 @@ const BAR_LABEL_RANDOM: usize = 1;
 const BAR_LABEL_MINE: usize = 2;
 const BAR_LABEL_CHARGE_NOTE: usize = 3;
 
-/// 곡 선택 화면의 바 하나. 지금은 곡 바만 있다.
+/// 곡 선택 화면의 바 하나.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BarKind {
     Song,
@@ -49,6 +49,8 @@ pub struct BarInfo<'a> {
     /// LR2 클리어 램프 번호(`prismic_skin::BAR_LAMP_NO_PLAY` 등).
     pub lamp: usize,
     pub labels: BarLabels,
+    /// 폴더 바 안 차트의 LR2 램프 번호별 수. 곡 바는 모두 0이고, 합이 0이면 램프 분포를 그리지 않는다.
+    pub lamp_distribution: [u32; BAR_LAMP_KIND_COUNT],
 }
 
 /// 곡 바에 붙이는 라벨. 롱노트는 모두 CN이다(CLAUDE.md).
@@ -229,6 +231,7 @@ struct BarDraw {
     levels: Vec<Option<NumberDraw>>,
     lamps: Vec<Option<Animated>>,
     labels: Vec<Option<Animated>>,
+    graph: Option<Animated>,
 }
 
 impl BarDraw {
@@ -293,6 +296,10 @@ impl BarDraw {
                         .and_then(|l| Animated::new(&map.element(l), sizes))
                 })
                 .collect(),
+            graph: bar
+                .graph
+                .as_ref()
+                .and_then(|graph| Animated::new(&map.element(graph), sizes)),
         }
     }
 
@@ -377,6 +384,39 @@ impl BarDraw {
         }
     }
 
+    /// beatoraja `SkinDistributionGraph.draw`(종류 0). 칸 수가 램프 수보다 적으면 그리지 않는다.
+    /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/select/SkinDistributionGraph.java
+    fn draw_lamp_graph(
+        &self,
+        counts: &[u32; BAR_LAMP_KIND_COUNT],
+        clock: &Clock<'_>,
+        now_ns: i64,
+        anchor: [f32; 2],
+        out: &mut SpriteList,
+    ) {
+        let Some(graph) = &self.graph else {
+            return;
+        };
+        let frame_count = graph.sprite.cell_count() / BAR_LAMP_KIND_COUNT as i64;
+        if frame_count == 0 {
+            return;
+        }
+        let Some(placement) = graph.place(clock, now_ns) else {
+            return;
+        };
+        let [x, y, w, h] = placement.rect_px;
+        let first_cell =
+            graph.source_frame(clock, now_ns, frame_count) * BAR_LAMP_KIND_COUNT as i64;
+        for segment in lamp_graph_segments(counts, w) {
+            graph.push(
+                &placement,
+                [anchor[0] + x + segment.x_px, anchor[1] + y, segment.w_px, h],
+                first_cell + segment.lamp as i64,
+                out,
+            );
+        }
+    }
+
     /// 모든 칸의 본문을 먼저 그리고 그 위에 부품을 그린다.
     fn draw(
         &self,
@@ -394,6 +434,7 @@ impl BarDraw {
         let scroll = clock.source.bar_scroll();
         for pass in [
             Pass::Body,
+            Pass::Graph,
             Pass::Lamp,
             Pass::Title,
             Pass::Level,
@@ -420,6 +461,9 @@ impl BarDraw {
                             body_sprite.sprite.cell_count(),
                         );
                         body_sprite.push(&body, body.rect_px, cell, out);
+                    }
+                    Pass::Graph => {
+                        self.draw_lamp_graph(&info.lamp_distribution, clock, now_ns, anchor, out)
                     }
                     Pass::Lamp => {
                         if let Some(Some(lamp)) = self.lamps.get(info.lamp) {
@@ -465,10 +509,44 @@ impl BarDraw {
 #[derive(Clone, Copy)]
 enum Pass {
     Body,
+    Graph,
     Lamp,
     Title,
     Level,
     Label,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LampSegment {
+    pub(crate) lamp: usize,
+    pub(crate) x_px: f32,
+    pub(crate) w_px: f32,
+}
+
+/// 램프 분포 막대의 칸. beatoraja처럼 높은 램프 번호(10)부터 왼쪽에 놓고, 폭은 수에 비례한다.
+/// 수가 0인 램프는 내지 않는다.
+pub(crate) fn lamp_graph_segments(
+    counts: &[u32; BAR_LAMP_KIND_COUNT],
+    width_px: f32,
+) -> impl Iterator<Item = LampSegment> + '_ {
+    let total: u64 = counts.iter().map(|&count| u64::from(count)).sum();
+    let mut before: u64 = 0;
+    (0..BAR_LAMP_KIND_COUNT)
+        .rev()
+        .filter(move |_| total > 0)
+        .filter_map(move |lamp| {
+            let count = u64::from(counts[lamp]);
+            if count == 0 {
+                return None;
+            }
+            let segment = LampSegment {
+                lamp,
+                x_px: (before as f64 * f64::from(width_px) / total as f64) as f32,
+                w_px: (count as f64 * f64::from(width_px) / total as f64) as f32,
+            };
+            before += count;
+            Some(segment)
+        })
 }
 
 fn draw_part(

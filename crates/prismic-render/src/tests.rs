@@ -1095,9 +1095,9 @@ fn gauge_after_dot_shows_one_for_tiny_positive_values() {
 mod select {
     use crate::{BarLabels, BpmGraph};
     use prismic_skin::{
-        BAR_BODY_SONG, BAR_TITLE_SONG, BarGraph, BarGraphDirection, BarSkin, BarSlot, Element,
-        NumberAlign, NumberElement, NumberPadding, SelectObject, SelectSkin, TextAlign,
-        TextElement, Track,
+        BAR_BODY_FOLDER, BAR_BODY_SONG, BAR_LAMP_KIND_COUNT, BAR_TITLE_SONG, BarGraph,
+        BarGraphDirection, BarSkin, BarSlot, Element, NumberAlign, NumberElement, NumberPadding,
+        SelectObject, SelectSkin, TextAlign, TextElement, Track,
     };
 
     use super::*;
@@ -1151,6 +1151,7 @@ mod select {
                 difficulty: 3,
                 lamp: 0,
                 labels: self.3,
+                lamp_distribution: [0; BAR_LAMP_KIND_COUNT],
             }
         }
 
@@ -1197,6 +1198,7 @@ mod select {
                 difficulty: 0,
                 lamp: 0,
                 labels: BarLabels::default(),
+                lamp_distribution: [0; BAR_LAMP_KIND_COUNT],
             }
         }
 
@@ -1460,6 +1462,134 @@ mod select {
                 [90.0, 30.0, 50.0, 10.0]
             ]
         );
+    }
+
+    #[test]
+    fn lamp_graph_segments_put_higher_lamps_left_and_skip_empty_lamps() {
+        use crate::select_draw::{LampSegment, lamp_graph_segments};
+        let mut counts = [0; BAR_LAMP_KIND_COUNT];
+        assert_eq!(lamp_graph_segments(&counts, 40.0).count(), 0);
+        counts[0] = 1;
+        counts[3] = 2;
+        counts[6] = 1;
+        let segments: Vec<LampSegment> = lamp_graph_segments(&counts, 40.0).collect();
+        assert_eq!(
+            segments,
+            [
+                LampSegment {
+                    lamp: 6,
+                    x_px: 0.0,
+                    w_px: 10.0
+                },
+                LampSegment {
+                    lamp: 3,
+                    x_px: 10.0,
+                    w_px: 20.0
+                },
+                LampSegment {
+                    lamp: 0,
+                    x_px: 30.0,
+                    w_px: 10.0
+                },
+            ]
+        );
+    }
+
+    /// 램프 분포만 있는 폴더 바 하나.
+    struct FolderBar([u32; BAR_LAMP_KIND_COUNT]);
+
+    impl SelectSource for FolderBar {
+        fn bar_count(&self) -> usize {
+            1
+        }
+
+        fn bar(&self, _index: usize) -> BarInfo<'_> {
+            BarInfo {
+                kind: BarKind::Folder,
+                title: "",
+                level: None,
+                difficulty: 0,
+                lamp: 0,
+                labels: BarLabels::default(),
+                lamp_distribution: self.0,
+            }
+        }
+
+        fn selected_bar(&self) -> usize {
+            0
+        }
+
+        fn op(&self, _id: i32) -> bool {
+            false
+        }
+
+        fn number(&self, _id: i32) -> Option<i32> {
+            None
+        }
+
+        fn text(&self, _id: i32) -> &str {
+            ""
+        }
+
+        fn rate(&self, _id: i32) -> f32 {
+            0.0
+        }
+    }
+
+    #[test]
+    fn folder_bar_draws_lamp_graph_cells_after_its_body() {
+        let mut skin = select_skin();
+        skin.objects = vec![SelectObject::Bars];
+        skin.bar.bodies[BAR_BODY_FOLDER] = skin.bar.bodies[BAR_BODY_SONG];
+        // 램프 11칸짜리 묶음 두 개(2프레임). 칸 하나는 100px 이미지의 8x10이다.
+        skin.bar.graph = Some(Element {
+            source: Source {
+                image: 0,
+                x: 0,
+                y: 0,
+                w: 88,
+                h: 20,
+                div_x: 11,
+                div_y: 2,
+                cycle_ms: 0,
+                timer: 0,
+                ops: [0; 3],
+            },
+            keyframes: vec![at(0, 2, 3, 40, 4)],
+            ..Element::default()
+        });
+        let renderer = SelectRenderer::new(&skin, &[]);
+        let state = SelectState::new(0, 0);
+        let mut counts = [0; BAR_LAMP_KIND_COUNT];
+        counts[0] = 1;
+        counts[3] = 3;
+        let mut sprites = SpriteList::with_capacity(16);
+        renderer.draw(
+            &state,
+            &FolderBar(counts),
+            &mut FakeFont::default(),
+            ms(10),
+            &mut sprites,
+        );
+        // 바 하나가 세 칸 모두에 놓인다. 본문 세 개를 그린 뒤 칸마다 그래프 두 칸이 오고,
+        // 가운데 칸(본문 (80, 20))의 그래프는 5·6번째다.
+        let instances = sprites.instances();
+        assert_eq!(instances.len(), 9);
+        assert_eq!(instances[5].dst_px, [82.0, 23.0, 30.0, 4.0]);
+        assert_eq!(instances[6].dst_px, [112.0, 23.0, 10.0, 4.0]);
+        // 램프 3은 첫 묶음 네 번째 칸, 램프 0은 첫 칸이다.
+        assert_eq!(instances[5].uv[0], 0.24);
+        assert_eq!(instances[6].uv[0], 0.0);
+
+        sprites.clear();
+        renderer.draw(
+            &state,
+            &FolderBar([0; BAR_LAMP_KIND_COUNT]),
+            &mut FakeFont::default(),
+            ms(10),
+            &mut sprites,
+        );
+        assert_eq!(sprites.instances().len(), 3);
     }
 
     #[test]

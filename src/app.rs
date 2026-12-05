@@ -14,7 +14,7 @@ use prismic_render::{GreenNumber, LaneCover, SpriteList};
 use prismic_text::{ATLAS_SIZE_PX, TextRenderer};
 use sdl3::keyboard::Keycode;
 
-use crate::menu::{self, Boot, Select, State, Ui};
+use crate::menu::{self, Boot, Select, SelectPosition, State, Ui};
 use crate::play::{PlaySession, PlayStatus};
 use crate::preview::SongPreview;
 use crate::result::{self, PlayResult};
@@ -246,6 +246,13 @@ impl Menu {
         }
     }
 
+    fn select_mut(&mut self) -> Option<&mut Select> {
+        match &mut self.state {
+            State::Select(select) => Some(select),
+            State::Boot(_) => None,
+        }
+    }
+
     fn texture_set(&self) -> Option<TextureSetId> {
         match self.state {
             State::Boot(_) => self.plain_textures.set,
@@ -271,11 +278,14 @@ impl Menu {
     }
 
     /// 고른 차트의 미리듣기를 튼다.
+    /// 폴더 바를 고르면 미리듣기를 멈춘다.
     fn play_preview(&self) {
-        if let State::Select(select) = &self.state
-            && let Some(chart) = select.chart_entry()
-        {
-            self.preview.play(chart, select.neighbor_charts());
+        let State::Select(select) = &self.state else {
+            return;
+        };
+        match select.chart_entry() {
+            Some(chart) => self.preview.play(chart, select.neighbor_charts()),
+            None => self.preview.stop(),
         }
     }
 
@@ -305,7 +315,7 @@ impl Menu {
     }
 
     /// 고른 곡·차트가 `before`에서 바뀌었으면 스킨 타이머·곡별 이미지·미리듣기를 바꾼다.
-    fn on_selection_moved(&mut self, before: (usize, usize)) {
+    fn on_selection_moved(&mut self, before: SelectPosition) {
         let State::Select(select) = &self.state else {
             return;
         };
@@ -671,7 +681,7 @@ impl App {
             songs.len(),
             result.skipped
         );
-        let select = Select::new(songs);
+        let select = Select::new(songs, boot.roots(), &self.best_records);
         menu.ui = match menu.select_screen.ready() {
             Some(skinned) => {
                 gpu.ensure_sprite_capacity(SKINNED_SPRITE_CAPACITY)?;
@@ -762,6 +772,9 @@ impl App {
         let record = result.record();
         self.best_records
             .insert(sha256, BestRecord::merged(previous.as_ref(), &record));
+        if let Some(select) = self.menu.as_mut().and_then(Menu::select_mut) {
+            select.refresh_records(&self.best_records);
+        }
         if let Some(records) = &self.records {
             records.save(record);
         }
@@ -836,6 +849,9 @@ impl window::App for App {
         if let Some(loaded) = self.records.as_mut().and_then(RecordStore::poll_loaded) {
             println!("records: {} charts", loaded.len());
             self.best_records = loaded;
+            if let Some(select) = self.menu.as_mut().and_then(Menu::select_mut) {
+                select.refresh_records(&self.best_records);
+            }
         }
         // 플레이 중에는 다른 장면 텍스처를 올리지 않는다. 업로드가 플레이 프레임을 끊지 않게 하려는 것이다.
         if !matches!(self.phase, Phase::Playing(_)) {
@@ -1047,18 +1063,22 @@ impl App {
         let Some(menu) = &mut self.menu else {
             return;
         };
-        if key == Keycode::Escape {
+        let accepts_input = menu
+            .select_screen
+            .ready()
+            .is_none_or(|skinned| skinned.accepts_input());
+        let State::Select(select) = &mut menu.state else {
+            if key == Keycode::Escape {
+                self.phase = Phase::Quit;
+            }
+            return;
+        };
+        // 최상위의 Esc는 입력을 받기 전에도 지금처럼 종료한다.
+        if key == Keycode::Escape && !select.is_folder_open() {
             self.phase = Phase::Quit;
             return;
         }
-        let State::Select(select) = &mut menu.state else {
-            return;
-        };
-        if menu
-            .select_screen
-            .ready()
-            .is_some_and(|skinned| !skinned.accepts_input())
-        {
+        if !accepts_input {
             return;
         }
         let before = select.position();
@@ -1069,10 +1089,18 @@ impl App {
             }
             Keycode::Left => select.move_chart(false),
             Keycode::Right => select.move_chart(true),
+            Keycode::Escape | Keycode::Backspace => {
+                select.release_song_keys();
+                select.close_folder();
+            }
             Keycode::Return => {
                 select.release_song_keys();
-                self.start_song();
-                return;
+                if select.chart_entry().is_none() {
+                    select.open_folder(&self.best_records);
+                } else {
+                    self.start_song();
+                    return;
+                }
             }
             _ => {}
         }

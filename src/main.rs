@@ -18,6 +18,7 @@ mod result;
 mod select_skin;
 mod skin_budget;
 mod skin_property;
+mod song_folder;
 mod song_load;
 mod texture_upload;
 mod window;

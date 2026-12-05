@@ -16,12 +16,14 @@ use prismic_render::{
     SelectState, SpriteList, StreamedImage, SystemFont,
 };
 use prismic_skin::{
-    BAR_LAMP_NO_PLAY, NoteChartKind, SceneTimes, SelectSkin, SkinError, SkinImage, SkinSettings,
-    SystemImage, SystemOps, load_decide_skin, load_result_skin, load_select_skin,
+    BAR_LAMP_KIND_COUNT, BAR_LAMP_NO_PLAY, NoteChartKind, SceneTimes, SelectSkin, SkinError,
+    SkinImage, SkinSettings, SystemImage, SystemOps, load_decide_skin, load_result_skin,
+    load_select_skin,
 };
 use prismic_text::TextRenderer;
 
 use crate::result::{BASIS_POINTS_PER_PERCENT, dj_level, rate_basis_points};
+use crate::song_folder::{Folder, FolderEntry};
 
 /// 곡마다 바뀌는 시스템 이미지를 이 크기로 늘여 올린다. BMS에서 흔한 원본 크기다.
 const STAGE_FILE_SIZE_PX: [u32; 2] = [640, 480];
@@ -471,13 +473,18 @@ impl SystemPresence {
     }
 }
 
-/// 곡 목록과 지금 고른 곡. `menu`의 선곡 상태를 빌려 스킨에 보여준다.
+/// 바 목록과 지금 고른 바. `menu`의 선곡 상태를 빌려 스킨에 보여준다.
 pub(crate) struct SelectView<'a> {
     pub songs: &'a [Song],
-    pub song: usize,
+    pub folders: &'a [Folder],
+    /// 열린 폴더의 곡 바. `None`이면 최상위라 바는 `folders`다.
+    pub entries: Option<&'a [FolderEntry]>,
+    /// 지금 바 목록의 인덱스.
+    pub cursor: usize,
+    /// 곡 바를 골랐을 때 그 곡의 `Song::charts` 인덱스.
     pub chart: usize,
     pub preferred: Difficulty,
-    /// 제목과 부제를 이은 것. 매 프레임 만들지 않도록 곡을 고를 때 만든다.
+    /// 제목과 부제를 이은 것(폴더 바면 폴더 제목). 매 프레임 만들지 않도록 바를 고를 때 만든다.
     pub full_title: &'a str,
     pub full_artist: &'a str,
     pub best_records: &'a BestRecords,
@@ -489,7 +496,27 @@ pub(crate) struct SelectView<'a> {
 
 impl SelectView<'_> {
     fn chart(&self) -> Option<&ChartEntry> {
-        self.songs.get(self.song)?.charts.get(self.chart)
+        let entry = self.entries?.get(self.cursor)?;
+        self.songs.get(entry.song)?.charts.get(self.chart)
+    }
+
+    fn selected_folder(&self) -> Option<&Folder> {
+        match self.entries {
+            Some(_) => None,
+            None => self.folders.get(self.cursor),
+        }
+    }
+
+    fn folder_bar(folder: &Folder) -> BarInfo<'_> {
+        BarInfo {
+            kind: BarKind::Folder,
+            title: &folder.title,
+            level: None,
+            difficulty: 0,
+            lamp: folder.lamp(),
+            labels: BarLabels::default(),
+            lamp_distribution: folder.lamp_counts,
+        }
     }
 
     fn best_of(&self, chart: &ChartEntry) -> Option<&BestRecord> {
@@ -508,7 +535,7 @@ impl SelectView<'_> {
 
 /// `#SRC_BAR_LAMP` 번호. beatoraja `LR2SelectSkinLoader.lampg`가 LR2 번호 3을 NORMAL, 6을 FULL COMBO에 쓴다.
 /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2SelectSkinLoader.java
-fn bar_lamp(lamp: ClearLamp) -> usize {
+pub(crate) fn bar_lamp(lamp: ClearLamp) -> usize {
     match lamp {
         ClearLamp::NoPlay => BAR_LAMP_NO_PLAY,
         ClearLamp::Failed => 1,
@@ -531,6 +558,7 @@ pub(crate) trait ScreenValues {
             difficulty: 0,
             lamp: BAR_LAMP_NO_PLAY,
             labels: BarLabels::default(),
+            lamp_distribution: [0; BAR_LAMP_KIND_COUNT],
         }
     }
     fn selected_bar(&self) -> usize {
@@ -613,14 +641,15 @@ impl SelectSource for SourceWithPresence<'_> {
     }
 }
 
-/// 곡 바에 보여줄 차트: 기억한 난이도와 가장 가까운 차트. 같으면 낮은 쪽이다.
-pub(crate) fn preferred_chart(song: &Song, preferred: Difficulty) -> usize {
+/// 곡 바에 보여줄 차트: `candidates`(`Song::charts` 인덱스, 오름차순) 중 기억한 난이도와 가장 가까운 차트.
+/// 같으면 낮은 쪽이다. `candidates`가 비어 있으면 0이다.
+pub(crate) fn preferred_chart(song: &Song, candidates: &[usize], preferred: Difficulty) -> usize {
     let preferred = preferred as i32;
-    song.charts
+    candidates
         .iter()
-        .enumerate()
-        .min_by_key(|(_, chart)| (chart.difficulty as i32 - preferred).abs())
-        .map_or(0, |(index, _)| index)
+        .copied()
+        .min_by_key(|&chart| (song.charts[chart].difficulty as i32 - preferred).abs())
+        .unwrap_or(0)
 }
 
 /// LR2 난이도 번호(1 = BEGINNER … 5 = INSANE, 0 = 없음).
@@ -637,15 +666,20 @@ pub(crate) fn difficulty_number(difficulty: Difficulty) -> usize {
 
 impl ScreenValues for SelectView<'_> {
     fn bar_count(&self) -> usize {
-        self.songs.len()
+        self.entries
+            .map_or(self.folders.len(), <[FolderEntry]>::len)
     }
 
     fn bar(&self, index: usize) -> BarInfo<'_> {
-        let song = &self.songs[index];
-        let chart = if index == self.song {
+        let Some(entries) = self.entries else {
+            return Self::folder_bar(&self.folders[index]);
+        };
+        let entry = &entries[index];
+        let song = &self.songs[entry.song];
+        let chart = if index == self.cursor {
             self.chart
         } else {
-            preferred_chart(song, self.preferred)
+            preferred_chart(song, &entry.charts, self.preferred)
         };
         let chart = song.charts.get(chart);
         BarInfo {
@@ -663,11 +697,12 @@ impl ScreenValues for SelectView<'_> {
                 mine: chart.details.has_mines,
                 random: chart.details.has_random,
             }),
+            lamp_distribution: [0; BAR_LAMP_KIND_COUNT],
         }
     }
 
     fn selected_bar(&self) -> usize {
-        self.song
+        self.cursor
     }
 
     fn op(&self, id: i32, presence: SystemPresence) -> bool {
@@ -689,7 +724,7 @@ impl ScreenValues for SelectView<'_> {
                 .is_some_and(|best| {
                     id - OPTION_1P_AAA == dj_level(best.ex_score, best.note_count * 2)
                 }),
-            OPTION_FOLDERBAR => false,
+            OPTION_FOLDERBAR => self.selected_folder().is_some(),
             OPTION_DIFFICULTY0..=OPTION_DIFFICULTY5 => {
                 chart.is_some() && id - OPTION_DIFFICULTY0 == difficulty
             }
@@ -772,10 +807,11 @@ impl ScreenValues for SelectView<'_> {
         use property::*;
         // beatoraja `BarManager.getSelectedPosition`.
         if id == RATE_MUSICSELECT_POSITION {
-            return if self.songs.is_empty() {
+            let count = self.bar_count();
+            return if count == 0 {
                 0.0
             } else {
-                self.song as f32 / self.songs.len() as f32
+                self.cursor as f32 / count as f32
             };
         }
         let Some(best) = self.chart().and_then(|chart| self.best_of(chart)) else {
@@ -812,6 +848,13 @@ impl ScreenValues for SelectView<'_> {
 
     fn text(&self, id: i32) -> &str {
         use property::*;
+        // beatoraja `StringPropertyFactory`: 폴더 바를 고르면 제목·전체 제목만 폴더 제목이다.
+        if self.selected_folder().is_some() {
+            return match id {
+                STRING_TITLE | STRING_FULLTITLE => self.full_title,
+                _ => "",
+            };
+        }
         let Some(chart) = self.chart() else {
             return "";
         };
@@ -1018,10 +1061,26 @@ mod tests {
         }
     }
 
-    fn view<'a>(songs: &'a [Song], song: usize, best_records: &'a BestRecords) -> SelectView<'a> {
+    fn entries(songs: &[Song]) -> Vec<FolderEntry> {
+        (0..songs.len())
+            .map(|song| FolderEntry {
+                song,
+                charts: vec![0],
+            })
+            .collect()
+    }
+
+    fn view<'a>(
+        songs: &'a [Song],
+        entries: &'a [FolderEntry],
+        cursor: usize,
+        best_records: &'a BestRecords,
+    ) -> SelectView<'a> {
         SelectView {
             songs,
-            song,
+            folders: &[],
+            entries: Some(entries),
+            cursor,
             chart: 0,
             preferred: Difficulty::Hyper,
             full_title: "",
@@ -1051,7 +1110,8 @@ mod tests {
         )]);
         let presence = SystemPresence::default();
 
-        let played = view(&songs, 0, &best_records);
+        let entries = entries(&songs);
+        let played = view(&songs, &entries, 0, &best_records);
         assert_eq!(played.bar(0).lamp, 6);
         assert_eq!(played.bar(1).lamp, BAR_LAMP_NO_PLAY);
         assert!(played.op(OPTION_SELECT_BAR_FULL_COMBO_CLEARED, presence));
@@ -1064,7 +1124,7 @@ mod tests {
         assert_eq!(played.number(NUMBER_PERFECT + 2), Some(2));
         assert_eq!(played.rate(RATE_EXSCORE), 0.75);
 
-        let unplayed = view(&songs, 1, &best_records);
+        let unplayed = view(&songs, &entries, 1, &best_records);
         assert!(unplayed.op(OPTION_SELECT_BAR_NOT_PLAYED, presence));
         assert!(!(OPTION_1P_AAA..=OPTION_1P_F).any(|id| unplayed.op(id, presence)));
         assert_eq!(unplayed.number(NUMBER_SCORE), None);
@@ -1099,7 +1159,8 @@ mod tests {
             ..ChartDetails::default()
         };
         let best_records = BestRecords::new();
-        let view = view(&songs, 0, &best_records);
+        let entries = entries(&songs);
+        let view = view(&songs, &entries, 0, &best_records);
         let presence = SystemPresence::default();
         assert_eq!(view.number(NUMBER_TOTALNOTES), Some(1234));
         assert_eq!(view.number(NUMBER_TOTALNOTE_SCRATCH_LN), Some(4));

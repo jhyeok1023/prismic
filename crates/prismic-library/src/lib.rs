@@ -221,5 +221,16 @@ pub fn group_into_songs(charts: Vec<ChartEntry>) -> Vec<Song> {
     songs
 }
 
+/// `folder`가 들어 있는 `roots`의 인덱스. 여러 루트에 들어 있으면 가장 깊은 루트다.
+/// 경로는 문자열이 아니라 경로 구성 요소로 비교하고, 정규화(심볼릭 링크 풀기 등)는 하지 않는다.
+pub fn root_index(folder: &Path, roots: &[PathBuf]) -> Option<usize> {
+    roots
+        .iter()
+        .enumerate()
+        .filter(|(_, root)| folder.starts_with(root))
+        .max_by_key(|(_, root)| root.components().count())
+        .map(|(index, _)| index)
+}
+
 #[cfg(test)]
 mod tests;

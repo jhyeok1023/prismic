@@ -1010,7 +1010,7 @@ fn select_note_and_bpm_charts_use_the_chart_size_and_the_dst_y_as_the_bottom_edg
 }
 
 #[test]
-fn select_slider_and_player_lamps_are_read_and_rival_parts_are_ignored() {
+fn select_slider_player_lamps_and_lamp_graph_are_read_and_rival_parts_are_ignored() {
     let skin = TempSkin::new();
     skin.write_cim("parts.cim", 200, 200);
     let text = format!(
@@ -1022,7 +1022,9 @@ fn select_slider_and_player_lamps_are_read_and_rival_parts_are_ignored() {
          #SRC_BAR_RIVAL_LAMP,1,0,0,46,48,46,1,1,0,0\n\
          #DST_BAR_RIVAL_LAMP,1,0,-7,21,48,46,0,255,255,255,255\n\
          #SRC_BAR_TROPHY,0,0,0,0,40,40,1,1,0,0\n\
-         #SRC_BAR_GRAPH,0,0,0,0,11,60,11,6,192,0\n"
+         #SRC_BAR_GRAPH,0,0,0,0,11,60,11,6,192,0\n\
+         #DST_BAR_GRAPH,0,0,300,40,-200,-8,0,255,255,255,255\n\
+         #SRC_BAR_GRAPH,1,0,0,60,28,10,28,1,0,0\n"
     );
     let select = load_select(&skin, &text);
     let [SelectObject::Slider(slider)] = select.objects.as_slice() else {
@@ -1038,4 +1040,8 @@ fn select_slider_and_player_lamps_are_read_and_rival_parts_are_ignored() {
         select.bar.player_lamps[1].as_ref().unwrap().keyframes[0].y,
         -7
     );
+    let graph = select.bar.graph.as_ref().unwrap();
+    assert_eq!((graph.source.div_x, graph.source.div_y), (11, 6));
+    let frame = graph.keyframes[0];
+    assert_eq!((frame.x, frame.y, frame.w, frame.h), (100, 32, 200, 8));
 }

@@ -36,6 +36,8 @@ pub const BAR_TITLE_SONG: usize = 2;
 pub const BAR_TITLE_FOLDER: usize = 4;
 /// LR2 클리어 램프 번호(`#SRC_BAR_LAMP` 1번 열)의 NO PLAY.
 pub const BAR_LAMP_NO_PLAY: usize = 0;
+/// `#SRC_BAR_GRAPH` 1번 열의 램프 분포. 1(DJ LEVEL 분포)은 아직 그리지 않는다.
+const BAR_GRAPH_KIND_LAMP: i32 = 0;
 
 /// 곡마다 바뀌는 LR2 시스템 이미지(`SkinProperty.IMAGE_*`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -251,6 +253,9 @@ pub struct BarSkin {
     /// `#SRC_BAR_MY_LAMP`. 라이벌이 없으므로 `lamps`가 없는 번호에만 쓴다.
     pub player_lamps: [Option<Element>; BAR_LAMP_KIND_COUNT],
     pub labels: [Option<Element>; BAR_LABEL_KIND_COUNT],
+    /// 폴더 바의 램프 분포(`#SRC_BAR_GRAPH` 0). SRC 칸은 `BAR_LAMP_KIND_COUNT`개씩 한 묶음이고,
+    /// 묶음 안 j번째 칸이 램프 번호 j의 그림, 묶음 순서가 애니메이션 프레임이다.
+    pub graph: Option<Element>,
 }
 
 impl Default for BarSkin {
@@ -264,6 +269,7 @@ impl Default for BarSkin {
             lamps: Default::default(),
             player_lamps: Default::default(),
             labels: Default::default(),
+            graph: None,
         }
     }
 }
@@ -351,12 +357,11 @@ impl Assembler<'_> {
             // 라이벌 램프. 라이벌 기능이 없어 그릴 일이 없다.
             | "SRC_BAR_RIVAL_LAMP"
             | "DST_BAR_RIVAL_LAMP"
-            // 단위 코스 바의 트로피와 폴더 바의 램프 분포(beatoraja `SkinDistributionGraph`).
-            // 코스·폴더 바가 없어 그릴 대상이 없다.
+            // 단위 코스 바의 트로피. 코스 바가 없어 그릴 대상이 없다.
             | "SRC_BAR_TROPHY"
-            | "DST_BAR_TROPHY"
-            | "SRC_BAR_GRAPH"
-            | "DST_BAR_GRAPH" => {}
+            | "DST_BAR_TROPHY" => {}
+            "SRC_BAR_GRAPH" => self.set_bar_graph(line),
+            "DST_BAR_GRAPH" => self.add_bar_graph_keyframe(line),
             "STARTINPUT" => self.scene_times.start_input_ms = line.int(1),
             "FADEOUT" => self.scene_times.fade_out_ms = line.int(1),
             "SCENETIME" => self.scene_times.scene_ms = line.int(1),
@@ -707,6 +712,38 @@ impl Assembler<'_> {
         }
     }
 
+    fn set_bar_graph(&mut self, line: &Line) {
+        self.current = None;
+        // DJ LEVEL 분포(1)는 IIDX의 テンキー 표시 전환과 같이 구현할 때 연다(ADR 0021).
+        if line.int(1) != BAR_GRAPH_KIND_LAMP {
+            return;
+        }
+        if let Some(source) = self.source(line) {
+            self.bar.graph = Some(Element {
+                source,
+                ..Element::default()
+            });
+        }
+    }
+
+    /// beatoraja `LR2SelectSkinLoader`의 `DST_BAR_GRAPH`처럼 음수 폭·높이는 반대쪽 변을 기준으로 바꾼다.
+    fn add_bar_graph_keyframe(&mut self, line: &Line) {
+        self.current = None;
+        let Some(graph) = self.bar.graph.as_mut() else {
+            return;
+        };
+        let mut keyframe = parse_destination(line);
+        if keyframe.w < 0 {
+            keyframe.x += keyframe.w;
+            keyframe.w = -keyframe.w;
+        }
+        if keyframe.h < 0 {
+            keyframe.y += keyframe.h;
+            keyframe.h = -keyframe.h;
+        }
+        graph.keyframes.push(keyframe);
+    }
+
     fn add_bar_part_keyframe(&mut self, line: &Line, part: BarPart) {
         self.current = None;
         let Some(kind) = self.bar_index(line, part.count()) else {
@@ -804,6 +841,10 @@ impl Assembler<'_> {
                 .take()
                 .and_then(|element| finalize_element(element, ops));
         }
+        bar.graph = bar
+            .graph
+            .take()
+            .and_then(|element| finalize_element(element, ops));
 
         SelectSkin {
             header,
