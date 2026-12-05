@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/prismic-audio", "crates/prismic-bga", "crates/prismic-bms", "crates/prismic-config", "crates/prismic-gpu", "crates/prismic-input", "crates/prismic-judge", "crates/prismic-launcher", "crates/prismic-library", "crates/prismic-pipewire", "crates/prismic-record", "crates/prismic-render", "crates/prismic-skin", "crates/prismic-text"]
+members = ["crates/prismic-audio", "crates/prismic-bga", "crates/prismic-bms", "crates/prismic-config", "crates/prismic-gpu", "crates/prismic-input", "crates/prismic-judge", "crates/prismic-launcher", "crates/prismic-library", "crates/prismic-pipewire", "crates/prismic-record", "crates/prismic-render", "crates/prismic-skin", "crates/prismic-text", "crates/prismic-windows"]
 
 [package]
 name = "prismic"
@@ -22,8 +22,13 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 env_logger = "0.11"
 log = "0.4"
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
 prismic-input = { path = "crates/prismic-input" }
 prismic-judge = { path = "crates/prismic-judge" }
-prismic-pipewire = { path = "crates/prismic-pipewire" }
 rtrb = "0.4"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+prismic-pipewire = { path = "crates/prismic-pipewire" }
+
+[target.'cfg(windows)'.dependencies]
+prismic-windows = { path = "crates/prismic-windows" }

@@ -19,6 +19,8 @@ const PACING_SPIN_MARGIN: Duration = Duration::from_millis(1);
 
 #[cfg(target_os = "linux")]
 const HINT_VIDEO_DRIVER: &str = "SDL_VIDEO_DRIVER";
+#[cfg(windows)]
+const HINT_WINDOWS_RAW_KEYBOARD: &str = "SDL_WINDOWS_RAW_KEYBOARD";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WindowMode {
@@ -122,6 +124,9 @@ pub(crate) fn run(
 ) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     set_hint(HINT_VIDEO_DRIVER, linux_video_driver(settings.xwayland))?;
+    // Raw Input 키보드 등록은 프로세스에 하나뿐이라 SDL이 등록하면 입력 스레드(prismic-input)가 키를 못 받는다.
+    #[cfg(windows)]
+    set_hint(HINT_WINDOWS_RAW_KEYBOARD, "0")?;
 
     let sdl = sdl3::init().map_err(|error| error.to_string())?;
     let video = sdl.video().map_err(|error| error.to_string())?;
@@ -240,7 +245,7 @@ fn linux_video_driver(xwayland: bool) -> &'static str {
     if xwayland { "x11" } else { "wayland" }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn set_hint(name: &str, value: &str) -> Result<(), String> {
     if sdl3::hint::set(name, value) {
         Ok(())

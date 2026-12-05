@@ -20,6 +20,7 @@
 - 테스트: `cargo test --workspace`
 - 포맷 검사: `cargo fmt --all --check`
 - 린트: `cargo clippy --workspace --all-targets -- -D warnings`
+- Windows 교차 린트: `cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings`(환경 설정은 docs/adr/0022-windows-wasapi-and-raw-input.md)
 
 변경을 마치기 전에 테스트, 포맷 검사, 린트를 모두 통과시킨다.
 
@@ -61,17 +62,17 @@
 - `#RANDOM`은 자체 구현한 SplitMix64로 뽑는다. 같은 입력과 같은 시드면 모든 플랫폼에서 같은 차트가 나와야 한다(리플레이). 알고리즘, 상수, 난수를 뽑는 순서를 바꾸지 않는다.
 - 로드 결과가 `HashMap` 순회 순서에 영향을 받으면 안 된다.
 - 차트 변환과 판정 로직은 SDL3와 오디오 출력 코드에 의존하지 않는다. 창 없이 테스트할 수 있어야 한다.
-- 창과 렌더링은 SDL3를 사용한다. Linux 입력은 `prismic-input`이 evdev(`input-linux`)로 받고, 장치 클럭을 CLOCK_MONOTONIC으로 바꾼다. Windows 입력은 정하지 않았다(docs/adr/0002-evdev-input-thread.md).
+- 창과 렌더링은 SDL3를 사용한다. Linux 입력은 `prismic-input`이 evdev(`input-linux`)로 받고, 장치 클럭을 CLOCK_MONOTONIC으로 바꾼다. Windows 입력은 `prismic-input`이 입력 스레드에서 Raw Input(`RIDEV_INPUTSINK`, 메시지 전용 창)으로 받고 읽은 순간의 QPC를 시각으로 쓴다. 창은 입력 스레드에서 `KeyboardInput::listen`으로 만든다(docs/adr/0022-windows-wasapi-and-raw-input.md).
 - 판정(`prismic-judge`)은 입력 스레드에서 한다. 입력을 받는 즉시 판정하고 입력 전용 SPSC 큐(`MixerInput`)로 키음을 예약한다. 판정 결과(`JudgeEvent`)는 SPSC 큐로 메인 스레드에 보낸다. 메인(렌더) 스레드에서 판정하지 않는다.
-- Linux 오디오 출력은 `prismic-pipewire` 크레이트에서 PipeWire를 직접 호출한다(SDL3 오디오를 거치지 않는다). 곡마다 스트림을 만들고 파괴하며, `node.latency`로 설정의 버퍼 크기(`quantum_frames`, 기본 128)/48000을 요청하고, 설정에 출력 장치가 있으면 `target.object`로 지정한다. Windows 출력 백엔드는 정하지 않았다. 믹서와 명령 큐는 백엔드에 의존하지 않는다.
+- Linux 오디오 출력은 `prismic-pipewire` 크레이트에서 PipeWire를 직접 호출한다(SDL3 오디오를 거치지 않는다). 곡마다 스트림을 만들고 파괴하며, `node.latency`로 설정의 버퍼 크기(`quantum_frames`, 기본 128)/48000을 요청하고, 설정에 출력 장치가 있으면 `target.object`로 지정한다. Windows 출력은 `prismic-windows`가 WASAPI 공유 모드로 한다. 장치 믹스 포맷이 48kHz면 IAudioClient3로 `quantum_frames`에 가까운 엔진 주기를 요청하고, 아니면 `AUTOCONVERTPCM`으로 Windows 변환에 맡긴다. 들리는 시각은 `IAudioClock::GetPosition`의 위치·QPC로 계산한다. 믹서와 명령 큐는 백엔드에 의존하지 않는다.
 - 키음 믹싱은 직접 구현한다.
-- 믹서 샘플레이트는 48kHz 고정(`MIXER_SAMPLE_RATE_HZ`)이다. 장치 레이트가 다르면 출력 쪽(PipeWire) 변환에 맡긴다.
+- 믹서 샘플레이트는 48kHz 고정(`MIXER_SAMPLE_RATE_HZ`)이다. 장치 레이트가 다르면 출력 쪽(PipeWire, WASAPI) 변환에 맡긴다.
 - 키음은 로드 때 디코딩·리샘플링(48kHz)·채널 정리(모노는 모노, 3채널 이상은 스테레오 다운믹스)를 마치고 f32 인터리브로 들고 있는다. 플레이 중에는 디코딩·리샘플링하지 않는다.
 - 믹서 출력 콜백에서는 락·할당·해제를 하지 않는다. 게임 스레드와 입력 스레드 → 콜백 명령은 스레드마다 따로 둔 `rtrb` SPSC 큐로 보내고, 명령은 `Copy` 고정 크기 enum이며 키음은 인덱스로만 참조한다(Arc/Box/Vec 금지). 큐가 가득 차면 버리고 드롭 카운터를 올린다.
 - 같은 키음 ID가 다시 시작되면 이전 보이스를 새 시작 프레임에서 끊는다. BGM과 건반을 구분하지 않는다. IIDX 자료를 찾지 못해 beatoraja(`AbstractAudioDriver.play0`) 관례를 따른 것이다.
 - 보이스 풀은 시작 시 고정 크기로 할당한다(기본 256, 32~1024). 가득 차면 가장 오래된 보이스를 교체하고 카운터를 올린다.
 - BGM·오토플레이처럼 미리 정해진 재생은 곡 시작 전에 정렬된 타임라인으로 믹서에 넘긴다. 실제 플레이 타임라인에는 BGM만 넣고, 놓친 노트의 키음은 재생하지 않는다. 타임라인과 믹서 상태는 콜백이 아닌 스레드에서 해제한다.
-- 출력 백엔드는 매 사이클 "믹서 프레임 F가 들리는 CLOCK_MONOTONIC ns"를 게시한다. 입력 시각(MONOTONIC ns)은 이 스냅샷으로 프레임으로 바꾸고, 입력 키음은 `input_schedule_delay_ns(quantum_frames)` 뒤 프레임에 샘플 단위로 예약한다. 판정도 같은 스냅샷을 쓴다. 믹서와 시계는 입력 출처(SDL, evdev)를 모른다.
+- 출력 백엔드는 매 사이클 "믹서 프레임 F가 들리는 단조 시계 ns"(Linux CLOCK_MONOTONIC, Windows QPC)를 게시한다. 입력 시각(같은 시계 ns)은 이 스냅샷으로 프레임으로 바꾸고, 입력 키음은 `input_schedule_delay_ns(quantum_frames)` 뒤 프레임에 샘플 단위로 예약한다. 판정도 같은 스냅샷을 쓴다. 믹서와 시계는 입력 출처(SDL, evdev)를 모른다.
 - Linux는 기본으로 Wayland를 쓰고, `[video] xwayland`를 켜면 XWayland(SDL `x11` 드라이버)를 쓴다. 고른 드라이버로 고정하고 다른 드라이버로 폴백하지 않는다(실패하면 에러로 종료). XWayland 설정은 KWin이 화면공유 중 Wayland Vulkan FIFO를 20fps로 묶는 문제를 피하려고 둔다(docs/adr/0013-xwayland-option.md).
 - (SDL 입력을 쓸 때) SDL 입력 타임스탬프 → MONOTONIC 변환 오프셋 K(`MONOTONIC 지금 − event.timestamp`)는 최근 N개 이벤트의 최솟값 필터로 추정하고, 변화량을 경과 시간 × 500ppm으로 제한한다. 곡 시작 전부터 추정하고 곡 시작 때 초기화하지 않는다. RAW↔MONOTONIC을 매 프레임 다시 재지 않는다. 근거: SDL 3.4.x `Wayland_AdjustEventTimestampBase`는 오프셋을 첫 이벤트에서 한 번 정하고 미래 쪽으로만 깎으므로 이벤트 시각은 대체로 컴포지터 MONOTONIC을 따른다. KWin은 input-timestamps 미지원이라 입력 해상도는 1ms로 본다.
 - 판정 기준 시각은 믹서가 출력한 샘플 수에서 계산한다. 프레임 간격(`SDL_GetTicks` 차이 등)을 누적해서 쓰지 않는다.
@@ -119,7 +120,7 @@
 - 네이밍은 Rust 표준 관례를 따른다(타입은 `UpperCamelCase`, 함수·변수는 `snake_case`, 상수는 `SCREAMING_SNAKE_CASE`).
 - 상수는 `const`로 선언한다. 런타임 초기화가 필요하면 `static`을 쓴다.
 - 매 프레임 도는 코드에서는 힙 할당을 하지 않는다. `Vec`·`String` 생성, `format!`, `Box::new`, `collect()`를 쓰지 않고, 버퍼는 미리 할당해서 재사용한다. 플레이 중 힙 할당 0이 목표다.
-- `unsafe`는 FFI 경계 모듈에만 쓴다. `prismic-pipewire`와 `prismic-gpu`를 뺀 모든 크레이트와 바이너리는 `#![forbid(unsafe_code)]`다.
+- `unsafe`는 FFI 경계 모듈에만 쓴다. `prismic-pipewire`·`prismic-gpu`·`prismic-windows`를 뺀 모든 크레이트와 바이너리는 `#![forbid(unsafe_code)]`다.
 
 ## 주석
 

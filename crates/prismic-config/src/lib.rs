@@ -203,7 +203,7 @@ impl std::fmt::Display for PresentModeSetting {
 pub struct AudioConfig {
     /// 출력 한 사이클 길이(48kHz 프레임). `QUANTUM_FRAME_CHOICES` 중 하나다.
     pub quantum_frames: u32,
-    /// PipeWire 출력 장치 `node.name`. `None`이면 시스템 기본 장치다.
+    /// 출력 장치. Linux는 PipeWire `node.name`, Windows는 WASAPI 엔드포인트 ID다. `None`이면 시스템 기본 장치다.
     pub output_device: Option<String>,
 }
 

@@ -1,13 +1,13 @@
 //! 플레이 화면. 곡을 다 읽은 뒤 결정 화면 동안 텍스처를 나눠 올리고(`prepare`·`pump_uploads`),
 //! 결정 화면이 끝나면 시작한다(`start`).
 
-#[cfg(target_os = "linux")]
-pub(crate) use linux::{PlaySession, PlayStatus};
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) use native::{PlaySession, PlayStatus};
+#[cfg(not(any(target_os = "linux", windows)))]
 pub(crate) use unsupported::{PlaySession, PlayStatus};
 
-#[cfg(target_os = "linux")]
-mod linux {
+#[cfg(any(target_os = "linux", windows))]
+mod native {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, mpsc};
     use std::thread::JoinHandle;
@@ -21,9 +21,8 @@ mod linux {
     use prismic_bms::{Chart, Lane, NoteKind};
     use prismic_config::AudioConfig;
     use prismic_gpu::{ImageRgba8, TextureSetId, TextureUploader};
-    use prismic_input::{EvdevInput, LaneEvent};
+    use prismic_input::{KeyboardInput, LaneEvent};
     use prismic_judge::{GrooveGauge, Judge, JudgeEvent, Judgment, NotePart, ScoreBoard};
-    use prismic_pipewire::{PlaybackStream, StreamOptions, monotonic_now_ns};
     use prismic_record::BestRecord;
     use prismic_render::{
         BgaState, GaugeScale, GreenNumber, LaneCover, NoteProgress, PlayObjects, RecentJudge,
@@ -33,6 +32,7 @@ mod linux {
     use prismic_text::{ATLAS_SIZE_PX, TextRenderer};
     use sdl3::keyboard::Keycode;
 
+    use crate::audio_output::{PlaybackStream, StreamOptions, monotonic_now_ns};
     use crate::bga_assets::{self, BgaImageRef};
     use crate::play_values::{PlayInfo, PlayView};
     use crate::result::{PlayLog, PlayResult};
@@ -122,7 +122,7 @@ mod linux {
 
     /// 입력 스레드를 띄우기 전까지 들고 있는 것.
     struct PendingInput {
-        keyboard: Option<EvdevInput>,
+        keyboard: Option<KeyboardInput>,
         mixer: MixerInput,
         play_events: rtrb::Producer<PlayEvent>,
     }
@@ -652,30 +652,38 @@ mod linux {
 
     /// 입력을 받는 즉시 판정하고 키음을 예약한다. 게임 루프(vsync) 주기를 기다리지 않아 키음 지연이 프레임 길이에 묶이지 않는다.
     struct InputThread {
-        keyboard: EvdevInput,
+        keyboard: KeyboardInput,
         mixer: MixerInput,
         play_events: rtrb::Producer<PlayEvent>,
         shared: Arc<InputShared>,
     }
 
     impl InputThread {
-        fn run(mut self, chart: &Chart, start: &mpsc::Receiver<u64>) {
+        fn run(self, chart: &Chart, start: &mpsc::Receiver<u64>) {
+            let Self {
+                keyboard,
+                mut mixer,
+                mut play_events,
+                shared,
+            } = self;
+            // Windows Raw Input은 받을 스레드에서 창을 만들어야 하므로 여기서 연다.
+            let mut keyboard = match keyboard.listen() {
+                Ok(keyboard) => keyboard,
+                Err(error) => {
+                    log::error!("failed to listen to the keyboard: {error}");
+                    return;
+                }
+            };
             // 메인이 타임라인을 시작하기 전에 세션이 끝나면 송신자가 사라져 여기서 끝난다.
             let Ok(chart_zero_frame) = start.recv() else {
                 return;
             };
-            let Some(clock) = self.mixer.clock() else {
+            let Some(mut clock) = mixer.clock() else {
                 log::error!("input thread started before the audio clock");
                 return;
             };
             let mut judge = Judge::new(chart);
-            let mut clock = clock;
-            let Self {
-                keyboard,
-                mixer,
-                play_events,
-                shared,
-            } = &mut self;
+            let mixer = &mut mixer;
             let mut emit = |event: PlayEvent| {
                 if play_events.push(event).is_err() {
                     shared.dropped_play_events.fetch_add(1, Ordering::Relaxed);
@@ -704,7 +712,7 @@ mod linux {
                 let mono_now_ns = monotonic_now_ns();
                 let drained = keyboard.wait(Some(Duration::ZERO), &mut on_lane);
                 if let Err(error) = waited.and(drained) {
-                    log::error!("evdev wait failed: {error}");
+                    log::error!("keyboard wait failed: {error}");
                     return;
                 }
                 if let Some(latest) = mixer.clock() {
@@ -721,7 +729,7 @@ mod linux {
         }
     }
 
-    /// CLOCK_MONOTONIC 입력 시각을 믹서 시계로 차트 시각에 옮긴다.
+    /// 단조 시계(믹서 시계와 같은 축) 입력 시각을 믹서 시계로 차트 시각에 옮긴다.
     fn chart_time_ns(clock: &ClockSnapshot, mono_ns: i64, chart_zero_frame: u64) -> i64 {
         chart_ns_from_frame(clock.frame_at(mono_ns), chart_zero_frame)
     }
@@ -1050,7 +1058,7 @@ mod linux {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 mod unsupported {
     use prismic_config::AudioConfig;
     use prismic_gpu::{TextureSetId, TextureUploader};

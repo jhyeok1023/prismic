@@ -13,3 +13,6 @@ rfd = "0.18"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 prismic-pipewire = { path = "../prismic-pipewire" }
+
+[target.'cfg(windows)'.dependencies]
+prismic-windows = { path = "../prismic-windows" }

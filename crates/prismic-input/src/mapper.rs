@@ -1,5 +1,68 @@
-use input_linux::Key;
 use prismic_bms::Lane;
+
+/// 바인딩할 수 있는 키. 키보드 배열과 상관없는 물리 위치(US 배열 이름)다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    LeftShift,
+    LeftCtrl,
+    Q,
+    S,
+    D,
+    F,
+    Space,
+    J,
+    K,
+    L,
+}
+
+impl Key {
+    pub const ALL: [Self; 10] = [
+        Self::LeftShift,
+        Self::LeftCtrl,
+        Self::Q,
+        Self::S,
+        Self::D,
+        Self::F,
+        Self::Space,
+        Self::J,
+        Self::K,
+        Self::L,
+    ];
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn evdev_key(self) -> input_linux::Key {
+        use input_linux::Key as Evdev;
+        match self {
+            Self::LeftShift => Evdev::LeftShift,
+            Self::LeftCtrl => Evdev::LeftCtrl,
+            Self::Q => Evdev::Q,
+            Self::S => Evdev::S,
+            Self::D => Evdev::D,
+            Self::F => Evdev::F,
+            Self::Space => Evdev::Space,
+            Self::J => Evdev::J,
+            Self::K => Evdev::K,
+            Self::L => Evdev::L,
+        }
+    }
+
+    /// Raw Input이 주는 세트 1 스캔코드.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn scancode(self) -> u16 {
+        match self {
+            Self::LeftShift => 0x2A,
+            Self::LeftCtrl => 0x1D,
+            Self::Q => 0x10,
+            Self::S => 0x1F,
+            Self::D => 0x20,
+            Self::F => 0x21,
+            Self::Space => 0x39,
+            Self::J => 0x24,
+            Self::K => 0x25,
+            Self::L => 0x26,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyBinding {
@@ -43,7 +106,7 @@ pub const DEFAULT_KEYBOARD_BINDINGS: &[KeyBinding] = &[
     },
 ];
 
-/// 레인 입력. `time_ns`는 CLOCK_MONOTONIC이다.
+/// 레인 입력. `time_ns`는 믹서 시계와 같은 단조 시계다(Linux CLOCK_MONOTONIC, Windows QPC).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LaneEvent {
     pub lane: Lane,

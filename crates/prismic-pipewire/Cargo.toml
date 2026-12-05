@@ -3,7 +3,7 @@ name = "prismic-pipewire"
 version = "0.1.0"
 edition = "2024"
 
-[dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 log = "0.4"
 pipewire = { version = "0.10", features = ["v0_3_50"] }
 prismic-audio = { path = "../prismic-audio" }

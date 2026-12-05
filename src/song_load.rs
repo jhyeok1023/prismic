@@ -51,9 +51,9 @@ pub(crate) struct LoadedSong {
     pub bank: KeysoundBank,
     pub timeline: Vec<TimelineEvent>,
     pub bga: Option<BgaLoadResult>,
-    /// 오토플레이면 `None`. `/dev/input` 장치를 모두 여는 데 수백 ms가 걸려서 메인 스레드가 아닌 여기서 연다.
-    #[cfg(target_os = "linux")]
-    pub keyboard: Option<prismic_input::EvdevInput>,
+    /// 오토플레이면 `None`. Linux는 `/dev/input` 장치를 모두 여는 데 수백 ms가 걸려서 메인 스레드가 아닌 여기서 연다.
+    #[cfg(any(target_os = "linux", windows))]
+    pub keyboard: Option<prismic_input::KeyboardInput>,
 }
 
 /// 곡 하나를 읽는 스레드. 결과를 받기 전에 버리면 스레드는 끝까지 읽은 뒤 결과를 버린다.
@@ -128,12 +128,12 @@ fn load(request: &SongRequest) -> Result<LoadedSong, String> {
     } else {
         bgm_timeline(&chart)
     };
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     let keyboard = if crate::AUTOPLAY {
         None
     } else {
         let bindings = prismic_input::DEFAULT_KEYBOARD_BINDINGS;
-        Some(prismic_input::EvdevInput::open(bindings).map_err(|error| error.to_string())?)
+        Some(prismic_input::KeyboardInput::open(bindings).map_err(|error| error.to_string())?)
     };
     Ok(LoadedSong {
         chart,
@@ -141,7 +141,7 @@ fn load(request: &SongRequest) -> Result<LoadedSong, String> {
         bank: keysounds.bank,
         timeline,
         bga,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         keyboard,
     })
 }

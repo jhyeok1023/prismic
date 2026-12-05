@@ -9,6 +9,8 @@ use prismic_config::{Config, PresentModeSetting};
 use prismic_gpu::PresentMode;
 
 mod app;
+#[cfg(any(target_os = "linux", windows))]
+mod audio_output;
 mod bga_assets;
 mod menu;
 mod play;

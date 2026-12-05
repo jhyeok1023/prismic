@@ -1,0 +1,12 @@
+# Linux에서 Windows로 교차 빌드할 때 쓴다(docs/adr/0022-windows-wasapi-and-raw-input.md).
+# FFmpeg 위치(PKG_CONFIG_PATH_x86_64_pc_windows_gnu)는 사람마다 달라서 셸에서 지정한다.
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+
+[env]
+PKG_CONFIG_x86_64_pc_windows_gnu = "x86_64-w64-mingw32-pkg-config"
+PKG_CONFIG_ALLOW_CROSS_x86_64_pc_windows_gnu = "1"
+# mingw pkg-config는 PKG_CONFIG_PATH의 .pc 경로에도 mingw sysroot를 붙여서 sysroot 밖 FFmpeg를 못 찾는다.
+PKG_CONFIG_SYSROOT_DIR_x86_64_pc_windows_gnu = "/"
+# mingw winnt.h가 clang x86intrin.h를 끌어오고, bindgen이 AMX 타입(__tile1024i)을 Rust로 옮기지 못해 ffmpeg-sys-next가 깨진다.
+BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu = "-D__X86INTRIN_H"

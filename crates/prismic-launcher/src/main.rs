@@ -855,9 +855,12 @@ async fn pick_folders() -> Vec<PathBuf> {
         .collect()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn list_devices() -> Result<Vec<DeviceChoice>, String> {
+    #[cfg(target_os = "linux")]
     let devices = prismic_pipewire::list_output_devices().map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    let devices = prismic_windows::list_output_devices().map_err(|error| error.to_string())?;
     Ok(devices
         .into_iter()
         .map(|device| DeviceChoice {
@@ -867,7 +870,7 @@ fn list_devices() -> Result<Vec<DeviceChoice>, String> {
         .collect())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn list_devices() -> Result<Vec<DeviceChoice>, String> {
     Ok(Vec::new())
 }

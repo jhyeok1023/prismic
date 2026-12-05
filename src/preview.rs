@@ -88,16 +88,16 @@ impl Drop for SongPreview {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 fn spawn_worker(_audio: AudioConfig, _requests: mpsc::Receiver<Request>) -> Option<JoinHandle<()>> {
     None
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn spawn_worker(audio: AudioConfig, requests: mpsc::Receiver<Request>) -> Option<JoinHandle<()>> {
     let spawned = std::thread::Builder::new()
         .name("song preview".into())
-        .spawn(move || linux::Worker::new(audio).run(&requests));
+        .spawn(move || native::Worker::new(audio).run(&requests));
     match spawned {
         Ok(worker) => Some(worker),
         Err(error) => {
@@ -107,8 +107,8 @@ fn spawn_worker(audio: AudioConfig, requests: mpsc::Receiver<Request>) -> Option
     }
 }
 
-#[cfg(target_os = "linux")]
-mod linux {
+#[cfg(any(target_os = "linux", windows))]
+mod native {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, mpsc};
@@ -118,7 +118,8 @@ mod linux {
         KeysoundBank, MIN_VOICE_COUNT, MixerCommand, MixerConfig, create_mixer, load_keysounds,
     };
     use prismic_config::AudioConfig;
-    use prismic_pipewire::{PlaybackStream, StreamOptions};
+
+    use crate::audio_output::{PlaybackStream, StreamOptions};
 
     use super::{Request, Target};
 

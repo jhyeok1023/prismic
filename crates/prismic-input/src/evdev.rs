@@ -3,11 +3,11 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use input_linux::{EvdevHandle, EventKind, Key};
+use input_linux::{EvdevHandle, EventKind};
 use rustix::event::{Timespec, epoll};
 use rustix::fs::{Mode, OFlags};
 
-use crate::mapper::{KeyBinding, LaneEvent, LaneMapper};
+use crate::mapper::{Key, KeyBinding, LaneEvent, LaneMapper};
 
 const INPUT_DIR: &str = "/dev/input";
 const EVENT_DEVICE_PREFIX: &str = "event";
@@ -129,6 +129,15 @@ impl EvdevInput {
         Ok(input)
     }
 
+    /// 입력 스레드에서 받을 준비를 한다. evdev는 스레드에 묶이지 않으므로 그대로 돌려준다.
+    ///
+    /// # Errors
+    ///
+    /// 실패하지 않는다. Windows 구현과 시그니처를 맞춘 것이다.
+    pub fn listen(self) -> io::Result<Self> {
+        Ok(self)
+    }
+
     /// 입력이 오거나 `timeout`이 지날 때까지 기다리고, 받은 레인 입력을 시각순으로 `emit`에 넘긴다.
     /// `None`이면 입력이 올 때까지 기다린다. 할당하지 않는다.
     ///
@@ -213,7 +222,10 @@ impl EvdevInput {
             // 키 반복은 새 입력이 아니다.
             _ => return,
         };
-        let Ok(key) = Key::from_code(event.code) else {
+        let Some(key) = Key::ALL
+            .into_iter()
+            .find(|key| key.evdev_key() as u16 == event.code)
+        else {
             return;
         };
         if let Some(lane_event) = self.mapper.key(device, key, pressed, time_ns) {
@@ -230,7 +242,7 @@ impl EvdevInput {
             return;
         }
         for binding in 0..self.mapper.bindings().len() {
-            let code = self.mapper.bindings()[binding].key as usize;
+            let code = self.mapper.bindings()[binding].key.evdev_key() as usize;
             let pressed = self.key_state[code / 8] & (1 << (code % 8)) != 0;
             if let Some(lane_event) = self.mapper.set(device, binding, pressed, time_ns) {
                 emit(lane_event);
@@ -269,7 +281,7 @@ fn open_device(path: &Path, bindings: &[KeyBinding]) -> io::Result<Option<EvdevH
         return Ok(None);
     }
     let has_bound_key = bindings.iter().any(|binding| {
-        let code = binding.key as usize;
+        let code = binding.key.evdev_key() as usize;
         key_bits[code / 8] & (1 << (code % 8)) != 0
     });
     if !has_bound_key {

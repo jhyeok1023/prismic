@@ -1,7 +1,6 @@
-use input_linux::Key;
 use prismic_bms::Lane;
 
-use crate::mapper::{DEFAULT_KEYBOARD_BINDINGS, KeyBinding, LaneEvent, LaneMapper};
+use crate::mapper::{DEFAULT_KEYBOARD_BINDINGS, Key, KeyBinding, LaneEvent, LaneMapper};
 
 fn event(lane: Lane, pressed: bool, time_ns: i64) -> Option<LaneEvent> {
     Some(LaneEvent {
@@ -66,5 +65,17 @@ fn default_bindings_cover_every_lane_once() {
             .filter(|binding| binding.lane == lane)
             .count();
         assert_eq!(count, 1, "{lane:?}");
+    }
+}
+
+#[test]
+fn scancodes_are_distinct() {
+    for (index, key) in Key::ALL.iter().enumerate() {
+        assert!(
+            Key::ALL[index + 1..]
+                .iter()
+                .all(|other| other.scancode() != key.scancode()),
+            "{key:?}"
+        );
     }
 }
