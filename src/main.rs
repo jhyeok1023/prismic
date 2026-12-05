@@ -114,6 +114,8 @@ fn window_settings(config: &Config, force_fullscreen: bool) -> WindowSettings {
             PresentModeSetting::Immediate => PresentMode::Immediate,
         },
         min_frame_interval: (video.max_fps > 0).then(|| Duration::from_secs(1) / video.max_fps),
+        #[cfg(target_os = "linux")]
+        xwayland: video.xwayland,
     }
 }
 

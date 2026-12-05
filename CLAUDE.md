@@ -72,7 +72,7 @@
 - 보이스 풀은 시작 시 고정 크기로 할당한다(기본 256, 32~1024). 가득 차면 가장 오래된 보이스를 교체하고 카운터를 올린다.
 - BGM·오토플레이처럼 미리 정해진 재생은 곡 시작 전에 정렬된 타임라인으로 믹서에 넘긴다. 실제 플레이 타임라인에는 BGM만 넣고, 놓친 노트의 키음은 재생하지 않는다. 타임라인과 믹서 상태는 콜백이 아닌 스레드에서 해제한다.
 - 출력 백엔드는 매 사이클 "믹서 프레임 F가 들리는 CLOCK_MONOTONIC ns"를 게시한다. 입력 시각(MONOTONIC ns)은 이 스냅샷으로 프레임으로 바꾸고, 입력 키음은 `input_schedule_delay_ns(quantum_frames)` 뒤 프레임에 샘플 단위로 예약한다. 판정도 같은 스냅샷을 쓴다. 믹서와 시계는 입력 출처(SDL, evdev)를 모른다.
-- Linux는 Wayland만 지원한다. SDL 비디오 드라이버를 `wayland`로 고정하고 X11/XWayland 폴백은 막는다(실패하면 에러로 종료).
+- Linux는 기본으로 Wayland를 쓰고, `[video] xwayland`를 켜면 XWayland(SDL `x11` 드라이버)를 쓴다. 고른 드라이버로 고정하고 다른 드라이버로 폴백하지 않는다(실패하면 에러로 종료). XWayland 설정은 KWin이 화면공유 중 Wayland Vulkan FIFO를 20fps로 묶는 문제를 피하려고 둔다(docs/adr/0013-xwayland-option.md).
 - (SDL 입력을 쓸 때) SDL 입력 타임스탬프 → MONOTONIC 변환 오프셋 K(`MONOTONIC 지금 − event.timestamp`)는 최근 N개 이벤트의 최솟값 필터로 추정하고, 변화량을 경과 시간 × 500ppm으로 제한한다. 곡 시작 전부터 추정하고 곡 시작 때 초기화하지 않는다. RAW↔MONOTONIC을 매 프레임 다시 재지 않는다. 근거: SDL 3.4.x `Wayland_AdjustEventTimestampBase`는 오프셋을 첫 이벤트에서 한 번 정하고 미래 쪽으로만 깎으므로 이벤트 시각은 대체로 컴포지터 MONOTONIC을 따른다. KWin은 input-timestamps 미지원이라 입력 해상도는 1ms로 본다.
 - 판정 기준 시각은 믹서가 출력한 샘플 수에서 계산한다. 프레임 간격(`SDL_GetTicks` 차이 등)을 누적해서 쓰지 않는다.
 - 판정 윈도우 같은 조정값은 판정 계산 코드에 숫자로 쓰지 않는다.

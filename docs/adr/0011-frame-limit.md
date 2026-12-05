@@ -5,7 +5,7 @@
 
 ## 배경
 
-- KWin(6.8.4)·Mesa(26.2.8) Wayland에서 Discord 화면공유를 켜면 VSYNC(FIFO) swapchain 대기가 프레임마다 약 48 ms로 늘어 20fps가 된다. vkcube도 같아서 prismic 코드 문제는 아니다. CPU·GPU 작업은 프레임당 1 ms 미만이었다.
+- KWin(6.8.4)·Mesa(26.2.8) Wayland에서 Discord 화면공유를 켜면 VSYNC(FIFO) swapchain 대기가 프레임마다 약 48 ms로 늘어 20fps가 된다. vkcube도 같아서 prismic 코드 문제는 아니다. 원인은 KWin이 화면공유 중 `wp_fifo_v1` barrier를 약 20Hz로만 풀어 주는 것이고, XWayland 설정으로 피할 수 있다(0013). CPU·GPU 작업은 프레임당 1 ms 미만이었다.
 - MAILBOX·IMMEDIATE는 이 영향을 받지 않지만 제한이 없어 초당 6,000프레임 넘게 돌며 CPU·GPU를 계속 쓴다.
 
 요구 사항(사용자): VSYNC 대신 MAILBOX·IMMEDIATE를 쓸 때 프레임 수를 제한할 수 있어야 한다.

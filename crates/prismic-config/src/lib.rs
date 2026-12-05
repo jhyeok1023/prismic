@@ -155,6 +155,8 @@ pub struct VideoConfig {
     pub present_mode: PresentModeSetting,
     /// 초당 최대 프레임 수. 0이면 제한하지 않는다. 표시 방식과 상관없이 적용한다.
     pub max_fps: u32,
+    /// Linux에서만 쓴다. 켜면 Wayland 대신 x11 비디오 드라이버(XWayland)로 창을 띄운다.
+    pub xwayland: bool,
 }
 
 impl Default for VideoConfig {
@@ -164,6 +166,7 @@ impl Default for VideoConfig {
             fullscreen: false,
             present_mode: PresentModeSetting::default(),
             max_fps: 0,
+            xwayland: false,
         }
     }
 }
@@ -359,6 +362,7 @@ mod tests {
         assert!(!config.video.fullscreen);
         assert_eq!(config.video.present_mode, PresentModeSetting::Vsync);
         assert_eq!(config.video.max_fps, 0);
+        assert!(!config.video.xwayland);
         assert_eq!(config.audio.quantum_frames, 128);
         assert_eq!(config.play.green_number, 300);
         assert!(STANDARD_RESOLUTIONS.contains(&config.video.window_size));
@@ -386,6 +390,7 @@ mod tests {
         config.video.fullscreen = true;
         config.video.present_mode = PresentModeSetting::Mailbox;
         config.video.max_fps = 240;
+        config.video.xwayland = true;
         config.audio.quantum_frames = 256;
         config.audio.output_device = Some("alsa_output.usb".into());
         config.play.green_number = 285;
@@ -402,6 +407,12 @@ mod tests {
         assert_eq!(config.video.max_fps, 0);
         assert_eq!(config.audio, AudioConfig::default());
         assert_eq!(config.play, PlayConfig::default());
+    }
+
+    #[test]
+    fn xwayland_is_read_from_video() {
+        let config = parse("[video]\nxwayland = true\n").unwrap();
+        assert!(config.video.xwayland);
     }
 
     #[test]

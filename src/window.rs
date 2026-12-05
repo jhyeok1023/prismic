@@ -36,6 +36,9 @@ pub(crate) struct WindowSettings {
     pub present_mode: PresentMode,
     /// 프레임 사이 최소 간격. `None`이면 제한하지 않는다.
     pub min_frame_interval: Option<Duration>,
+    /// Wayland 대신 x11 드라이버(XWayland)로 창을 띄운다.
+    #[cfg(target_os = "linux")]
+    pub xwayland: bool,
 }
 
 /// 창에 그리는 앱. 장면 전환과 텍스처 세트 관리는 앱이 맡는다.
@@ -118,7 +121,7 @@ pub(crate) fn run(
     app: &mut impl App,
 ) -> Result<(), String> {
     #[cfg(target_os = "linux")]
-    set_hint(HINT_VIDEO_DRIVER, "wayland")?;
+    set_hint(HINT_VIDEO_DRIVER, linux_video_driver(settings.xwayland))?;
 
     let sdl = sdl3::init().map_err(|error| error.to_string())?;
     let video = sdl.video().map_err(|error| error.to_string())?;
@@ -130,7 +133,7 @@ pub(crate) fn run(
         builder.fullscreen();
     }
     let window = builder.build().map_err(|error| error.to_string())?;
-    // Wayland는 전체화면 전환이 비동기다. 기다리지 않으면 창 크기로 swapchain을 만든 뒤
+    // 전체화면 전환은 비동기다(Wayland, X11 모두). 기다리지 않으면 창 크기로 swapchain을 만든 뒤
     // 곡 시작 대기 중에 다시 만든다. 시간이 넘어도 SDL GPU가 크기 변화에 맞춰 다시 만들므로 경고만 한다.
     if settings.mode == WindowMode::Fullscreen && !window.sync() {
         log::warn!("fullscreen was not applied before creating the swapchain");
@@ -228,6 +231,13 @@ fn wait_until(deadline: Instant) {
     while Instant::now() < deadline {
         std::hint::spin_loop();
     }
+}
+
+/// KWin 6.8은 화면공유 중 `wp_fifo_v1` barrier를 약 20Hz로만 풀어 주어 Wayland Vulkan FIFO(VSYNC)가 20fps가 된다.
+/// XWayland의 FIFO는 이 경로를 타지 않아 영향이 없다(docs/adr/0013-xwayland-option.md).
+#[cfg(target_os = "linux")]
+fn linux_video_driver(xwayland: bool) -> &'static str {
+    if xwayland { "x11" } else { "wayland" }
 }
 
 #[cfg(target_os = "linux")]

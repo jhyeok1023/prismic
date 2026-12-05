@@ -108,6 +108,7 @@ enum Message {
     RemoveBmsFolder(usize),
     ResolutionSelected(Resolution),
     FullscreenToggled(bool),
+    XwaylandToggled(bool),
     PresentModeSelected(PresentModeSetting),
     MaxFpsSelected(MaxFpsChoice),
     QuantumSelected(QuantumChoice),
@@ -208,6 +209,7 @@ impl Launcher {
             }
             Message::ResolutionSelected(resolution) => self.config.video.window_size = resolution,
             Message::FullscreenToggled(fullscreen) => self.config.video.fullscreen = fullscreen,
+            Message::XwaylandToggled(xwayland) => self.config.video.xwayland = xwayland,
             Message::PresentModeSelected(mode) => self.config.video.present_mode = mode,
             Message::MaxFpsSelected(MaxFpsChoice(max_fps)) => self.config.video.max_fps = max_fps,
             Message::QuantumSelected(QuantumChoice(frames)) => {
@@ -594,7 +596,7 @@ impl Launcher {
         } else {
             "창 크기"
         };
-        column![
+        let view = column![
             labeled(
                 resolution_label,
                 pick_list(
@@ -626,8 +628,17 @@ impl Launcher {
                 .width(Length::Fill),
             ),
         ]
-        .spacing(SPACING)
-        .into()
+        .spacing(SPACING);
+        if cfg!(target_os = "linux") {
+            view.push(
+                checkbox(video.xwayland)
+                    .label("XWayland로 실행 (화면공유 중 VSYNC가 20fps로 떨어질 때)")
+                    .on_toggle(Message::XwaylandToggled),
+            )
+            .into()
+        } else {
+            view.into()
+        }
     }
 
     fn audio_view(&self) -> Element<'_, Message> {
