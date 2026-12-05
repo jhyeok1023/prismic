@@ -11,7 +11,7 @@ use crate::assembler::{
 };
 use crate::condition::OpTable;
 use crate::csv::Line;
-use crate::element::{Destination, Element, Source, parse_destination};
+use crate::element::{Destination, Element, Source, StretchType, parse_destination};
 use crate::header::SkinHeader;
 use crate::image::SkinImage;
 use crate::lr2font::Lr2Font;
@@ -129,12 +129,65 @@ pub struct BarGraph {
     pub direction: BarGraphDirection,
 }
 
+/// `#SRC_GAUGECHART_1P` 게이지 변화 그래프. SRC 이미지는 쓰지 않고 흰 1x1(`element.source`)을 칠해 그린다.
+/// DST 키프레임의 크기는 그래프 크기로 바꿔 두었다. 해석은 beatoraja `LR2ResultSkinLoader`와 같다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2ResultSkinLoader.java
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GaugeChart {
+    pub element: Element,
+    pub line_width_px: i32,
+    /// 그래프가 왼쪽부터 다 드러나기까지 걸리는 시간. 0 이하면 바로 다 보인다.
+    pub delay_ms: i32,
+}
+
+/// 노트 분포 그래프가 무엇을 세는지(`#SRC_NOTECHART_1P` 1번 열).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteChartKind {
+    /// 노트 종류(일반·CN·지뢰, 스크래치·건반).
+    Notes,
+    Judge,
+    EarlyLate,
+}
+
+/// `#SRC_NOTECHART_1P` 노트 분포 그래프. 해석은 beatoraja `SkinNoteDistributionGraph`와 같다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinNoteDistributionGraph.java
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteChart {
+    /// `GaugeChart::element`와 같다.
+    pub element: Element,
+    pub kind: NoteChartKind,
+    /// `GaugeChart::delay_ms`와 같다.
+    pub delay_ms: i32,
+    /// 참이면 배경(어두운 바탕, 띠, 눈금)을 그리지 않는다.
+    pub background_off: bool,
+    /// 참이면 마지막 분류를 맨 아래에 쌓는다.
+    pub order_reverse: bool,
+    /// 참이면 칸 사이 세로 간격이 없다.
+    pub no_gap: bool,
+    /// 참이면 칸 사이 가로 간격이 없다.
+    pub no_gap_x: bool,
+}
+
+/// `#SRC_BUTTON`. 마우스 입력이 없으므로 값(`value_id`)에 맞는 칸을 고르는 그림으로만 쓴다.
+/// 해석은 beatoraja `LR2SkinCSVLoader`의 `#SRC_BUTTON`과 같다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageIndex {
+    pub element: Element,
+    /// 값 번호(beatoraja `SkinProperty`의 숫자 번호).
+    pub value_id: i32,
+    /// 값 하나가 차지하는 칸 수. 그 칸들을 `cycle_ms` 동안 돈다.
+    pub cells_per_value: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectObject {
     Image(Element),
     Number(NumberElement),
     BarGraph(BarGraph),
     Text(TextElement),
+    GaugeChart(GaugeChart),
+    NoteChart(NoteChart),
+    ImageIndex(ImageIndex),
     /// 곡 바 레이어 자리. 첫 `#DST_BAR_BODY_*` 자리에 하나만 생긴다.
     Bars,
 }
@@ -208,6 +261,7 @@ struct Assembler<'a> {
     current: Option<usize>,
     bar: BarSkin,
     scene_times: SceneTimes,
+    stretch: StretchType,
     unsupported: Unsupported,
 }
 
@@ -226,6 +280,7 @@ pub(crate) fn assemble(
         current: None,
         bar: BarSkin::default(),
         scene_times: SceneTimes::default(),
+        stretch: StretchType::default(),
         unsupported: Unsupported::default(),
     };
     for line in lines {
@@ -263,7 +318,12 @@ impl Assembler<'_> {
             "SRC_NUMBER" => self.add_number(line),
             "SRC_TEXT" => self.add_text(line),
             "SRC_BARGRAPH" => self.add_bar_graph(line),
-            "DST_IMAGE" | "DST_NUMBER" | "DST_TEXT" | "DST_BARGRAPH" => self.add_keyframe(line),
+            "SRC_GAUGECHART_1P" => self.add_gauge_chart(line),
+            "SRC_NOTECHART_1P" => self.add_note_chart(line),
+            "SRC_BUTTON" => self.add_image_index(line),
+            "STRETCH" => self.stretch = StretchType::from_lr2(line.int(1)),
+            "DST_IMAGE" | "DST_NUMBER" | "DST_TEXT" | "DST_BARGRAPH" | "DST_GAUGECHART_1P"
+            | "DST_NOTECHART_1P" | "DST_BUTTON" => self.add_keyframe(line),
             "BAR_CENTER" => {
                 self.bar.center_slot = usize::try_from(line.int(1))
                     .ok()
@@ -368,16 +428,100 @@ impl Assembler<'_> {
         self.push_object(SelectObject::Text(text));
     }
 
+    /// 그래프 크기 `values[11]`×`values[12]`는 DST 키프레임에 넣는다(`add_keyframe`).
+    fn chart_element(&mut self, line: &Line) -> Element {
+        Element {
+            source: self.system_images.white_source(),
+            keyframes: vec![Destination {
+                w: line.int(11),
+                h: line.int(12),
+                ..parse_destination(line)
+            }],
+            ..Element::default()
+        }
+    }
+
+    fn add_gauge_chart(&mut self, line: &Line) {
+        let element = self.chart_element(line);
+        self.push_object(SelectObject::GaugeChart(GaugeChart {
+            element,
+            line_width_px: line.int(6),
+            delay_ms: line.int(14) - line.int(13),
+        }));
+    }
+
+    fn add_note_chart(&mut self, line: &Line) {
+        let kind = match line.int(1) {
+            0 => NoteChartKind::Notes,
+            1 => NoteChartKind::Judge,
+            2 => NoteChartKind::EarlyLate,
+            _ => {
+                self.unsupported
+                    .mark("#SRC_NOTECHART_1P type outside 0..=2");
+                self.current = None;
+                return;
+            }
+        };
+        let element = self.chart_element(line);
+        self.push_object(SelectObject::NoteChart(NoteChart {
+            element,
+            kind,
+            delay_ms: line.int(15),
+            background_off: line.int(16) == 1,
+            order_reverse: line.int(17) == 1,
+            no_gap: line.int(18) == 1,
+            no_gap_x: line.int(19) == 1,
+        }));
+    }
+
+    /// 15번 열(값 수)이 양수면 칸들을 값 수만큼 묶는다. 아니면 칸 하나가 값 하나다.
+    fn add_image_index(&mut self, line: &Line) {
+        let Some(mut source) = self.source(line) else {
+            self.current = None;
+            return;
+        };
+        // 11~13번 열은 그리기 조건이 아니라 버튼 번호와 클릭 설정이다.
+        source.ops = [0; 3];
+        let cells = (source.div_x * source.div_y).max(1);
+        let value_count = line.int(15);
+        let cells_per_value = if value_count > 0 {
+            (cells / value_count).max(1)
+        } else {
+            1
+        };
+        self.push_object(SelectObject::ImageIndex(ImageIndex {
+            element: Element {
+                source,
+                ..Element::default()
+            },
+            value_id: line.int(11),
+            cells_per_value: cells_per_value as u32,
+        }));
+    }
+
     fn add_keyframe(&mut self, line: &Line) {
         let Some(index) = self.current else {
             return;
         };
         let keyframe = parse_destination(line);
+        let stretch = self.stretch;
         let keyframes = match (line.command.as_str(), &mut self.objects[index]) {
-            ("DST_IMAGE", SelectObject::Image(element))
-            | ("DST_NUMBER", SelectObject::Number(NumberElement { element, .. }))
-            | ("DST_BARGRAPH", SelectObject::BarGraph(BarGraph { element, .. })) => {
+            ("DST_IMAGE", SelectObject::Image(element)) => {
+                // beatoraja도 `#DST_IMAGE`에서만 `#STRETCH`를 붙인다.
+                element.stretch = stretch;
                 &mut element.keyframes
+            }
+            ("DST_NUMBER", SelectObject::Number(NumberElement { element, .. }))
+            | ("DST_BARGRAPH", SelectObject::BarGraph(BarGraph { element, .. }))
+            | ("DST_BUTTON", SelectObject::ImageIndex(ImageIndex { element, .. })) => {
+                &mut element.keyframes
+            }
+            ("DST_GAUGECHART_1P", SelectObject::GaugeChart(GaugeChart { element, .. }))
+            | ("DST_NOTECHART_1P", SelectObject::NoteChart(NoteChart { element, .. })) => {
+                element
+                    .keyframes
+                    .push(chart_destination(keyframe, &element.keyframes[0]));
+                return;
             }
             ("DST_TEXT", SelectObject::Text(text)) => &mut text.track.keyframes,
             _ => {
@@ -491,6 +635,11 @@ impl Assembler<'_> {
             element.draw_ops = finalize_draw_ops(&element.keyframes, ops, &is_runtime)?;
             system_map.resolve(element)
         };
+        // 첫 키프레임은 SRC가 넣은 그래프 크기 자리다.
+        let finalize_chart = |mut element: Element, ops: &mut OpTable| {
+            element.keyframes.remove(0);
+            finalize_element(element, ops)
+        };
         let finalize_track = |mut track: Track, ops: &mut OpTable| {
             track.draw_ops = finalize_draw_ops(&track.keyframes, ops, &is_runtime)?;
             Some(track)
@@ -519,6 +668,18 @@ impl Assembler<'_> {
                     Some(SelectObject::BarGraph(graph))
                 }
                 SelectObject::Text(text) => finalize_text(text, ops).map(SelectObject::Text),
+                SelectObject::GaugeChart(mut chart) => {
+                    chart.element = finalize_chart(chart.element, ops)?;
+                    Some(SelectObject::GaugeChart(chart))
+                }
+                SelectObject::NoteChart(mut chart) => {
+                    chart.element = finalize_chart(chart.element, ops)?;
+                    Some(SelectObject::NoteChart(chart))
+                }
+                SelectObject::ImageIndex(mut index) => {
+                    index.element = finalize_element(index.element, ops)?;
+                    Some(SelectObject::ImageIndex(index))
+                }
                 SelectObject::Bars => Some(SelectObject::Bars),
             })
             .collect();
@@ -549,6 +710,17 @@ impl Assembler<'_> {
             objects,
             bar,
         }
+    }
+}
+
+/// beatoraja는 그래프 DST의 y를 그래프 아래 변으로 읽고(`y = 높이 - values[4]`) DST 폭·높이 대신 SRC의 그래프 크기를 쓴다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2ResultSkinLoader.java
+fn chart_destination(keyframe: Destination, size: &Destination) -> Destination {
+    Destination {
+        y: keyframe.y - size.h,
+        w: size.w,
+        h: size.h,
+        ..keyframe
     }
 }
 

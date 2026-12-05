@@ -47,6 +47,46 @@ pub struct Element {
     /// 플레이 중에 평가해야 하는 그리기 조건 op(음수는 부정). 모두 참일 때만 그린다.
     /// 로드 때 값이 정해지는 op는 이미 평가했고, 거짓이면 오브젝트를 만들지 않았다.
     pub draw_ops: Vec<i32>,
+    /// SRC를 DST에 맞추는 방법(`#STRETCH`). 곡 선택 계열 스킨의 `#DST_IMAGE`만 쓴다.
+    pub stretch: StretchType,
+}
+
+/// `#STRETCH` 번호. 번호와 동작은 beatoraja `StretchType`과 같다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/StretchType.java
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StretchType {
+    /// DST 사각형을 그대로 채운다.
+    #[default]
+    Stretch,
+    FitInner,
+    FitOuter,
+    FitOuterTrimmed,
+    FitWidth,
+    FitWidthTrimmed,
+    FitHeight,
+    FitHeightTrimmed,
+    NoExpanding,
+    NoResize,
+    NoResizeTrimmed,
+}
+
+impl StretchType {
+    /// 범위 밖 번호(`#STRETCH,-1` 포함)는 기본값으로 되돌린다.
+    pub fn from_lr2(id: i32) -> Self {
+        match id {
+            1 => Self::FitInner,
+            2 => Self::FitOuter,
+            3 => Self::FitOuterTrimmed,
+            4 => Self::FitWidth,
+            5 => Self::FitWidthTrimmed,
+            6 => Self::FitHeight,
+            7 => Self::FitHeightTrimmed,
+            8 => Self::NoExpanding,
+            9 => Self::NoResize,
+            10 => Self::NoResizeTrimmed,
+            _ => Self::Stretch,
+        }
+    }
 }
 
 /// 열 순서는 beatoraja `LR2SkinCSVLoader`의 SRC_IMAGE 처리와 같다:

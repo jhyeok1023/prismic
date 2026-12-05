@@ -167,6 +167,10 @@ impl Motion {
         self.blend
     }
 
+    pub(crate) fn timer(&self) -> i32 {
+        self.timer
+    }
+
     /// 키프레임마다의 DST 높이(px).
     pub(crate) fn heights_px(&self) -> impl Iterator<Item = f32> + '_ {
         self.keyframes.iter().map(|keyframe| keyframe.h as f32)

@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub use assembler::SkinVideo;
-pub use element::{Destination, Element, Source};
+pub use element::{Destination, Element, Source, StretchType};
 pub use header::{CustomFile, CustomOption, SkinHeader, SkinResolution};
 pub use image::SkinImage;
 pub use lr2font::{Glyph, Lr2Font};
@@ -29,9 +29,9 @@ pub use play::{
 pub use select::{
     BAR_BODY_FOLDER, BAR_BODY_KIND_COUNT, BAR_BODY_SONG, BAR_LABEL_KIND_COUNT, BAR_LAMP_KIND_COUNT,
     BAR_LAMP_NO_PLAY, BAR_LEVEL_KIND_COUNT, BAR_SLOT_COUNT, BAR_TITLE_FOLDER, BAR_TITLE_KIND_COUNT,
-    BAR_TITLE_NORMAL, BAR_TITLE_SONG, BarGraph, BarGraphDirection, BarSkin, BarSlot, NumberElement,
-    NumberPadding, SelectObject, SelectSkin, SystemImage, SystemImageSlot, TextAlign, TextElement,
-    Track,
+    BAR_TITLE_NORMAL, BAR_TITLE_SONG, BarGraph, BarGraphDirection, BarSkin, BarSlot, GaugeChart,
+    ImageIndex, NoteChart, NoteChartKind, NumberElement, NumberPadding, SelectObject, SelectSkin,
+    SystemImage, SystemImageSlot, TextAlign, TextElement, Track,
 };
 
 /// LR2 `#INFORMATION`에서 7K 플레이 스킨을 뜻하는 종류 번호(`SkinHeader::skin_type`).

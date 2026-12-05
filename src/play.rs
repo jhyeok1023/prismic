@@ -35,7 +35,7 @@ mod linux {
 
     use crate::bga_assets::{self, BgaImageRef};
     use crate::play_values::{PlayInfo, PlayView};
-    use crate::result::PlayResult;
+    use crate::result::{PlayLog, PlayResult};
     use crate::select_skin::AtlasFont;
     use crate::song_load::LoadedSong;
     use crate::texture_upload::{TEXTURE_UPLOAD_BYTES_PER_FRAME, UploadQueue};
@@ -315,6 +315,7 @@ mod linux {
             let scene = PlayScene {
                 control,
                 progress: vec![NoteProgress::Pending; chart.notes.len()],
+                log: PlayLog::new(&chart),
                 skin: renderer,
                 skin_state,
                 chart,
@@ -439,6 +440,14 @@ mod linux {
             let Some(now_ns) = self.scene.display_now_ns() else {
                 return Ok(PlayStatus::Playing);
             };
+            // 중단한 플레이는 중단한 곳까지만 기록한다(결과 그래프에서 그 뒤를 그리지 않는다. 사용자 결정).
+            if !self.aborted {
+                self.scene.log.record_gauge(
+                    now_ns,
+                    self.scene.info.song_length_ns(),
+                    self.scene.gauge.value_percent(),
+                );
+            }
             let judge_complete = self.shared.judge_complete.load(Ordering::Acquire);
             if self.ending.is_none() {
                 if std::mem::take(&mut self.escape_pending) {
@@ -559,6 +568,7 @@ mod linux {
                 &self.scene.score,
                 &self.scene.gauge,
                 self.aborted,
+                std::mem::take(&mut self.scene.log),
             ))
         }
 
@@ -764,6 +774,8 @@ mod linux {
         score: ScoreBoard,
         gauge: GrooveGauge,
         progress: Vec<NoteProgress>,
+        /// 결과 화면 그래프·통계용 기록.
+        log: PlayLog,
         /// 오토플레이에서 아직 `Done`이 아닌 첫 노트.
         autoplay_cursor: usize,
         bga: Option<BgaPlayback>,
@@ -907,6 +919,7 @@ mod linux {
         }
 
         fn apply_judge_event(&mut self, event: &JudgeEvent) {
+            self.log.record_judge(event);
             self.score.apply(event);
             self.gauge.apply(event);
             self.skin_state

@@ -48,6 +48,19 @@ pub(crate) struct PlayInfo {
     best: Option<BestRecord>,
 }
 
+/// 곡 길이. 마지막 노트(CN은 끝)의 차트 시각이고, 노트가 없으면 0이다.
+pub(crate) fn song_length_ns(chart: &Chart) -> i64 {
+    chart
+        .notes
+        .iter()
+        .map(|note| match note.kind {
+            NoteKind::Long { end_time_ns, .. } => end_time_ns,
+            NoteKind::Normal | NoteKind::Mine { .. } => note.time_ns,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 impl PlayInfo {
     pub(crate) fn new(chart: &Chart, best: Option<BestRecord>) -> Self {
         let meta = &chart.meta;
@@ -63,15 +76,7 @@ impl PlayInfo {
             .filter(|bpm| *bpm > 0.0);
         let min_bpm = bpms.clone().fold(f64::INFINITY, f64::min);
         let max_bpm = bpms.fold(0.0, f64::max);
-        let song_length_ns = chart
-            .notes
-            .iter()
-            .map(|note| match note.kind {
-                NoteKind::Long { end_time_ns, .. } => end_time_ns,
-                NoteKind::Normal | NoteKind::Mine { .. } => note.time_ns,
-            })
-            .max()
-            .unwrap_or(0);
+        let song_length_ns = song_length_ns(chart);
         Self {
             full_title: join_nonempty(&title, &subtitle),
             full_artist: join_nonempty(&artist, &sub_artist),

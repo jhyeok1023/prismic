@@ -67,6 +67,27 @@ pub const NUMBER_EARLY_MISS: i32 = 421;
 pub const NUMBER_LATE_MISS: i32 = 422;
 pub const NUMBER_TOTALEARLY: i32 = 423;
 pub const NUMBER_TOTALLATE: i32 = 424;
+/// 결과를 만든 순간의 로컬 시각. 월은 1~12다.
+pub const NUMBER_CURRENT_YEAR: i32 = 21;
+pub const NUMBER_CURRENT_MONTH: i32 = 22;
+pub const NUMBER_CURRENT_DAY: i32 = 23;
+pub const NUMBER_CURRENT_HOUR: i32 = 24;
+pub const NUMBER_CURRENT_MINUTE: i32 = 25;
+pub const NUMBER_CURRENT_SECOND: i32 = 26;
+/// beatoraja `ClearType` 번호. 결과 스킨은 `#SRC_BUTTON` 그림 칸으로도 쓴다.
+pub const NUMBER_CLEAR: i32 = 370;
+pub const NUMBER_TARGET_CLEAR: i32 = 371;
+/// beatoraja 이름은 duration이지만 값은 노트 판정 차이 절댓값의 평균(ms)이다.
+pub const NUMBER_AVERAGE_DURATION: i32 = 372;
+pub const NUMBER_AVERAGE_DURATION_AFTERDOT: i32 = 373;
+pub const NUMBER_TIMING_AVERAGE: i32 = 374;
+pub const NUMBER_TIMING_AVERAGE_AFTERDOT: i32 = 375;
+pub const NUMBER_TIMING_STDDEV: i32 = 376;
+pub const NUMBER_TIMING_STDDEV_AFTERDOT: i32 = 377;
+/// `#SRC_BUTTON` 그림 칸 번호(옵션 값). 숫자 값과 같은 자리로 받는다.
+pub const BUTTON_RANDOM_1P: i32 = 42;
+pub const BUTTON_RANDOM_2P: i32 = 43;
+pub const BUTTON_DPOPTION: i32 = 54;
 
 pub const STRING_TITLE: i32 = 10;
 pub const STRING_SUBTITLE: i32 = 11;

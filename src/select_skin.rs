@@ -12,12 +12,12 @@ use prismic_gpu::{ImageRgba8, TextureUploader};
 use prismic_library::{ChartEntry, Difficulty, Song};
 use prismic_record::{BestRecord, BestRecords, ClearLamp};
 use prismic_render::{
-    BarInfo, BarKind, SelectRenderer, SelectSource, SelectState, SpriteList, StreamedImage,
-    SystemFont,
+    BarInfo, BarKind, GaugeHistory, NoteColumn, SelectRenderer, SelectSource, SelectState,
+    SpriteList, StreamedImage, SystemFont,
 };
 use prismic_skin::{
-    BAR_LAMP_NO_PLAY, SceneTimes, SelectSkin, SkinError, SkinImage, SkinSettings, SystemImage,
-    SystemOps, load_decide_skin, load_result_skin, load_select_skin,
+    BAR_LAMP_NO_PLAY, NoteChartKind, SceneTimes, SelectSkin, SkinError, SkinImage, SkinSettings,
+    SystemImage, SystemOps, load_decide_skin, load_result_skin, load_select_skin,
 };
 use prismic_text::TextRenderer;
 
@@ -518,6 +518,14 @@ pub(crate) trait ScreenValues {
     fn rate(&self, _id: i32) -> f32 {
         0.0
     }
+    /// 결과 화면 게이지 그래프. 다른 화면은 없다.
+    fn gauge_history(&self) -> Option<GaugeHistory<'_>> {
+        None
+    }
+    /// 결과 화면 노트 분포 그래프. 다른 화면은 비어 있다.
+    fn note_distribution(&self, _kind: NoteChartKind) -> &[NoteColumn] {
+        &[]
+    }
 }
 
 struct SourceWithPresence<'a> {
@@ -552,6 +560,14 @@ impl SelectSource for SourceWithPresence<'_> {
 
     fn rate(&self, id: i32) -> f32 {
         self.values.rate(id)
+    }
+
+    fn gauge_history(&self) -> Option<GaugeHistory<'_>> {
+        self.values.gauge_history()
+    }
+
+    fn note_distribution(&self, kind: NoteChartKind) -> &[NoteColumn] {
+        self.values.note_distribution(kind)
     }
 }
 

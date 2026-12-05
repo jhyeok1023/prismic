@@ -591,6 +591,7 @@ fn image_interpolates_keyframes_and_loops_from_loop_time() {
             keyframe(200, 100),
         ],
         draw_ops: Vec::new(),
+        ..Element::default()
     };
     let mut renderer = SkinRenderer::new(&image_skin(element), 1.0, Vec::new());
     let state = skin_state();
@@ -619,6 +620,7 @@ fn timer_off_hides_and_loop_minus_one_hides_after_end() {
             keyframe(500, 0),
         ],
         draw_ops: Vec::new(),
+        ..Element::default()
     };
     let mut renderer = SkinRenderer::new(&image_skin(element), 1.0, Vec::new());
     let mut state = skin_state();
@@ -639,6 +641,7 @@ fn runtime_ops_follow_recent_judgment_timing() {
         source: source(0),
         keyframes: vec![keyframe(0, 0)],
         draw_ops: vec![prismic_skin::ops::NOW_JUDGE_1P_FAST],
+        ..Element::default()
     };
     let mut renderer = SkinRenderer::new(&image_skin(element), 1.0, Vec::new());
     let mut state = skin_state();
@@ -672,6 +675,7 @@ fn key_beam_timer_runs_while_pressed() {
             ..keyframe(0, 0)
         }],
         draw_ops: Vec::new(),
+        ..Element::default()
     };
     let mut renderer = SkinRenderer::new(&image_skin(element), 1.0, Vec::new());
     let mut state = skin_state();
@@ -693,6 +697,7 @@ fn now_judge_skin(digits: u32) -> PlaySkin {
             ..note_area()
         }],
         draw_ops: Vec::new(),
+        ..Element::default()
     };
     let combo = ComboNumber {
         element: Element {
@@ -710,6 +715,7 @@ fn now_judge_skin(digits: u32) -> PlaySkin {
                 ..note_area()
             }],
             draw_ops: Vec::new(),
+            ..Element::default()
         },
         digits,
         align: NumberAlign::Center,
@@ -788,6 +794,7 @@ fn groove_gauge_lights_parts_and_uses_clear_cells_from_80_percent() {
                 ..note_area()
             }],
             draw_ops: Vec::new(),
+            ..Element::default()
         },
         ex: false,
         add_x: 1,
@@ -829,6 +836,7 @@ fn bar_lines_scroll_with_notes_and_vanish_after_passing() {
             ..note_area()
         }],
         draw_ops: Vec::new(),
+        ..Element::default()
     };
     let skin = PlaySkin {
         objects: vec![SkinObject::Notes],
@@ -1023,6 +1031,7 @@ fn gauge_number(value_id: i32, digits: u32, x: i32) -> SkinObject {
             },
             keyframes: vec![keyframe(0, x)],
             draw_ops: Vec::new(),
+            ..Element::default()
         },
         value_id,
         align: NumberAlign::Right,
@@ -1065,6 +1074,7 @@ fn gauge_full_op_is_true_only_at_max() {
         source: source(0),
         keyframes: vec![keyframe(0, 0)],
         draw_ops: vec![GAUGE_1P_100],
+        ..Element::default()
     };
     let mut renderer = SkinRenderer::new(&image_skin(element), 1.0, Vec::new());
     let mut state = skin_state();
@@ -1211,6 +1221,7 @@ mod select {
                 source: source(0),
                 keyframes: vec![at(0, 10, 20, 40, 10)],
                 draw_ops: Vec::new(),
+                ..Element::default()
             },
             value_id: RATE_EXSCORE,
             direction,
@@ -1250,7 +1261,7 @@ mod select {
 
     /// 글자마다 폭 10px로 그리고, 그린 글자와 자리를 기록한다.
     #[derive(Default)]
-    struct FakeFont(Vec<(char, [f32; 2])>);
+    pub(super) struct FakeFont(pub(super) Vec<(char, [f32; 2])>);
 
     impl SystemFont for FakeFont {
         fn advance_px(&mut self, _ch: char, _px_size: u16) -> f32 {
@@ -1332,6 +1343,7 @@ mod select {
                 source: number_source,
                 keyframes: vec![at(0, 30, 1, 4, 8)],
                 draw_ops: Vec::new(),
+                ..Element::default()
             },
             value_id: 0,
             align: NumberAlign::Right,
@@ -1459,6 +1471,7 @@ fn slider_moves_by_rate_times_range_in_its_direction() {
                 source: source(0),
                 keyframes: vec![keyframe(0, 100)],
                 draw_ops: Vec::new(),
+                ..Element::default()
             },
             direction,
             range_px: 200,
@@ -1493,6 +1506,7 @@ fn bar_graph_grows_with_its_rate() {
                     ..keyframe(0, 0)
                 }],
                 draw_ops: Vec::new(),
+                ..Element::default()
             },
             value_id: 110,
             direction: prismic_skin::BarGraphDirection::Right,
@@ -1520,6 +1534,7 @@ fn hidden_cover_is_cut_below_its_disappear_line() {
                     ..keyframe(0, 0)
                 }],
                 draw_ops: Vec::new(),
+                ..Element::default()
             },
             disappear_line_y: Some(100),
             line_follows_lift: true,
@@ -1663,6 +1678,7 @@ fn timer_image_skin(timer: i32) -> PlaySkin {
             keyframe(1000, 1000),
         ],
         draw_ops: Vec::new(),
+        ..Element::default()
     })
 }
 
@@ -1742,6 +1758,7 @@ fn lift_raises_judge_line_notes_and_cut_line() {
                 ..keyframe(0, 0)
             }],
             draw_ops: Vec::new(),
+            ..Element::default()
         }),
         SkinObject::Notes,
     ];
@@ -1784,4 +1801,362 @@ fn lane_cover_ops_follow_start_and_cover_state() {
     state.set_lane_cover(false, LaneCover::new(false, 100, 0));
     assert!(!state.op(ops::LANECOVER_CHANGING));
     assert!(!state.op(ops::LIFT_ON));
+}
+
+mod result_graphs {
+    use prismic_skin::{
+        BarSkin, Element, GaugeChart, ImageIndex, NoteChart, NoteChartKind, SelectObject,
+        SelectSkin, StretchType,
+    };
+
+    use super::select::FakeFont;
+    use super::*;
+    use crate::result_graph::{GaugeHistory, NOTE_CHART_CATEGORY_COUNT, NoteColumn, stretch_rect};
+
+    const WHITE_IMAGE: usize = 1;
+
+    fn at(x: i32, y: i32, w: i32, h: i32) -> Destination {
+        Destination {
+            time_ms: 0,
+            x,
+            y,
+            w,
+            h,
+            ..note_area()
+        }
+    }
+
+    fn white(keyframe: Destination) -> Element {
+        Element {
+            source: Source {
+                image: WHITE_IMAGE,
+                w: -1,
+                h: -1,
+                ..source(0)
+            },
+            keyframes: vec![keyframe],
+            ..Element::default()
+        }
+    }
+
+    fn result_skin(objects: Vec<SelectObject>) -> SelectSkin {
+        let base = skin();
+        let mut images = base.images;
+        images.push(Some(SkinImage {
+            width: 1,
+            height: 1,
+            rgba: vec![255; 4],
+        }));
+        SelectSkin {
+            header: base.header,
+            scene_times: SceneTimes::default(),
+            images,
+            videos: Vec::new(),
+            system_images: Vec::new(),
+            fonts: Vec::new(),
+            objects,
+            bar: BarSkin::default(),
+        }
+    }
+
+    struct Values {
+        gauge: Vec<f32>,
+        columns: Vec<NoteColumn>,
+        number: Option<i32>,
+    }
+
+    impl SelectSource for Values {
+        fn bar_count(&self) -> usize {
+            0
+        }
+
+        fn bar(&self, _index: usize) -> BarInfo<'_> {
+            unreachable!()
+        }
+
+        fn selected_bar(&self) -> usize {
+            0
+        }
+
+        fn op(&self, _id: i32) -> bool {
+            false
+        }
+
+        fn number(&self, _id: i32) -> Option<i32> {
+            self.number
+        }
+
+        fn text(&self, _id: i32) -> &str {
+            ""
+        }
+
+        fn rate(&self, _id: i32) -> f32 {
+            0.0
+        }
+
+        fn gauge_history(&self) -> Option<GaugeHistory<'_>> {
+            Some(GaugeHistory {
+                samples_percent: &self.gauge,
+                sample_interval_ms: 500,
+                duration_ms: 1000,
+                border_percent: 80.0,
+                max_percent: 100.0,
+            })
+        }
+
+        fn note_distribution(&self, kind: NoteChartKind) -> &[NoteColumn] {
+            if kind == NoteChartKind::Judge {
+                &self.columns
+            } else {
+                &[]
+            }
+        }
+    }
+
+    fn empty() -> Values {
+        Values {
+            gauge: Vec::new(),
+            columns: Vec::new(),
+            number: None,
+        }
+    }
+
+    fn draw(objects: Vec<SelectObject>, values: &Values, now_ms: i64) -> Vec<SpriteInstance> {
+        let renderer = SelectRenderer::new(&result_skin(objects), &[]);
+        let state = SelectState::new(0, 0);
+        let mut sprites = SpriteList::with_capacity(256);
+        renderer.draw(
+            &state,
+            values,
+            &mut FakeFont::default(),
+            ms(now_ms),
+            &mut sprites,
+        );
+        sprites.instances().to_vec()
+    }
+
+    fn rects(sprites: &[SpriteInstance]) -> Vec<[f32; 4]> {
+        sprites.iter().map(|sprite| sprite.dst_px).collect()
+    }
+
+    fn gauge_chart(delay_ms: i32) -> SelectObject {
+        SelectObject::GaugeChart(GaugeChart {
+            element: white(at(0, 0, 101, 52)),
+            line_width_px: 2,
+            delay_ms,
+        })
+    }
+
+    #[test]
+    fn gauge_chart_draws_areas_and_steps_split_at_the_border() {
+        let values = Values {
+            gauge: vec![50.0, 90.0, 90.0],
+            ..empty()
+        };
+        let sprites = draw(vec![gauge_chart(0)], &values, 10);
+        assert_eq!(
+            rects(&sprites),
+            [
+                [0.0, 0.0, 101.0, 52.0],
+                [0.0, 0.0, 101.0, 52.0 * (1.0 - 0.8)],
+                [0.0, 25.0, 52.0, 2.0],
+                [50.0, 5.0, 2.0, 5.0],
+                [50.0, 10.0, 2.0, 15.0],
+                [50.0, 5.0, 52.0, 2.0],
+            ]
+        );
+        let green = [0.0, 1.0, 0.0, 1.0];
+        let red = [1.0, 0.0, 0.0, 1.0];
+        assert_eq!(sprites[2].color, green);
+        assert_eq!(sprites[3].color, red);
+        assert_eq!(sprites[4].color, green);
+        assert_eq!(sprites[5].color, red);
+    }
+
+    #[test]
+    fn gauge_chart_reveals_from_the_left_and_stops_where_samples_end() {
+        let values = Values {
+            gauge: vec![50.0, 90.0, 90.0],
+            ..empty()
+        };
+        let sprites = draw(vec![gauge_chart(1000)], &values, 500);
+        assert_eq!(sprites.len(), 6);
+        assert_eq!(sprites[5].dst_px, [50.0, 5.0, 2.5, 2.0]);
+
+        // 중단한 플레이는 샘플이 곡 끝 전에 끝난다. 그 뒤에는 선이 없다.
+        let aborted = Values {
+            gauge: vec![50.0, 40.0],
+            ..empty()
+        };
+        let sprites = draw(vec![gauge_chart(0)], &aborted, 10);
+        assert_eq!(sprites.len(), 4);
+        assert_eq!(sprites[2].dst_px, [0.0, 25.0, 52.0, 2.0]);
+
+        assert!(draw(vec![gauge_chart(0)], &empty(), 10).len() <= 2);
+    }
+
+    fn judge_chart(order_reverse: bool) -> SelectObject {
+        SelectObject::NoteChart(NoteChart {
+            element: white(at(0, 0, 20, 100)),
+            kind: NoteChartKind::Judge,
+            delay_ms: 0,
+            background_off: true,
+            order_reverse,
+            no_gap: true,
+            no_gap_x: false,
+        })
+    }
+
+    fn column(counts: &[u16]) -> NoteColumn {
+        let mut column = [0; NOTE_CHART_CATEGORY_COUNT];
+        column[..counts.len()].copy_from_slice(counts);
+        column
+    }
+
+    #[test]
+    fn note_chart_stacks_categories_from_the_bottom() {
+        let values = Values {
+            columns: vec![column(&[0, 3, 2]), column(&[1])],
+            ..empty()
+        };
+        let sprites = draw(vec![judge_chart(false)], &values, 10);
+        assert_eq!(
+            rects(&sprites),
+            [
+                [0.0, 85.0, 8.0, 15.0],
+                [0.0, 75.0, 8.0, 10.0],
+                [10.0, 95.0, 8.0, 5.0],
+            ]
+        );
+        assert_eq!(sprites[0].color, [0.0, 136.0 / 255.0, 1.0, 1.0]);
+
+        let reversed = draw(vec![judge_chart(true)], &values, 10);
+        assert_eq!(
+            rects(&reversed)[..2],
+            [[0.0, 90.0, 8.0, 10.0], [0.0, 75.0, 8.0, 15.0]]
+        );
+    }
+
+    #[test]
+    fn note_chart_grows_rows_by_ten_and_draws_cells_with_gaps() {
+        let values = Values {
+            columns: vec![column(&[0, 25]), column(&[0, 1])],
+            ..empty()
+        };
+        let chart = SelectObject::NoteChart(NoteChart {
+            no_gap: false,
+            ..match judge_chart(false) {
+                SelectObject::NoteChart(chart) => chart,
+                _ => unreachable!(),
+            }
+        });
+        let sprites = draw(vec![chart], &values, 10);
+        // 30줄로 늘어나 한 줄이 100/150 = 2/3배가 된다. 칸 하나는 4줄 높이다.
+        assert_eq!(sprites.len(), 26);
+        let scale_y = 100.0 / 150.0;
+        let last = sprites[25].dst_px;
+        assert_eq!(last[0], 10.0);
+        assert!((last[3] - 4.0 * scale_y).abs() < 1e-4);
+        assert!((last[1] - (100.0 - 4.0 * scale_y)).abs() < 1e-4);
+    }
+
+    fn lamp(cycle_ms: i32, div_y: i32, cells_per_value: u32) -> SelectObject {
+        SelectObject::ImageIndex(ImageIndex {
+            element: Element {
+                source: Source {
+                    w: 20,
+                    h: 100,
+                    div_y,
+                    cycle_ms,
+                    ..source(0)
+                },
+                keyframes: vec![at(5, 5, 20, 10)],
+                ..Element::default()
+            },
+            value_id: 370,
+            cells_per_value,
+        })
+    }
+
+    #[test]
+    fn image_index_picks_the_value_cell_and_animates_inside_it() {
+        let number = |number| Values { number, ..empty() };
+        let sprites = draw(vec![lamp(0, 10, 1)], &number(Some(3)), 10);
+        assert_eq!(sprites.len(), 1);
+        assert!((sprites[0].uv[1] - 0.3).abs() < 1e-6);
+
+        let sprites = draw(vec![lamp(100, 10, 2)], &number(Some(1)), 60);
+        assert!((sprites[0].uv[1] - 0.3).abs() < 1e-6);
+
+        assert!(draw(vec![lamp(0, 10, 1)], &number(None), 10).is_empty());
+        assert!(draw(vec![lamp(100, 10, 2)], &number(Some(5)), 10).is_empty());
+    }
+
+    #[test]
+    fn stretch_types_follow_beatoraja() {
+        let full = [0.0, 0.0, 1.0, 1.0];
+        let (rect, uv) = stretch_rect(
+            StretchType::FitOuterTrimmed,
+            [0.0, 0.0, 1920.0, 1080.0],
+            [1000.0, 1000.0],
+            full,
+        );
+        assert_eq!(rect, [0.0, 0.0, 1920.0, 1080.0]);
+        assert_eq!(uv, [0.0, 0.21875, 1.0, 0.78125]);
+
+        let rect_of = |stretch, rect, image| stretch_rect(stretch, rect, image, full).0;
+        let wide = [0.0, 0.0, 200.0, 100.0];
+        assert_eq!(rect_of(StretchType::Stretch, wide, [100.0, 100.0]), wide);
+        assert_eq!(
+            rect_of(StretchType::FitInner, wide, [100.0, 100.0]),
+            [50.0, 0.0, 100.0, 100.0]
+        );
+        assert_eq!(
+            rect_of(StretchType::FitOuter, wide, [100.0, 100.0]),
+            [0.0, -50.0, 200.0, 200.0]
+        );
+        assert_eq!(
+            rect_of(StretchType::FitHeight, wide, [50.0, 100.0]),
+            [75.0, 0.0, 50.0, 100.0]
+        );
+        assert_eq!(
+            rect_of(StretchType::FitWidth, wide, [50.0, 100.0]),
+            [0.0, -150.0, 200.0, 400.0]
+        );
+        assert_eq!(
+            rect_of(StretchType::NoExpanding, wide, [50.0, 50.0]),
+            [75.0, 25.0, 50.0, 50.0]
+        );
+        assert_eq!(
+            rect_of(StretchType::NoResize, wide, [400.0, 50.0]),
+            [-100.0, 25.0, 400.0, 50.0]
+        );
+        let (rect, uv) = stretch_rect(
+            StretchType::NoResizeTrimmed,
+            [0.0, 0.0, 10.0, 10.0],
+            [20.0, 5.0],
+            full,
+        );
+        assert_eq!(rect, [0.0, 2.5, 10.0, 5.0]);
+        assert_eq!(uv, [0.25, 0.0, 0.75, 1.0]);
+
+        let draw_stretched = |stretch| {
+            let mut element = white(at(0, 0, 200, 100));
+            element.source = Source {
+                w: 100,
+                h: 100,
+                ..source(0)
+            };
+            element.stretch = stretch;
+            draw(vec![SelectObject::Image(element)], &empty(), 10)
+        };
+        assert_eq!(
+            draw_stretched(StretchType::FitInner)[0].dst_px,
+            [50.0, 0.0, 100.0, 100.0]
+        );
+        assert_eq!(
+            draw_stretched(StretchType::Stretch)[0].dst_px,
+            [0.0, 0.0, 200.0, 100.0]
+        );
+    }
 }

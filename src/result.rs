@@ -3,14 +3,17 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use prismic_bms::{Chart, NoteKind};
-use prismic_judge::{GrooveGauge, Judgment, ScoreBoard, judged_note_count};
+use chrono::{Datelike, Timelike};
+use prismic_bms::{Chart, Lane, NoteKind};
+use prismic_judge::{GrooveGauge, JudgeEvent, Judgment, NotePart, ScoreBoard, judged_note_count};
 use prismic_library::Difficulty;
 use prismic_record::{
     BestRecord, ChartSha256, ClearLamp, JUDGMENT_KIND_COUNT, JudgmentCounts, PlayRecord,
 };
-use prismic_skin::SystemOps;
+use prismic_render::{GaugeHistory, NOTE_CHART_CATEGORY_COUNT, NoteColumn};
+use prismic_skin::{NoteChartKind, SystemOps};
 
+use crate::play_values::song_length_ns;
 use crate::select_skin::{ScreenValues, SystemImagePaths, SystemPresence, difficulty_number};
 use crate::skin_property as property;
 
@@ -41,6 +44,304 @@ const DJ_LEVEL_COUNT: i32 = 8;
 const RATE_BASIS_POINTS: u64 = 10_000;
 pub(crate) const BASIS_POINTS_PER_PERCENT: u64 = 100;
 
+const NANOS_PER_MILLI: i64 = 1_000_000;
+const MILLIS_PER_SECOND: i64 = 1_000;
+/// beatoraja `BMSPlayer`가 게이지를 기록하는 간격.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/play/BMSPlayer.java
+const GAUGE_LOG_INTERVAL_MS: i64 = 500;
+/// beatoraja `TimingDistribution`은 ±150ms 밖의 판정 차이를 버린다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/result/AbstractResult.java
+const TIMING_DISTRIBUTION_RANGE_MS: i64 = 150;
+/// beatoraja `AbstractJudgeManager.completeScoreStatistics`는 POOR와 판정하지 않은 노트의 차이를 1초로 센다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/play/AbstractJudgeManager.java
+const UNHIT_DEVIATION_MS: f64 = 1_000.0;
+const HUNDREDTHS: f64 = 100.0;
+
+/// 노트 하나(CN은 시작과 끝 따로)의 판정.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NoteJudgment {
+    pub(crate) judgment: Judgment,
+    /// 양수는 늦게(SLOW) 친 것이다(`JudgeEvent::offset_ns`).
+    pub(crate) offset_ns: i64,
+}
+
+/// 결과 화면 그래프와 통계를 위해 플레이 중에 모으는 기록. 버퍼는 곡 시작 전에 다 잡아 두고 플레이 중에는 늘리지 않는다.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PlayLog {
+    /// `GAUGE_LOG_INTERVAL_MS`마다의 게이지(%).
+    gauge_percent: Vec<f32>,
+    /// `note_index * 2`가 시작(일반 노트 포함), `+ 1`이 CN 끝이다.
+    note_judgments: Vec<Option<NoteJudgment>>,
+}
+
+impl PlayLog {
+    pub(crate) fn new(chart: &Chart) -> Self {
+        let gauge_capacity =
+            (song_length_ns(chart).max(0) / (GAUGE_LOG_INTERVAL_MS * NANOS_PER_MILLI)) as usize + 2;
+        Self {
+            gauge_percent: Vec::with_capacity(gauge_capacity),
+            note_judgments: vec![None; chart.notes.len() * 2],
+        }
+    }
+
+    /// 매 프레임 부른다. beatoraja `BMSPlayer.render`처럼 한 프레임에 많아야 하나 기록한다.
+    /// 곡이 끝난 뒤(`song_length_ns` 너머)와 버퍼가 찬 뒤에는 기록하지 않는다.
+    pub(crate) fn record_gauge(&mut self, chart_now_ns: i64, song_length_ns: i64, percent: f64) {
+        if chart_now_ns < 0 || chart_now_ns > song_length_ns {
+            return;
+        }
+        let due = (chart_now_ns / (GAUGE_LOG_INTERVAL_MS * NANOS_PER_MILLI)) as usize;
+        if self.gauge_percent.len() <= due
+            && self.gauge_percent.len() < self.gauge_percent.capacity()
+        {
+            self.gauge_percent.push(percent as f32);
+        }
+    }
+
+    /// 空POOR는 노트에 붙지 않으므로 기록하지 않는다.
+    pub(crate) fn record_judge(&mut self, event: &JudgeEvent) {
+        if event.judgment == Judgment::EmptyPoor {
+            return;
+        }
+        let part = match event.part {
+            NotePart::Head => 0,
+            NotePart::Tail => 1,
+        };
+        if let Some(slot) = self
+            .note_judgments
+            .get_mut(event.note_index as usize * 2 + part)
+        {
+            *slot = Some(NoteJudgment {
+                judgment: event.judgment,
+                offset_ns: event.offset_ns,
+            });
+        }
+    }
+
+    fn judgment(&self, note_index: usize, part: NotePart) -> Option<NoteJudgment> {
+        let part = match part {
+            NotePart::Head => 0,
+            NotePart::Tail => 1,
+        };
+        self.note_judgments
+            .get(note_index * 2 + part)
+            .copied()
+            .flatten()
+    }
+}
+
+/// 노트 분포 그래프 세 종류. 분류 번호는 beatoraja `SkinNoteDistributionGraph.updateData`를 따른다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinNoteDistributionGraph.java
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct NoteDistribution {
+    notes: Vec<NoteColumn>,
+    judge: Vec<NoteColumn>,
+    early_late: Vec<NoteColumn>,
+}
+
+const NOTE_SCRATCH_LN_END: usize = 0;
+const NOTE_SCRATCH_LN_BODY: usize = 1;
+const NOTE_SCRATCH: usize = 2;
+const NOTE_KEY_LN_END: usize = 3;
+const NOTE_KEY_LN_BODY: usize = 4;
+const NOTE_KEY: usize = 5;
+const NOTE_MINE: usize = 6;
+/// 판정 분포의 판정하지 않은 노트(놓친 CN의 끝).
+const JUDGE_NONE: usize = 0;
+/// FAST/SLOW 분포에서 SLOW는 같은 판정의 FAST 칸 + 4다.
+const EARLY_LATE_SLOW_SHIFT: usize = 4;
+
+impl NoteDistribution {
+    fn new(chart: &Chart, log: &PlayLog, song_length_ns: i64) -> Self {
+        let column_count =
+            (song_length_ns.max(0) / NANOS_PER_MILLI / MILLIS_PER_SECOND) as usize + 1;
+        let mut distribution = Self {
+            notes: vec![[0; NOTE_CHART_CATEGORY_COUNT]; column_count],
+            judge: vec![[0; NOTE_CHART_CATEGORY_COUNT]; column_count],
+            early_late: vec![[0; NOTE_CHART_CATEGORY_COUNT]; column_count],
+        };
+        let second = |time_ns: i64| {
+            ((time_ns.max(0) / NANOS_PER_MILLI / MILLIS_PER_SECOND) as usize).min(column_count - 1)
+        };
+        for (index, note) in chart.notes.iter().enumerate() {
+            let scratch = note.lane == Lane::Scratch;
+            let start = second(note.time_ns);
+            match note.kind {
+                NoteKind::Normal => {
+                    let category = if scratch { NOTE_SCRATCH } else { NOTE_KEY };
+                    add(&mut distribution.notes[start][category], 1);
+                }
+                // CN 몸통은 시작부터 끝 초까지 칸마다 세고, 끝 초에서는 몸통 대신 끝으로 센다
+                // (CN 끝도 판정하므로 beatoraja의 `ignoreLNEnd`가 참인 경우와 같다).
+                NoteKind::Long { end_time_ns, .. } => {
+                    let (body, end) = if scratch {
+                        (NOTE_SCRATCH_LN_BODY, NOTE_SCRATCH_LN_END)
+                    } else {
+                        (NOTE_KEY_LN_BODY, NOTE_KEY_LN_END)
+                    };
+                    let end_second = second(end_time_ns);
+                    for column in &mut distribution.notes[start..=end_second.max(start)] {
+                        add(&mut column[body], 1);
+                    }
+                    let end_column = &mut distribution.notes[end_second];
+                    end_column[body] = end_column[body].saturating_sub(1);
+                    add(&mut end_column[end], 1);
+                }
+                NoteKind::Mine { .. } => {
+                    add(&mut distribution.notes[start][NOTE_MINE], 1);
+                    continue;
+                }
+            }
+            distribution.add_judgment(start, log.judgment(index, NotePart::Head));
+            if let NoteKind::Long { end_time_ns, .. } = note.kind {
+                distribution.add_judgment(second(end_time_ns), log.judgment(index, NotePart::Tail));
+            }
+        }
+        distribution
+    }
+
+    /// 판정 칸은 판정하지 않음 0, PGREAT 1 … POOR 5다. FAST/SLOW는 GREAT~POOR만 나누고 FAST를 앞 칸에 둔다.
+    fn add_judgment(&mut self, column: usize, judgment: Option<NoteJudgment>) {
+        let state = judgment.map_or(JUDGE_NONE, |note| note.judgment.index() + 1);
+        add(&mut self.judge[column][state], 1);
+        let early_late = match judgment {
+            Some(note) if state > Judgment::PGreat.index() + 1 && !is_fast(note.offset_ns) => {
+                state + EARLY_LATE_SLOW_SHIFT
+            }
+            _ => state,
+        };
+        add(&mut self.early_late[column][early_late], 1);
+    }
+
+    fn columns(&self, kind: NoteChartKind) -> &[NoteColumn] {
+        match kind {
+            NoteChartKind::Notes => &self.notes,
+            NoteChartKind::Judge => &self.judge,
+            NoteChartKind::EarlyLate => &self.early_late,
+        }
+    }
+}
+
+fn add(count: &mut u16, amount: u16) {
+    *count = count.saturating_add(amount);
+}
+
+/// beatoraja처럼 판정 차이 0은 FAST다(ADR 0009).
+fn is_fast(offset_ns: i64) -> bool {
+    offset_ns <= 0
+}
+
+/// 결과 화면의 판정 차이 통계(ms). 양수는 FAST다(beatoraja `AbstractJudgeManager.judgefast`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TimingStats {
+    average_ms: f64,
+    std_dev_ms: f64,
+}
+
+/// beatoraja `TimingDistribution`: PGREAT~BAD의 판정 차이를 ms 정수(0 쪽으로 버림)로 모아, ±150ms 안의 값으로
+/// 평균과 모표준편차를 구한다. 판정이 없으면 `None`.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/result/AbstractResult.java
+fn timing_stats(log: &PlayLog) -> Option<TimingStats> {
+    let fast_ms = |note: &NoteJudgment| -note.offset_ns / NANOS_PER_MILLI;
+    let samples = || {
+        log.note_judgments
+            .iter()
+            .flatten()
+            .filter(|note| is_hit(note.judgment))
+            .map(fast_ms)
+            .filter(|ms| ms.abs() <= TIMING_DISTRIBUTION_RANGE_MS)
+    };
+    let count = samples().count();
+    if count == 0 {
+        return None;
+    }
+    let average_ms = samples().sum::<i64>() as f64 / count as f64;
+    let variance = samples()
+        .map(|ms| (ms as f64 - average_ms).powi(2))
+        .sum::<f64>()
+        / count as f64;
+    Some(TimingStats {
+        average_ms,
+        std_dev_ms: variance.sqrt(),
+    })
+}
+
+/// 모든 판정 대상 노트의 판정 차이 절댓값 평균(ms). POOR와 판정하지 않은 노트는 1초로 센다
+/// (beatoraja `AbstractJudgeManager.completeScoreStatistics`). 노트가 없으면 `None`.
+fn average_deviation_ms(chart: &Chart, log: &PlayLog) -> Option<f64> {
+    let mut total_ms = 0.0;
+    let mut count = 0u32;
+    for (index, note) in chart.notes.iter().enumerate() {
+        let parts: &[NotePart] = match note.kind {
+            NoteKind::Normal => &[NotePart::Head],
+            NoteKind::Long { .. } => &[NotePart::Head, NotePart::Tail],
+            NoteKind::Mine { .. } => &[],
+        };
+        for &part in parts {
+            count += 1;
+            total_ms += match log.judgment(index, part) {
+                Some(note) if is_hit(note.judgment) => {
+                    note.offset_ns.abs() as f64 / NANOS_PER_MILLI as f64
+                }
+                _ => UNHIT_DEVIATION_MS,
+            };
+        }
+    }
+    (count > 0).then(|| total_ms / f64::from(count))
+}
+
+fn is_hit(judgment: Judgment) -> bool {
+    matches!(
+        judgment,
+        Judgment::PGreat | Judgment::Great | Judgment::Good | Judgment::Bad
+    )
+}
+
+/// 정수 부분과 소수 둘째 자리까지(beatoraja `IntegerPropertyFactory`의 `timing_average_afterdot` 등).
+/// 소수 부분은 값의 부호를 따른다.
+fn whole_and_hundredths(value: f64) -> (i32, i32) {
+    let hundredths = ((value.abs() * HUNDREDTHS) as i64 % HUNDREDTHS as i64) as i32;
+    (
+        value as i32,
+        if value < 0.0 { -hundredths } else { hundredths },
+    )
+}
+
+/// 결과를 만든 순간의 로컬 시각(스킨 숫자 21~26).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LocalDateTime {
+    year: i32,
+    month: i32,
+    day: i32,
+    hour: i32,
+    minute: i32,
+    second: i32,
+}
+
+impl LocalDateTime {
+    fn now() -> Self {
+        let now = chrono::Local::now();
+        Self {
+            year: now.year(),
+            month: now.month() as i32,
+            day: now.day() as i32,
+            hour: now.hour() as i32,
+            minute: now.minute() as i32,
+            second: now.second() as i32,
+        }
+    }
+}
+
+/// beatoraja `ClearType` 번호(NUMBER 370/371과 그 버튼 그림). 램프는 IIDX NORMAL 게이지뿐이라 CLEAR는 NORMAL(5)이다.
+fn clear_type_number(lamp: ClearLamp) -> i32 {
+    match lamp {
+        ClearLamp::NoPlay => 0,
+        ClearLamp::Failed => 1,
+        ClearLamp::Clear => 5,
+        ClearLamp::FullCombo => 8,
+    }
+}
+
 /// 곡 하나의 플레이 결과.
 #[derive(Debug, Clone)]
 pub(crate) struct PlayResult {
@@ -68,6 +369,12 @@ pub(crate) struct PlayResult {
     played_at_unix_ms: i64,
     /// 이 플레이를 더하기 전의 최고 기록. 기록이 없으면 `None`이다.
     previous_best: Option<BestRecord>,
+    gauge_log_percent: Vec<f32>,
+    song_length_ms: i64,
+    distribution: NoteDistribution,
+    timing: Option<TimingStats>,
+    average_deviation_ms: Option<f64>,
+    finished_at: LocalDateTime,
 }
 
 impl PlayResult {
@@ -77,7 +384,9 @@ impl PlayResult {
         score: &ScoreBoard,
         gauge: &GrooveGauge,
         aborted: bool,
+        log: PlayLog,
     ) -> Self {
+        let song_length_ns = song_length_ns(chart);
         let meta = &chart.meta;
         let text = |value: &Option<String>| value.clone().unwrap_or_default();
         let title = text(&meta.title);
@@ -118,6 +427,12 @@ impl PlayResult {
             lamp: ClearLamp::of_play(aborted, gauge_cleared, &counts),
             played_at_unix_ms,
             previous_best: None,
+            distribution: NoteDistribution::new(chart, &log, song_length_ns),
+            timing: timing_stats(&log),
+            average_deviation_ms: average_deviation_ms(chart, &log),
+            gauge_log_percent: log.gauge_percent,
+            song_length_ms: song_length_ns / NANOS_PER_MILLI,
+            finished_at: LocalDateTime::now(),
         }
     }
 
@@ -277,6 +592,8 @@ impl ScreenValues for PlayResult {
                 id - OPTION_DIFFICULTY0 == difficulty_number(self.difficulty) as i32
             }
             OPTION_7KEYSONG => true,
+            // 판정 폭은 IIDX 고정이므로 플레이 화면처럼 NORMAL로 둔다(ADR 0016).
+            OPTION_JUDGE_NORMAL => true,
             OPTION_NO_LN => !self.has_long_notes,
             OPTION_LN => self.has_long_notes,
             OPTION_NO_STAGEFILE => !presence.stage_file,
@@ -367,9 +684,50 @@ impl ScreenValues for PlayResult {
             NUMBER_LATE_MISS => self.score.late_count(Judgment::EmptyPoor),
             NUMBER_TOTALEARLY => self.total_early_or_late(true),
             NUMBER_TOTALLATE => self.total_early_or_late(false),
+            NUMBER_CURRENT_YEAR => return Some(self.finished_at.year),
+            NUMBER_CURRENT_MONTH => return Some(self.finished_at.month),
+            NUMBER_CURRENT_DAY => return Some(self.finished_at.day),
+            NUMBER_CURRENT_HOUR => return Some(self.finished_at.hour),
+            NUMBER_CURRENT_MINUTE => return Some(self.finished_at.minute),
+            NUMBER_CURRENT_SECOND => return Some(self.finished_at.second),
+            NUMBER_CLEAR => return Some(clear_type_number(self.lamp)),
+            NUMBER_TARGET_CLEAR => {
+                return Some(clear_type_number(
+                    self.previous_best
+                        .map_or(ClearLamp::NoPlay, |best| best.lamp),
+                ));
+            }
+            NUMBER_AVERAGE_DURATION => return Some(self.average_deviation_ms? as i32),
+            NUMBER_AVERAGE_DURATION_AFTERDOT => {
+                return Some(whole_and_hundredths(self.average_deviation_ms?).1);
+            }
+            NUMBER_TIMING_AVERAGE => return Some(self.timing?.average_ms as i32),
+            NUMBER_TIMING_AVERAGE_AFTERDOT => {
+                return Some(whole_and_hundredths(self.timing?.average_ms).1);
+            }
+            NUMBER_TIMING_STDDEV => return Some(self.timing?.std_dev_ms as i32),
+            NUMBER_TIMING_STDDEV_AFTERDOT => {
+                return Some(whole_and_hundredths(self.timing?.std_dev_ms).1);
+            }
+            // 랜덤·DP 옵션 버튼 그림. 레인 옵션이 없으므로 늘 OFF(0번 칸)다.
+            BUTTON_RANDOM_1P | BUTTON_RANDOM_2P | BUTTON_DPOPTION => return Some(0),
             _ => return None,
         };
         i32::try_from(value).ok()
+    }
+
+    fn gauge_history(&self) -> Option<GaugeHistory<'_>> {
+        Some(GaugeHistory {
+            samples_percent: &self.gauge_log_percent,
+            sample_interval_ms: GAUGE_LOG_INTERVAL_MS,
+            duration_ms: self.song_length_ms,
+            border_percent: GrooveGauge::CLEAR_PERCENT as f32,
+            max_percent: GrooveGauge::MAX_PERCENT as f32,
+        })
+    }
+
+    fn note_distribution(&self, kind: NoteChartKind) -> &[NoteColumn] {
+        self.distribution.columns(kind)
     }
 
     fn text(&self, id: i32) -> &str {
@@ -441,7 +799,7 @@ mod tests {
         apply(&mut score, Judgment::Poor, 100);
         apply(&mut score, Judgment::EmptyPoor, -50);
         let gauge = GrooveGauge::new(&chart);
-        let result = PlayResult::new(&chart, &score, &gauge, false);
+        let result = PlayResult::new(&chart, &score, &gauge, false, PlayLog::new(&chart));
 
         assert_eq!(result.number(property::NUMBER_SCORE), Some(3));
         assert_eq!(result.number(property::NUMBER_TOTALNOTES2), Some(3));
@@ -483,9 +841,21 @@ mod tests {
         }
         assert!(gauge.is_clear());
         let presence = SystemPresence::default();
-        let finished = PlayResult::new(&chart, &ScoreBoard::default(), &gauge, false);
+        let finished = PlayResult::new(
+            &chart,
+            &ScoreBoard::default(),
+            &gauge,
+            false,
+            PlayLog::new(&chart),
+        );
         assert!(finished.op(property::OPTION_RESULT_CLEAR, presence));
-        let aborted = PlayResult::new(&chart, &ScoreBoard::default(), &gauge, true);
+        let aborted = PlayResult::new(
+            &chart,
+            &ScoreBoard::default(),
+            &gauge,
+            true,
+            PlayLog::new(&chart),
+        );
         assert!(aborted.op(property::OPTION_RESULT_FAIL, presence));
     }
 
@@ -498,7 +868,7 @@ mod tests {
         }
         apply(&mut score, Judgment::Bad, 10);
         let gauge = GrooveGauge::new(&chart);
-        let mut result = PlayResult::new(&chart, &score, &gauge, false);
+        let mut result = PlayResult::new(&chart, &score, &gauge, false, PlayLog::new(&chart));
         let presence = SystemPresence::default();
         assert!(result.op(property::OPTION_UPDATE_MISSCOUNT, presence));
         assert!(result.op(property::OPTION_BEST_F_1P, presence));
@@ -543,11 +913,165 @@ mod tests {
         apply(&mut score, Judgment::Good, 0);
         apply(&mut score, Judgment::EmptyPoor, 0);
         let gauge = GrooveGauge::new(&chart);
-        let record = PlayResult::new(&chart, &score, &gauge, false).record();
+        let record = PlayResult::new(&chart, &score, &gauge, false, PlayLog::new(&chart)).record();
         assert_eq!(record.chart_sha256, chart.meta.sha256);
         assert_eq!(record.random_seed, chart.random_seed);
         assert_eq!(record.lamp, ClearLamp::FullCombo);
         assert_eq!(record.miss_count, 1);
         assert_eq!(record.judgments.total, [1, 0, 1, 0, 0, 1]);
+    }
+
+    fn event(note_index: u32, part: NotePart, judgment: Judgment, offset_ms: i64) -> JudgeEvent {
+        JudgeEvent {
+            note_index,
+            part,
+            judgment,
+            offset_ns: offset_ms * NANOS_PER_MILLI,
+        }
+    }
+
+    fn note_at(lane: Lane, time_ms: i64, kind: NoteKind) -> Note {
+        Note {
+            lane,
+            time_ns: time_ms * NANOS_PER_MILLI,
+            beat: 0.0,
+            keysound: None,
+            kind,
+        }
+    }
+
+    fn long(end_ms: i64) -> NoteKind {
+        NoteKind::Long {
+            end_time_ns: end_ms * NANOS_PER_MILLI,
+            end_beat: 0.0,
+            end_keysound: None,
+        }
+    }
+
+    /// 0.5초 건반, 1.2초 스크래치, 0.1~2.3초 건반 CN, 2.5초 지뢰.
+    fn mixed_chart() -> Chart {
+        let mut chart = chart_with_notes(&[]);
+        chart.notes = vec![
+            note_at(Lane::Key1, 500, NoteKind::Normal),
+            note_at(Lane::Scratch, 1200, NoteKind::Normal),
+            note_at(Lane::Key2, 100, long(2300)),
+            note_at(Lane::Key3, 2500, NoteKind::Mine { damage_raw: 10 }),
+        ];
+        chart
+    }
+
+    #[test]
+    fn note_distribution_counts_types_judgments_and_fast_slow_per_second() {
+        let chart = mixed_chart();
+        let mut log = PlayLog::new(&chart);
+        log.record_judge(&event(0, NotePart::Head, Judgment::PGreat, 3));
+        log.record_judge(&event(1, NotePart::Head, Judgment::Great, -20));
+        log.record_judge(&event(2, NotePart::Head, Judgment::Good, 40));
+        log.record_judge(&event(0, NotePart::Head, Judgment::EmptyPoor, 0));
+        let result = PlayResult::new(
+            &chart,
+            &ScoreBoard::default(),
+            &GrooveGauge::new(&chart),
+            false,
+            log,
+        );
+        let notes = result.note_distribution(NoteChartKind::Notes);
+        assert_eq!(notes.len(), 3);
+        assert_eq!(notes[0][NOTE_KEY], 1);
+        assert_eq!(notes[0][NOTE_KEY_LN_BODY], 1);
+        assert_eq!(notes[1][NOTE_SCRATCH], 1);
+        assert_eq!(notes[1][NOTE_KEY_LN_BODY], 1);
+        assert_eq!(
+            (notes[2][NOTE_KEY_LN_BODY], notes[2][NOTE_KEY_LN_END]),
+            (0, 1)
+        );
+        assert_eq!(notes[2][NOTE_MINE], 1);
+
+        let judge = result.note_distribution(NoteChartKind::Judge);
+        assert_eq!(judge[0][..4], [0, 1, 0, 1]);
+        assert_eq!(judge[1][..3], [0, 0, 1]);
+        // 판정하지 않은 CN 끝. 지뢰는 세지 않는다.
+        assert_eq!(judge[2].iter().sum::<u16>(), 1);
+        assert_eq!(judge[2][JUDGE_NONE], 1);
+
+        let early_late = result.note_distribution(NoteChartKind::EarlyLate);
+        assert_eq!(early_late[0][1], 1);
+        assert_eq!(early_late[0][3 + EARLY_LATE_SLOW_SHIFT], 1);
+        assert_eq!(early_late[1][2], 1);
+    }
+
+    #[test]
+    fn timing_numbers_follow_beatoraja_distribution() {
+        let chart = mixed_chart();
+        let mut log = PlayLog::new(&chart);
+        // FAST가 양수다. POOR와 ±150ms 밖은 평균에 넣지 않는다.
+        log.record_judge(&event(0, NotePart::Head, Judgment::PGreat, -10));
+        log.record_judge(&event(1, NotePart::Head, Judgment::Great, 25));
+        log.record_judge(&event(2, NotePart::Head, Judgment::Poor, 200));
+        let result = PlayResult::new(
+            &chart,
+            &ScoreBoard::default(),
+            &GrooveGauge::new(&chart),
+            false,
+            log,
+        );
+        // 평균 (10 − 25) / 2 = −7.5, 표준편차 17.5.
+        assert_eq!(result.number(property::NUMBER_TIMING_AVERAGE), Some(-7));
+        assert_eq!(
+            result.number(property::NUMBER_TIMING_AVERAGE_AFTERDOT),
+            Some(-50)
+        );
+        assert_eq!(result.number(property::NUMBER_TIMING_STDDEV), Some(17));
+        assert_eq!(
+            result.number(property::NUMBER_TIMING_STDDEV_AFTERDOT),
+            Some(50)
+        );
+        // 노트 4개(CN 2개) 중 맞힌 둘은 10·25ms, POOR와 판정 없는 CN 끝은 1초: (10 + 25 + 2000) / 4.
+        assert_eq!(result.number(property::NUMBER_AVERAGE_DURATION), Some(508));
+        assert_eq!(
+            result.number(property::NUMBER_AVERAGE_DURATION_AFTERDOT),
+            Some(75)
+        );
+        // 빈 점수판은 BAD·POOR가 없어 FULL COMBO 램프다.
+        assert_eq!(result.number(property::NUMBER_CLEAR), Some(8));
+        assert_eq!(result.number(property::NUMBER_TARGET_CLEAR), Some(0));
+        assert_eq!(result.number(property::BUTTON_RANDOM_1P), Some(0));
+        let month = result.number(property::NUMBER_CURRENT_MONTH).unwrap();
+        assert!((1..=12).contains(&month));
+
+        let empty = PlayResult::new(
+            &chart,
+            &ScoreBoard::default(),
+            &GrooveGauge::new(&chart),
+            false,
+            PlayLog::new(&chart),
+        );
+        assert_eq!(empty.number(property::NUMBER_TIMING_AVERAGE), None);
+    }
+
+    #[test]
+    fn gauge_log_records_one_sample_per_interval_until_the_song_ends() {
+        let chart = mixed_chart();
+        let song_length_ns = song_length_ns(&chart);
+        let mut log = PlayLog::new(&chart);
+        let ms = |value: i64| value * NANOS_PER_MILLI;
+        log.record_gauge(ms(-10), song_length_ns, 20.0);
+        log.record_gauge(ms(0), song_length_ns, 22.0);
+        log.record_gauge(ms(100), song_length_ns, 30.0);
+        // 프레임이 밀려도 한 프레임에 하나만 더한다.
+        log.record_gauge(ms(1600), song_length_ns, 40.0);
+        log.record_gauge(ms(1610), song_length_ns, 41.0);
+        log.record_gauge(ms(2600), song_length_ns, 50.0);
+        let result = PlayResult::new(
+            &chart,
+            &ScoreBoard::default(),
+            &GrooveGauge::new(&chart),
+            false,
+            log,
+        );
+        let history = result.gauge_history().unwrap();
+        assert_eq!(history.samples_percent, [22.0, 40.0, 41.0]);
+        assert_eq!(history.duration_ms, 2500);
+        assert_eq!(history.border_percent, 80.0);
     }
 }

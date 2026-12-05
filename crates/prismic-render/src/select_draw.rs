@@ -6,11 +6,14 @@
 
 use prismic_skin::{
     BAR_BODY_FOLDER, BAR_BODY_KIND_COUNT, BAR_BODY_SONG, BAR_LEVEL_KIND_COUNT, BAR_TITLE_FOLDER,
-    BAR_TITLE_NORMAL, BAR_TITLE_SONG, Element, Lr2Font, NumberElement, SelectObject, SelectSkin,
-    Track,
+    BAR_TITLE_NORMAL, BAR_TITLE_SONG, Element, GaugeChart, ImageIndex, Lr2Font, NoteChart,
+    NoteChartKind, NumberElement, SelectObject, SelectSkin, StretchType, Track,
 };
 
 use crate::layout::{ImageSize, SpriteList, image_sizes};
+use crate::result_graph::{
+    GaugeChartDraw, GaugeHistory, ImageIndexDraw, NoteChartDraw, NoteColumn, StretchedImageDraw,
+};
 use crate::skin_draw::{Animated, Motion};
 use crate::skin_parts::{BarGraphDraw, NumberDraw, SystemFont, TextContext, TextDraw, motion_of};
 use crate::skin_state::SkinClock;
@@ -56,6 +59,14 @@ pub trait SelectSource {
     fn text(&self, id: i32) -> &str;
     /// 막대 그래프 값(beatoraja `SkinProperty.RATE_*`). 0~1이고 모르는 값은 0이다.
     fn rate(&self, id: i32) -> f32;
+    /// 게이지 그래프(결과 화면). `None`이면 그리지 않는다.
+    fn gauge_history(&self) -> Option<GaugeHistory<'_>> {
+        None
+    }
+    /// 노트 분포 그래프(결과 화면). 1초에 한 열이다. 비어 있으면 그리지 않는다.
+    fn note_distribution(&self, _kind: NoteChartKind) -> &[NoteColumn] {
+        &[]
+    }
 }
 
 /// 곡 선택 화면 타이머. 시각은 모두 CLOCK_MONOTONIC ns다.
@@ -138,9 +149,13 @@ impl SkinClock for Clock<'_> {
 #[derive(Debug, Clone)]
 enum DrawObject {
     Image(Animated),
+    StretchedImage(StretchedImageDraw),
     Number(NumberDraw),
     BarGraph(BarGraphDraw),
     Text(TextDraw),
+    GaugeChart(GaugeChartDraw),
+    NoteChart(NoteChartDraw),
+    ImageIndex(ImageIndexDraw),
     Bars,
 }
 
@@ -429,7 +444,13 @@ impl SelectRenderer {
             .iter()
             .filter_map(|object| match object {
                 SelectObject::Image(element) => {
-                    Animated::new(&map.element(element), &sizes).map(DrawObject::Image)
+                    let animated = Animated::new(&map.element(element), &sizes)?;
+                    Some(match element.stretch {
+                        StretchType::Stretch => DrawObject::Image(animated),
+                        stretch => {
+                            DrawObject::StretchedImage(StretchedImageDraw::new(animated, stretch))
+                        }
+                    })
                 }
                 SelectObject::Number(number) => {
                     NumberDraw::new(&map.number(number), &sizes).map(DrawObject::Number)
@@ -442,6 +463,30 @@ impl SelectRenderer {
                 )
                 .map(DrawObject::BarGraph),
                 SelectObject::Text(text) => TextDraw::new(text, &skin.fonts).map(DrawObject::Text),
+                SelectObject::GaugeChart(chart) => GaugeChartDraw::new(
+                    &GaugeChart {
+                        element: map.element(&chart.element),
+                        ..chart.clone()
+                    },
+                    &sizes,
+                )
+                .map(DrawObject::GaugeChart),
+                SelectObject::NoteChart(chart) => NoteChartDraw::new(
+                    &NoteChart {
+                        element: map.element(&chart.element),
+                        ..chart.clone()
+                    },
+                    &sizes,
+                )
+                .map(DrawObject::NoteChart),
+                SelectObject::ImageIndex(index) => ImageIndexDraw::new(
+                    &ImageIndex {
+                        element: map.element(&index.element),
+                        ..index.clone()
+                    },
+                    &sizes,
+                )
+                .map(DrawObject::ImageIndex),
                 SelectObject::Bars => Some(DrawObject::Bars),
             })
             .collect();
@@ -469,6 +514,16 @@ impl SelectRenderer {
         for object in &self.objects {
             match object {
                 DrawObject::Image(animated) => animated.draw_image(&clock, now_ns, out),
+                DrawObject::StretchedImage(image) => image.draw(&clock, now_ns, out),
+                DrawObject::GaugeChart(chart) => {
+                    chart.draw(&clock, now_ns, source.gauge_history(), out);
+                }
+                DrawObject::NoteChart(chart) => {
+                    chart.draw(&clock, now_ns, source.note_distribution(chart.kind()), out)
+                }
+                DrawObject::ImageIndex(index) => {
+                    index.draw(&clock, now_ns, source.number(index.value_id()), out);
+                }
                 DrawObject::Number(number) => {
                     number.draw(
                         &clock,

@@ -290,6 +290,19 @@ impl SystemImages {
         })
     }
 
+    /// 흰 1x1(gr 111) 전체를 가리키는 SRC. 단색 사각형을 그리는 오브젝트가 쓴다.
+    pub(crate) fn white_source(&mut self) -> Source {
+        self.used.insert(IMAGE_WHITE);
+        Source {
+            image: SYSTEM_IMAGE_PLACEHOLDER_BASE + IMAGE_WHITE as usize,
+            w: -1,
+            h: -1,
+            div_x: 1,
+            div_y: 1,
+            ..Source::default()
+        }
+    }
+
     /// 쓰인 시스템 이미지 자리를 `images` 뒤에 붙인다. 흑·백은 1x1 이미지이고, 곡마다 바뀌는 이미지는 `None`이다.
     pub(crate) fn finish(self, images: &mut Vec<Option<SkinImage>>) -> SystemImageMap {
         let mut real_index = BTreeMap::new();

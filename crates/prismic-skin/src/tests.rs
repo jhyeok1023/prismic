@@ -829,6 +829,91 @@ fn decide_skin_reads_scene_times_and_rejects_other_types() {
     ));
 }
 
+fn load_cleared_result(skin: &TempSkin, body: &str) -> SelectSkin {
+    let text = format!("#INFORMATION,7,Result,maker\n#RESOLUTION,2\n{body}");
+    let path = skin.write("result.lr2skin", text.as_bytes());
+    let cleared = SystemOps {
+        enabled: [90].into_iter().collect(),
+        disabled: [91].into_iter().collect(),
+    };
+    load_result_skin(
+        &path,
+        &skin.skins_root(),
+        &SkinSettings::default(),
+        &cleared,
+    )
+    .unwrap()
+}
+
+#[test]
+fn result_charts_use_the_chart_size_and_the_dst_y_as_the_bottom_edge() {
+    let skin = TempSkin::new();
+    let result = load_cleared_result(
+        &skin,
+        "#SRC_GAUGECHART_1P,0,111,0,0,1,1,1,1,0,0,514,253,500,750\n\
+         #DST_GAUGECHART_1P,0,0,64,327,1,1,0,255,255,255,255,0,0,0,0,0,0,0,0,0\n\
+         #SRC_NOTECHART_1P,2,111,0,0,1,1,1,1,0,0,514,86,0,0,300,1,0,1\n\
+         #DST_NOTECHART_1P,2,0,1343,414,1,1,0,255,255,255,255,0,0,0,0,0,0,90,0,0\n",
+    );
+    let [
+        SelectObject::GaugeChart(gauge),
+        SelectObject::NoteChart(notes),
+    ] = result.objects.as_slice()
+    else {
+        panic!("unexpected objects {:?}", result.objects);
+    };
+    assert_eq!((gauge.line_width_px, gauge.delay_ms), (1, 250));
+    let frame = gauge.element.keyframes[0];
+    assert_eq!((frame.x, frame.y, frame.w, frame.h), (64, 74, 514, 253));
+    let white = result.images[gauge.element.source.image].as_ref().unwrap();
+    assert_eq!(
+        (white.width, white.height, white.rgba.as_slice()),
+        (1, 1, &[255u8; 4][..])
+    );
+
+    assert_eq!(notes.kind, NoteChartKind::EarlyLate);
+    assert_eq!(notes.delay_ms, 300);
+    assert!(notes.background_off && !notes.order_reverse && notes.no_gap && !notes.no_gap_x);
+    let frame = notes.element.keyframes[0];
+    assert_eq!((frame.x, frame.y, frame.w, frame.h), (1343, 328, 514, 86));
+    assert_eq!(notes.element.source.image, gauge.element.source.image);
+}
+
+#[test]
+fn result_buttons_group_cells_by_value_and_stretch_applies_to_following_images() {
+    let skin = TempSkin::new();
+    skin.write_cim("parts.cim", 60, 110);
+    let result = load_cleared_result(
+        &skin,
+        "#IMAGE,.\\LR2files\\Theme\\T\\parts.cim\n\
+         #SRC_BUTTON,0,0,0,0,60,110,6,11,192,0,370,0,0,0,11\n\
+         #DST_BUTTON,0,0,10,20,10,10,0,255,255,255,255\n\
+         #SRC_BUTTON,0,0,0,0,10,100,1,10,0,0,42,0,0,0\n\
+         #DST_BUTTON,0,0,10,20,10,10,0,255,255,255,255\n\
+         #STRETCH,3\n\
+         #SRC_IMAGE,0,0,0,0,-1,-1,1,1,0,0,0,0,0\n\
+         #DST_IMAGE,0,0,0,0,1920,1080,0,255,255,255,255\n\
+         #STRETCH,-1\n\
+         #SRC_IMAGE,0,0,0,0,-1,-1,1,1,0,0,0,0,0\n\
+         #DST_IMAGE,0,0,0,0,1920,1080,0,255,255,255,255\n",
+    );
+    let [
+        SelectObject::ImageIndex(lamp),
+        SelectObject::ImageIndex(random),
+        SelectObject::Image(stretched),
+        SelectObject::Image(plain),
+    ] = result.objects.as_slice()
+    else {
+        panic!("unexpected objects {:?}", result.objects);
+    };
+    assert_eq!((lamp.value_id, lamp.cells_per_value), (370, 6));
+    assert_eq!(lamp.element.source.ops, [0; 3]);
+    assert!(lamp.element.draw_ops.is_empty());
+    assert_eq!((random.value_id, random.cells_per_value), (42, 1));
+    assert_eq!(stretched.stretch, StretchType::FitOuterTrimmed);
+    assert_eq!(plain.stretch, StretchType::Stretch);
+}
+
 #[test]
 fn result_skin_reads_numbers_and_rejects_other_types() {
     let skin = TempSkin::new();
@@ -861,10 +946,14 @@ fn result_skin_reads_numbers_and_rejects_other_types() {
         ),
         (600, 500)
     );
-    assert_eq!(result.objects.len(), 1);
+    assert_eq!(result.objects.len(), 2);
     assert!(matches!(
         &result.objects[0],
         SelectObject::Number(number) if number.value_id == 71
+    ));
+    assert!(matches!(
+        &result.objects[1],
+        SelectObject::GaugeChart(chart) if chart.delay_ms == 1000 && chart.element.keyframes.len() == 1
     ));
 
     let failed = SystemOps {
