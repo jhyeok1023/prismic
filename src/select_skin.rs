@@ -110,6 +110,8 @@ struct SystemSlot {
     kind: SystemImage,
     /// 지금 고른 차트의 이미지를 올렸다.
     present: bool,
+    /// 이전 곡 이미지가 남지 않도록 투명으로 올렸다.
+    cleared: bool,
 }
 
 /// 스킨으로 그리는 곡 선택·결정·결과 화면. 스트리밍 슬롯 순서: 글자 아틀라스, 동영상들, 시스템 이미지들.
@@ -120,6 +122,8 @@ pub(crate) struct SkinnedScreen {
     videos: Vec<LoopingVideo>,
     system_slots: Vec<SystemSlot>,
     loader: SystemImageLoader,
+    /// 시스템 슬롯을 지울 때 올리는 0 바이트. 가장 큰 슬롯 크기만큼 미리 잡는다.
+    blank_rgba: Vec<u8>,
     epoch: Instant,
     state: Option<SelectState>,
     atlas_image: usize,
@@ -233,8 +237,14 @@ fn build(mut skin: SelectSkin, atlas_size_px: [u32; 2]) -> LoadedScreen {
             slot,
             kind: system.kind,
             present: false,
+            cleared: false,
         });
     }
+    let blank_len = system_slots
+        .iter()
+        .map(|slot| system_image_len(slot.kind))
+        .max()
+        .unwrap_or(0);
     let renderer = SelectRenderer::new(&skin, &streamed);
     let resolution = skin.header.resolution;
     let screen = SkinnedScreen {
@@ -244,6 +254,7 @@ fn build(mut skin: SelectSkin, atlas_size_px: [u32; 2]) -> LoadedScreen {
         videos,
         system_slots,
         loader: SystemImageLoader::start(),
+        blank_rgba: vec![0; blank_len],
         epoch: Instant::now(),
         state: None,
         atlas_image: static_count,
@@ -263,6 +274,11 @@ fn system_image_size(kind: SystemImage) -> [u32; 2] {
         SystemImage::StageFile | SystemImage::BackBmp => STAGE_FILE_SIZE_PX,
         SystemImage::Banner => BANNER_SIZE_PX,
     }
+}
+
+fn system_image_len(kind: SystemImage) -> usize {
+    let [width, height] = system_image_size(kind);
+    width as usize * height as usize * 4
 }
 
 impl SkinnedScreen {
@@ -327,6 +343,7 @@ impl SkinnedScreen {
     fn request_system_images(&mut self, images: SystemImagePaths<'_>) {
         for slot in &mut self.system_slots {
             slot.present = false;
+            slot.cleared = false;
         }
         let jobs = self
             .system_slots
@@ -362,6 +379,18 @@ impl SkinnedScreen {
             if let Some(FrameUpdate::Frame { rgba, .. }) = video.frames.take_update(0) {
                 uploader.upload(video.slot, rgba);
             }
+        }
+        // 새 곡에 이미지가 없거나 디코딩 중일 때 이전 곡 이미지가 보이지 않게 한다.
+        // 같은 프레임에 온 결과는 아래에서 나중에 올리므로 이것을 덮어쓴다.
+        for slot in &mut self.system_slots {
+            if slot.present || slot.cleared {
+                continue;
+            }
+            let blank_len = system_image_len(slot.kind);
+            if let Some(blank) = self.blank_rgba.get(..blank_len) {
+                uploader.upload(slot.slot, blank);
+            }
+            slot.cleared = true;
         }
         while let Some(loaded) = self.loader.poll() {
             let Some(slot) = self.system_slots.get_mut(loaded.index) else {
