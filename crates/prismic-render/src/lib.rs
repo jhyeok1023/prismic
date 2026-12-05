@@ -14,7 +14,7 @@ pub use select_draw::{
     BarInfo, BarKind, SelectRenderer, SelectSource, SelectState, StreamedImage, SystemFont,
 };
 pub use skin_draw::{PlayObjects, SkinRenderer};
-pub use skin_state::{GaugeScale, RecentJudge, SkinState};
+pub use skin_state::{GaugeScale, RecentJudge, SkinState, gauge_after_dot};
 
 #[cfg(test)]
 mod tests;

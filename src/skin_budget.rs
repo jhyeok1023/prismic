@@ -18,6 +18,7 @@ pub(crate) fn sprite_capacity(skin: Option<&PlaySkin>, note_capacity: usize) -> 
         .iter()
         .map(|object| match object {
             SkinObject::Image(_) | SkinObject::JudgeLine(_) => 1,
+            SkinObject::Number(number) => number.digits as usize,
             SkinObject::Notes => 0,
             SkinObject::Bga(_) => SPRITES_PER_BGA_AREA,
             SkinObject::GrooveGauge(gauge) => {

@@ -17,6 +17,10 @@ pub const BAD_EXISTS: i32 = 2244;
 /// POOR(空POOR 제외)가 하나 이상 있다.
 pub const POOR_EXISTS: i32 = 2245;
 
+/// 게이지가 최댓값(100%)이다. beatoraja `BooleanPropertyFactory`의 `gauge_1p_100`(`GaugeDrawCondition(10)`).
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/property/BooleanPropertyFactory.java
+pub const GAUGE_1P_100: i32 = 240;
+
 /// `op`(부호 무시)가 플레이 중에 평가해야 하는 op면 참.
 pub fn is_runtime_op(op: i32) -> bool {
     let id = op.saturating_abs();
@@ -24,4 +28,5 @@ pub fn is_runtime_op(op: i32) -> bool {
         || id == NOW_JUDGE_1P_FAST
         || id == NOW_JUDGE_1P_SLOW
         || (GOOD_EXISTS..=POOR_EXISTS).contains(&id)
+        || id == GAUGE_1P_100
 }

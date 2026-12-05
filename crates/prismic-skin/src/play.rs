@@ -1,4 +1,4 @@
-use crate::assembler::{ImageTable, Unsupported, finalize_draw_ops};
+use crate::assembler::{ImageTable, Unsupported, finalize_draw_ops, parse_number};
 use crate::condition::OpTable;
 use crate::csv::Line;
 use crate::element::{Destination, Element, Source, parse_destination};
@@ -6,6 +6,7 @@ use crate::header::SkinHeader;
 use crate::image::SkinImage;
 use crate::ops::is_runtime_op;
 use crate::path::PathResolver;
+use crate::select::NumberElement;
 
 /// 스크래치 1 + 건반 7.
 pub const LANE_COUNT: usize = 8;
@@ -92,6 +93,7 @@ pub enum SkinObject {
     Notes,
     JudgeLine(Element),
     GrooveGauge(GrooveGauge),
+    Number(NumberElement),
     /// 첫 `#SRC_NOWJUDGE_1P` 자리에 하나만 생긴다.
     NowJudge(Box<NowJudge>),
     Bga(BgaArea),
@@ -204,6 +206,10 @@ fn finalize_object(object: SkinObject, ops: &mut OpTable) -> Option<SkinObject> 
             gauge.element = finalize_element(gauge.element, ops)?;
             Some(SkinObject::GrooveGauge(gauge))
         }
+        SkinObject::Number(mut number) => {
+            number.element = finalize_element(number.element, ops)?;
+            Some(SkinObject::Number(number))
+        }
         SkinObject::Bga(mut area) => {
             area.draw_ops = finalize_draw_ops(&area.keyframes, ops, &is_runtime_op)?;
             Some(SkinObject::Bga(area))
@@ -259,6 +265,7 @@ impl Assembler<'_> {
                 }
             }
             "SRC_JUDGELINE" => self.add_object(line, SkinObject::JudgeLine),
+            "SRC_NUMBER" => self.add_number(line),
             "SRC_GROOVEGAUGE" => self.add_groove_gauge(line, false),
             "SRC_GROOVEGAUGE_EX" => self.add_groove_gauge(line, true),
             // beatoraja `LR2PlaySkinLoader`처럼 SRC_BGA마다 BGA 오브젝트를 새로 만든다.
@@ -267,7 +274,7 @@ impl Assembler<'_> {
                 self.objects.push(SkinObject::Bga(BgaArea::default()));
                 self.current_object = Some(self.objects.len() - 1);
             }
-            "DST_IMAGE" | "DST_JUDGELINE" | "DST_GROOVEGAUGE" | "DST_BGA" => {
+            "DST_IMAGE" | "DST_NUMBER" | "DST_JUDGELINE" | "DST_GROOVEGAUGE" | "DST_BGA" => {
                 self.add_keyframe(line);
             }
             "SRC_NOWJUDGE_1P" => self.set_now_judge_source(line),
@@ -302,6 +309,16 @@ impl Assembler<'_> {
 
     fn source(&mut self, line: &Line) -> Option<Source> {
         self.images.source(line, &mut self.unsupported)
+    }
+
+    fn add_number(&mut self, line: &Line) {
+        self.current_object = self
+            .source(line)
+            .and_then(|source| parse_number(line, source, &mut self.unsupported))
+            .map(|number| {
+                self.objects.push(SkinObject::Number(number));
+                self.objects.len() - 1
+            });
     }
 
     fn add_object(&mut self, line: &Line, make: fn(Element) -> SkinObject) {
@@ -470,6 +487,7 @@ impl Assembler<'_> {
             ("DST_IMAGE", SkinObject::Image(element))
             | ("DST_JUDGELINE", SkinObject::JudgeLine(element)) => &mut element.keyframes,
             ("DST_GROOVEGAUGE", SkinObject::GrooveGauge(gauge)) => &mut gauge.element.keyframes,
+            ("DST_NUMBER", SkinObject::Number(number)) => &mut number.element.keyframes,
             // beatoraja는 DST_BGA의 시각 열을 읽지 않고 0으로 둔다(LR2PlaySkinLoader DST_BGA).
             ("DST_BGA", SkinObject::Bga(area)) => {
                 area.keyframes.push(Destination {

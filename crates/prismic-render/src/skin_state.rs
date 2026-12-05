@@ -24,6 +24,24 @@ const POOR_KIND: usize = 4;
 
 const NANOS_PER_MILLI: i64 = 1_000_000;
 
+// 숫자 값 번호. beatoraja `SkinProperty`의 NUMBER_* 상수와 같다.
+const NUMBER_GROOVEGAUGE: i32 = 107;
+const NUMBER_GROOVEGAUGE_AFTERDOT: i32 = 407;
+const GAUGE_TENTHS_PER_PERCENT: f64 = 10.0;
+
+/// 게이지(%)의 소수 첫째 자리. 0보다 크고 0.1 미만이면 1이다(0.0%로 보이지 않게).
+/// beatoraja `IntegerPropertyFactory`의 `createGrooveGaugeAfterDotProperty`를 따른다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/property/IntegerPropertyFactory.java
+pub fn gauge_after_dot(gauge_percent: f64) -> i32 {
+    let tenths = gauge_percent * GAUGE_TENTHS_PER_PERCENT;
+    let tenths = if tenths > 0.0 && tenths < 1.0 {
+        1.0
+    } else {
+        tenths
+    };
+    (tenths as i32) % 10
+}
+
 /// 마지막 판정. `kind`는 `JUDGMENT_KIND_COUNT` 순서(0 = PGREAT … 5 = 空POOR)다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecentJudge {
@@ -144,6 +162,15 @@ impl SkinState {
         (self.gauge_percent, self.gauge_scale)
     }
 
+    /// 플레이 스킨 숫자 값. 게이지(107, 407)만 있고 나머지는 `None`이다.
+    pub(crate) fn number(&self, id: i32) -> Option<i32> {
+        match id {
+            NUMBER_GROOVEGAUGE => Some(self.gauge_percent as i32),
+            NUMBER_GROOVEGAUGE_AFTERDOT => Some(gauge_after_dot(self.gauge_percent)),
+            _ => None,
+        }
+    }
+
     /// 씬 시작부터 지난 시간(ms).
     pub(crate) fn scene_ms(&self, now_ns: i64) -> i64 {
         (now_ns - self.scene_start_ns).div_euclid(NANOS_PER_MILLI)
@@ -176,6 +203,7 @@ impl SkinState {
             ops::GOOD_EXISTS => self.judgment_counts[GOOD_KIND] > 0,
             ops::BAD_EXISTS => self.judgment_counts[BAD_KIND] > 0,
             ops::POOR_EXISTS => self.judgment_counts[POOR_KIND] > 0,
+            ops::GAUGE_1P_100 => self.gauge_percent >= self.gauge_scale.max_percent,
             _ => false,
         };
         if op > 0 { on } else { !on }

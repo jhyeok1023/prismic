@@ -5,7 +5,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::assembler::{ImageTable, SYSTEM_IMAGE_BASE, SkinVideo, Unsupported, finalize_draw_ops};
+use crate::assembler::{
+    ImageTable, SYSTEM_IMAGE_BASE, SkinVideo, Unsupported, finalize_draw_ops, parse_number,
+};
 use crate::condition::OpTable;
 use crate::csv::Line;
 use crate::element::{Destination, Element, Source, parse_destination, parse_source};
@@ -107,10 +109,30 @@ pub struct TextElement {
     pub track: Track,
 }
 
+/// 막대가 자라는 방향(`#SRC_BARGRAPH` 12번 열 muki).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarGraphDirection {
+    /// DST 왼쪽 끝에서 오른쪽으로.
+    Right,
+    /// DST 위쪽 끝에서 아래쪽으로.
+    Down,
+}
+
+/// `#SRC_BARGRAPH` 막대. 값(0~1)만큼 SRC와 DST를 잘라 그린다. 해석은 beatoraja `SkinGraph`와 같다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinGraph.java
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BarGraph {
+    pub element: Element,
+    /// 값 번호(beatoraja `SkinProperty.RATE_*`). LR2 종류 번호에 100을 더한 값이다.
+    pub value_id: i32,
+    pub direction: BarGraphDirection,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectObject {
     Image(Element),
     Number(NumberElement),
+    BarGraph(BarGraph),
     Text(TextElement),
     /// 곡 바 레이어 자리. 첫 `#DST_BAR_BODY_*` 자리에 하나만 생긴다.
     Bars,
@@ -178,12 +200,9 @@ const IMAGE_BACKBMP: i32 = 101;
 const IMAGE_BANNER: i32 = 102;
 const IMAGE_TRANSPARENT: i32 = 110;
 const IMAGE_WHITE: i32 = 111;
+const BAR_GRAPH_VALUE_ID_BASE: i32 = 100;
 const TRANSPARENT_PIXEL: [u8; 4] = [255, 0, 0, 0];
 const WHITE_PIXEL: [u8; 4] = [255; 4];
-
-const SIGNED_NUMBER_CELLS: i32 = 24;
-const DIGIT_CELLS: i32 = 10;
-const DIGIT_WITH_FILLER_CELLS: i32 = 11;
 
 struct Assembler<'a> {
     resolver: &'a PathResolver<'a>,
@@ -249,7 +268,8 @@ impl Assembler<'_> {
             "SRC_IMAGE" => self.add_image(line),
             "SRC_NUMBER" => self.add_number(line),
             "SRC_TEXT" => self.add_text(line),
-            "DST_IMAGE" | "DST_NUMBER" | "DST_TEXT" => self.add_keyframe(line),
+            "SRC_BARGRAPH" => self.add_bar_graph(line),
+            "DST_IMAGE" | "DST_NUMBER" | "DST_TEXT" | "DST_BARGRAPH" => self.add_keyframe(line),
             "BAR_CENTER" => {
                 self.bar.center_slot = usize::try_from(line.int(1))
                     .ok()
@@ -359,46 +379,9 @@ impl Assembler<'_> {
         })
     }
 
-    /// 열 순서: `#SRC_NUMBER, (NULL), gr, x, y, w, h, div_x, div_y, cycle, timer, num, align, keta, zeropadding, space`.
     fn number(&mut self, line: &Line) -> Option<NumberElement> {
         let source = self.source(line)?;
-        let total_cells = source.div_x * source.div_y;
-        if total_cells < DIGIT_CELLS {
-            self.unsupported
-                .mark(&format!("#{} with fewer than 10 cells", line.command));
-            return None;
-        }
-        let signed = total_cells % SIGNED_NUMBER_CELLS == 0;
-        let (cells_per_frame, padding, extra_digit) = if signed {
-            let padding = match line.int(14) {
-                1 => NumberPadding::Zero,
-                2 => NumberPadding::FillerCell,
-                _ => NumberPadding::Blank,
-            };
-            (SIGNED_NUMBER_CELLS, padding, 1)
-        } else if total_cells % DIGIT_CELLS == 0 {
-            (DIGIT_CELLS, NumberPadding::Blank, 0)
-        } else {
-            (DIGIT_WITH_FILLER_CELLS, NumberPadding::FillerCell, 0)
-        };
-        let align = match line.int(12) {
-            1 => NumberAlign::Left,
-            2 => NumberAlign::Center,
-            _ => NumberAlign::Right,
-        };
-        Some(NumberElement {
-            element: Element {
-                source,
-                ..Element::default()
-            },
-            value_id: line.int(11),
-            align,
-            digits: u32::try_from(line.int(13) + extra_digit).unwrap_or(0),
-            padding,
-            signed,
-            cells_per_frame: cells_per_frame as u32,
-            space_px: line.int(15),
-        })
+        parse_number(line, source, &mut self.unsupported)
     }
 
     fn add_number(&mut self, line: &Line) {
@@ -406,6 +389,33 @@ impl Assembler<'_> {
             Some(number) => self.push_object(SelectObject::Number(number)),
             None => self.current = None,
         }
+    }
+
+    /// 열 순서: `#SRC_BARGRAPH, (NULL), gr, x, y, w, h, div_x, div_y, cycle, timer, type, muki`.
+    /// 값 번호는 `type + 100`이다(beatoraja `LR2SkinCSVLoader` SRC_BARGRAPH).
+    /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2SkinCSVLoader.java
+    fn add_bar_graph(&mut self, line: &Line) {
+        if line.int(2) >= SYSTEM_IMAGE_BASE {
+            self.unsupported.mark("#SRC_BARGRAPH with a system image");
+            self.current = None;
+            return;
+        }
+        let Some(source) = self.source(line) else {
+            self.current = None;
+            return;
+        };
+        self.push_object(SelectObject::BarGraph(BarGraph {
+            element: Element {
+                source,
+                ..Element::default()
+            },
+            value_id: line.int(11) + BAR_GRAPH_VALUE_ID_BASE,
+            direction: if line.int(12) == 1 {
+                BarGraphDirection::Down
+            } else {
+                BarGraphDirection::Right
+            },
+        }));
     }
 
     /// 열 순서: `#SRC_TEXT, (NULL), font, st, align, edit, panel`. 입력 칸(edit)은 지원하지 않는다.
@@ -434,7 +444,8 @@ impl Assembler<'_> {
         let keyframe = parse_destination(line);
         let keyframes = match (line.command.as_str(), &mut self.objects[index]) {
             ("DST_IMAGE", SelectObject::Image(element))
-            | ("DST_NUMBER", SelectObject::Number(NumberElement { element, .. })) => {
+            | ("DST_NUMBER", SelectObject::Number(NumberElement { element, .. }))
+            | ("DST_BARGRAPH", SelectObject::BarGraph(BarGraph { element, .. })) => {
                 &mut element.keyframes
             }
             ("DST_TEXT", SelectObject::Text(text)) => &mut text.track.keyframes,
@@ -611,6 +622,10 @@ impl Assembler<'_> {
                 }
                 SelectObject::Number(number) => {
                     finalize_number(number, ops).map(SelectObject::Number)
+                }
+                SelectObject::BarGraph(mut graph) => {
+                    graph.element = finalize_element(graph.element, ops)?;
+                    Some(SelectObject::BarGraph(graph))
                 }
                 SelectObject::Text(text) => finalize_text(text, ops).map(SelectObject::Text),
                 SelectObject::Bars => Some(SelectObject::Bars),

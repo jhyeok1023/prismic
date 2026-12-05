@@ -118,7 +118,6 @@ const SKIN_JUDGMENT_ORDER: [Judgment; Judgment::COUNT] = [
 const DJ_LEVEL_COUNT: i32 = 8;
 const RATE_BASIS_POINTS: u64 = 10_000;
 pub(crate) const BASIS_POINTS_PER_PERCENT: u64 = 100;
-const GAUGE_TENTHS_PER_PERCENT: f64 = 10.0;
 
 /// 곡 하나의 플레이 결과.
 #[derive(Debug, Clone)]
@@ -295,16 +294,8 @@ impl PlayResult {
         rate_basis_points(self.score.ex_score(), self.max_ex_score())
     }
 
-    /// beatoraja는 0보다 크고 0.1 미만이면 소수점 아래를 1로 보여준다(0.0%로 보이지 않게).
-    /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/property/IntegerPropertyFactory.java
     fn gauge_after_dot(&self) -> i32 {
-        let tenths = self.gauge_percent * GAUGE_TENTHS_PER_PERCENT;
-        let tenths = if tenths > 0.0 && tenths < 1.0 {
-            1.0
-        } else {
-            tenths
-        };
-        (tenths as i32) % 10
+        prismic_render::gauge_after_dot(self.gauge_percent)
     }
 }
 

@@ -12,6 +12,7 @@ use crate::layout::{
     ImageSize, NoteLayout, NoteProgress, Sprite, SpriteBlend, SpriteInstance, SpriteList,
     image_sizes,
 };
+use crate::select_draw::NumberDraw;
 use crate::skin_state::{SkinClock, SkinState};
 
 /// DST `center` 번호별 회전 중심(가로 비율, 위에서 잰 세로 비율). beatoraja `CENTERX`/`CENTERY`는
@@ -259,6 +260,18 @@ impl Animated {
         alpha: f32,
         out: &mut SpriteList,
     ) {
+        self.push_uv(placement, rect_px, self.sprite.cell_uv(cell), alpha, out);
+    }
+
+    /// `uv`는 `[u0, v0, u1, v1]`이고 `v0`이 DST 위쪽에 붙는다. `v0 > v1`이면 위아래가 뒤집힌다.
+    pub(crate) fn push_uv(
+        &self,
+        placement: &Placement,
+        rect_px: [f32; 4],
+        uv: [f32; 4],
+        alpha: f32,
+        out: &mut SpriteList,
+    ) {
         if alpha <= 0.0 {
             return;
         }
@@ -270,7 +283,7 @@ impl Animated {
             self.motion.blend,
             SpriteInstance {
                 dst_px: rect_px,
-                uv: self.sprite.cell_uv(cell),
+                uv,
                 color: [
                     placement.color[0],
                     placement.color[1],
@@ -611,6 +624,7 @@ enum DrawObject {
     Image(Animated),
     Notes,
     Gauge(Box<GaugeDraw>),
+    Number(NumberDraw),
     NowJudge(Box<NowJudgeDraw>),
     /// DST의 위치·크기·색만 쓴다. BGA에 회전이나 가산 합성을 거는 LR2 스킨은 찾지 못해서 지원하지 않는다.
     Bga(Motion),
@@ -651,6 +665,9 @@ impl SkinRenderer {
                     SkinObject::Notes => Some(DrawObject::Notes),
                     SkinObject::GrooveGauge(gauge) => GaugeDraw::new(gauge, &sizes)
                         .map(|gauge| DrawObject::Gauge(Box::new(gauge))),
+                    SkinObject::Number(number) => {
+                        NumberDraw::new(number, &sizes).map(DrawObject::Number)
+                    }
                     SkinObject::NowJudge(now_judge) => Some(DrawObject::NowJudge(Box::new(
                         NowJudgeDraw::new(now_judge, &sizes),
                     ))),
@@ -696,6 +713,15 @@ impl SkinRenderer {
             match &mut self.objects[index] {
                 DrawObject::Image(animated) => animated.draw_image(state, now_ns, out),
                 DrawObject::Gauge(gauge) => gauge.draw(state, now_ns, out),
+                DrawObject::Number(number) => {
+                    number.draw(
+                        state,
+                        now_ns,
+                        state.number(number.value_id()),
+                        [0.0; 2],
+                        out,
+                    );
+                }
                 DrawObject::NowJudge(now_judge) => now_judge.draw(state, now_ns, out),
                 DrawObject::Bga(motion) => {
                     if let (Some(bga), Some(placement)) = (objects.bga, motion.place(state, now_ns))

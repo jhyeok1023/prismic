@@ -1,7 +1,8 @@
 use prismic_bms::{BgaEvent, BgaImageId, BgaLayer, Lane, Note, NoteKind, TimingSegment};
 use prismic_skin::{
     BgaArea, ComboNumber, Destination, Element, GrooveGauge, LaneSprites, NowJudge, NumberAlign,
-    PlaySkin, SceneTimes, SkinHeader, SkinImage, SkinObject, SkinResolution, Source,
+    NumberElement, NumberPadding, PlaySkin, SceneTimes, SkinHeader, SkinImage, SkinObject,
+    SkinResolution, Source,
 };
 
 use super::*;
@@ -925,10 +926,80 @@ fn video_shows_only_frames_of_its_current_segment_until_it_ends() {
     assert_eq!(draw_bga(&mut bga, 3000), [BLACK_FILL]);
 }
 
+fn gauge_number(value_id: i32, digits: u32, x: i32) -> SkinObject {
+    SkinObject::Number(NumberElement {
+        element: Element {
+            source: Source {
+                w: 100,
+                div_x: 10,
+                ..source(0)
+            },
+            keyframes: vec![keyframe(0, x)],
+            draw_ops: Vec::new(),
+        },
+        value_id,
+        align: NumberAlign::Right,
+        digits,
+        padding: NumberPadding::Blank,
+        signed: false,
+        cells_per_frame: 10,
+        space_px: 0,
+    })
+}
+
+#[test]
+fn play_numbers_show_gauge_integer_and_first_decimal_only() {
+    const NUMBER_GROOVEGAUGE: i32 = 107;
+    const NUMBER_GROOVEGAUGE_AFTERDOT: i32 = 407;
+    const NUMBER_SCORE: i32 = 101;
+    let skin = PlaySkin {
+        objects: vec![
+            gauge_number(NUMBER_GROOVEGAUGE, 3, 0),
+            gauge_number(NUMBER_GROOVEGAUGE_AFTERDOT, 1, 100),
+            gauge_number(NUMBER_SCORE, 4, 200),
+        ],
+        ..skin()
+    };
+    let mut renderer = SkinRenderer::new(&skin, 1.0, Vec::new());
+    let mut state = skin_state();
+    state.set_gauge_percent(73.46);
+    let drawn: Vec<(f32, f32)> = draw_skin(&mut renderer, &state, 0)
+        .iter()
+        .map(|sprite| (sprite.dst_px[0], sprite.uv[0]))
+        .collect();
+    // "73" 오른쪽 정렬(첫 칸 빔), ".4", 점수는 값이 없어 그리지 않는다.
+    assert_eq!(drawn, [(10.0, 0.7), (20.0, 0.3), (100.0, 0.4)]);
+}
+
+#[test]
+fn gauge_full_op_is_true_only_at_max() {
+    const GAUGE_1P_100: i32 = 240;
+    let element = Element {
+        source: source(0),
+        keyframes: vec![keyframe(0, 0)],
+        draw_ops: vec![GAUGE_1P_100],
+    };
+    let mut renderer = SkinRenderer::new(&image_skin(element), 1.0, Vec::new());
+    let mut state = skin_state();
+    state.set_gauge_percent(99.9);
+    assert!(draw_skin(&mut renderer, &state, 0).is_empty());
+    state.set_gauge_percent(100.0);
+    assert_eq!(draw_skin(&mut renderer, &state, 0).len(), 1);
+}
+
+#[test]
+fn gauge_after_dot_shows_one_for_tiny_positive_values() {
+    assert_eq!(gauge_after_dot(0.0), 0);
+    assert_eq!(gauge_after_dot(0.05), 1);
+    assert_eq!(gauge_after_dot(73.46), 4);
+    assert_eq!(gauge_after_dot(100.0), 0);
+}
+
 mod select {
     use prismic_skin::{
-        BAR_BODY_SONG, BAR_TITLE_SONG, BarSkin, BarSlot, Element, NumberAlign, NumberElement,
-        NumberPadding, SelectObject, SelectSkin, TextAlign, TextElement, Track,
+        BAR_BODY_SONG, BAR_TITLE_SONG, BarGraph, BarGraphDirection, BarSkin, BarSlot, Element,
+        NumberAlign, NumberElement, NumberPadding, SelectObject, SelectSkin, TextAlign,
+        TextElement, Track,
     };
 
     use super::*;
@@ -999,6 +1070,95 @@ mod select {
         fn text(&self, _id: i32) -> &str {
             ""
         }
+
+        fn rate(&self, _id: i32) -> f32 {
+            0.0
+        }
+    }
+
+    /// 곡 바 없이 막대 값 하나만 있는 화면.
+    struct Rate(f32);
+
+    const RATE_EXSCORE: i32 = 147;
+
+    impl SelectSource for Rate {
+        fn bar_count(&self) -> usize {
+            0
+        }
+
+        fn bar(&self, _index: usize) -> BarInfo<'_> {
+            BarInfo {
+                kind: BarKind::Song,
+                title: "",
+                level: None,
+                difficulty: 0,
+                lamp: 0,
+            }
+        }
+
+        fn selected_bar(&self) -> usize {
+            0
+        }
+
+        fn op(&self, _id: i32) -> bool {
+            false
+        }
+
+        fn number(&self, _id: i32) -> Option<i32> {
+            None
+        }
+
+        fn text(&self, _id: i32) -> &str {
+            ""
+        }
+
+        fn rate(&self, id: i32) -> f32 {
+            if id == RATE_EXSCORE { self.0 } else { 0.0 }
+        }
+    }
+
+    fn draw_bar_graph(direction: BarGraphDirection, rate: f32) -> Vec<SpriteInstance> {
+        let mut skin = select_skin();
+        skin.objects = vec![SelectObject::BarGraph(BarGraph {
+            element: Element {
+                source: source(0),
+                keyframes: vec![at(0, 10, 20, 40, 10)],
+                draw_ops: Vec::new(),
+            },
+            value_id: RATE_EXSCORE,
+            direction,
+        })];
+        let renderer = SelectRenderer::new(&skin, &[]);
+        let state = SelectState::new(0, 0);
+        let mut sprites = SpriteList::with_capacity(8);
+        renderer.draw(
+            &state,
+            &Rate(rate),
+            &mut FakeFont::default(),
+            ms(10),
+            &mut sprites,
+        );
+        sprites.instances().to_vec()
+    }
+
+    #[test]
+    fn bar_graph_cuts_source_and_destination_by_rate() {
+        // SRC는 100px 이미지의 (0, 0, 20, 10)이다.
+        let right = draw_bar_graph(BarGraphDirection::Right, 0.5);
+        assert_eq!(right.len(), 1);
+        assert_eq!(right[0].dst_px, [10.0, 20.0, 20.0, 10.0]);
+        assert_eq!(right[0].uv, [0.0, 0.0, 0.1, 0.1]);
+
+        // 아래 방향은 beatoraja처럼 SRC 아래쪽 절반을 뒤집어 DST 위쪽부터 붙인다.
+        let down = draw_bar_graph(BarGraphDirection::Down, 0.5);
+        assert_eq!(down[0].dst_px, [10.0, 20.0, 40.0, 5.0]);
+        assert_eq!(down[0].uv, [0.0, 0.1, 0.2, 0.05]);
+
+        assert!(draw_bar_graph(BarGraphDirection::Right, 0.0).is_empty());
+        assert_eq!(
+            draw_bar_graph(BarGraphDirection::Right, 2.0)[0].dst_px,
+            [10.0, 20.0, 40.0, 10.0]
+        );
     }
 
     /// 글자마다 폭 10px로 그리고, 그린 글자와 자리를 기록한다.

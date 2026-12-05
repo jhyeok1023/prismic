@@ -468,6 +468,33 @@ fn bga_area_keeps_draw_order_and_ignores_destination_time() {
 }
 
 #[test]
+fn play_numbers_keep_value_id_cells_and_gauge_full_op() {
+    let skin = TempSkin::new();
+    skin.write_cim("num.cim", 100, 10);
+    let loaded = skin.load(&format!(
+        "{HEADER}#IMAGE,.\\LR2files\\Theme\\T\\num.cim\n\
+         #SRC_NUMBER,0,0,0,0,100,10,10,1,0,0,107,0,3\n\
+         #DST_NUMBER,0,0,10,20,10,10,0,255,255,255,255,0,0,0,0,0,0,240,0,0\n\
+         #SRC_NUMBER,0,0,0,0,100,10,10,1,0,0,407,0,1\n\
+         #DST_NUMBER,0,0,40,20,10,10,0,255,255,255,255\n"
+    ));
+    let numbers: Vec<(i32, u32, i32, &[i32])> = loaded
+        .objects
+        .iter()
+        .filter_map(|object| match object {
+            SkinObject::Number(number) => Some((
+                number.value_id,
+                number.digits,
+                number.element.keyframes[0].x,
+                number.element.draw_ops.as_slice(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(numbers, [(107, 3, 10, &[240][..]), (407, 1, 40, &[][..])]);
+}
+
+#[test]
 fn non_play_skin_is_rejected() {
     let skin = TempSkin::new();
     let path = skin.write("select.lr2skin", b"#INFORMATION,5,Select,maker\n");
@@ -561,6 +588,42 @@ fn select_skin_keeps_non_custom_ops_for_runtime_and_drops_false_custom_ones() {
         panic!("{:?}", select.objects);
     };
     assert_eq!(element.draw_ops, [2, -151]);
+}
+
+#[test]
+fn select_bar_graph_adds_100_to_type_and_reads_direction() {
+    let skin = TempSkin::new();
+    skin.write_cim("bar.cim", 812, 100);
+    let text = format!(
+        "{SELECT_HEADER}#IMAGE,.\\LR2files\\Theme\\T\\bar.cim\n\
+         #SRC_BARGRAPH,0,0,0,0,812,23,1,1,0,0,47,0\n\
+         #DST_BARGRAPH,0,0,85,999,812,23,0,255,255,255,255,2,0,0,0,150,0,200,0,0\n\
+         #SRC_BARGRAPH,0,0,0,23,10,50,1,1,0,0,3,1\n\
+         #DST_BARGRAPH,0,0,0,0,10,50,0,255,255,255,255\n\
+         #SRC_BARGRAPH,0,100,0,0,10,10,1,1,0,0,47,0\n\
+         #DST_BARGRAPH,0,0,0,0,10,10,0,255,255,255,255\n"
+    );
+    let select = load_select(&skin, &text);
+    let graphs: Vec<(i32, BarGraphDirection, &[i32])> = select
+        .objects
+        .iter()
+        .filter_map(|object| match object {
+            SelectObject::BarGraph(graph) => Some((
+                graph.value_id,
+                graph.direction,
+                graph.element.draw_ops.as_slice(),
+            )),
+            _ => None,
+        })
+        .collect();
+    // 시스템 이미지(gr 100)를 쓰는 막대는 버린다.
+    assert_eq!(
+        graphs,
+        [
+            (147, BarGraphDirection::Right, &[200][..]),
+            (103, BarGraphDirection::Down, &[][..])
+        ]
+    );
 }
 
 #[test]

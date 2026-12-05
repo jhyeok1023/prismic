@@ -69,6 +69,8 @@ mod property {
     pub const NUMBER_SCORE_RATE_AFTERDOT: i32 = 103;
     /// 110~114 = PGREAT, GREAT, GOOD, BAD, POOR.
     pub const NUMBER_PERFECT: i32 = 110;
+    /// 선택한 곡의 최고 EX 점수 ÷ 최대 EX 점수(`#SRC_BARGRAPH` 종류 47).
+    pub const RATE_EXSCORE: i32 = 147;
     pub const NUMBER_POOR: i32 = 114;
 
     pub const STRING_TITLE: i32 = 10;
@@ -511,6 +513,10 @@ pub(crate) trait ScreenValues {
     fn op(&self, id: i32, presence: SystemPresence) -> bool;
     fn number(&self, id: i32) -> Option<i32>;
     fn text(&self, id: i32) -> &str;
+    /// 0~1. beatoraja는 곡 선택 밖에서 선택한 곡의 점수 막대를 0으로 둔다.
+    fn rate(&self, _id: i32) -> f32 {
+        0.0
+    }
 }
 
 struct SourceWithPresence<'a> {
@@ -541,6 +547,10 @@ impl SelectSource for SourceWithPresence<'_> {
 
     fn text(&self, id: i32) -> &str {
         self.values.text(id)
+    }
+
+    fn rate(&self, id: i32) -> f32 {
+        self.values.rate(id)
     }
 }
 
@@ -667,6 +677,20 @@ impl ScreenValues for SelectView<'_> {
                 Some(chart.initial_bpm.round() as i32)
             }
             _ => None,
+        }
+    }
+
+    /// beatoraja `FloatPropertyFactory.createSelectedScoreRate`: 기록이 없으면 0이다.
+    /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/property/FloatPropertyFactory.java
+    fn rate(&self, id: i32) -> f32 {
+        use property::*;
+        let Some(best) = self.chart().and_then(|chart| self.best_of(chart)) else {
+            return 0.0;
+        };
+        let max_ex_score = best.note_count * 2;
+        match id {
+            RATE_EXSCORE if max_ex_score > 0 => best.ex_score as f32 / max_ex_score as f32,
+            _ => 0.0,
         }
     }
 
@@ -916,11 +940,13 @@ mod tests {
         assert_eq!(played.number(NUMBER_MISSCOUNT), Some(3));
         assert_eq!(played.number(NUMBER_PLAYCOUNT), Some(4));
         assert_eq!(played.number(NUMBER_PERFECT + 2), Some(2));
+        assert_eq!(played.rate(RATE_EXSCORE), 0.75);
 
         let unplayed = view(&songs, 1, &best_records);
         assert!(unplayed.op(OPTION_SELECT_BAR_NOT_PLAYED, presence));
         assert!(!(OPTION_1P_AAA..=OPTION_1P_F).any(|id| unplayed.op(id, presence)));
         assert_eq!(unplayed.number(NUMBER_SCORE), None);
         assert_eq!(unplayed.number(NUMBER_PERFECT), Some(0));
+        assert_eq!(unplayed.rate(RATE_EXSCORE), 0.0);
     }
 }

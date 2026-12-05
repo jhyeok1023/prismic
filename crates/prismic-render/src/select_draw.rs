@@ -6,8 +6,8 @@
 
 use prismic_skin::{
     BAR_BODY_FOLDER, BAR_BODY_KIND_COUNT, BAR_BODY_SONG, BAR_LEVEL_KIND_COUNT, BAR_TITLE_FOLDER,
-    BAR_TITLE_NORMAL, BAR_TITLE_SONG, Element, Lr2Font, NumberAlign, NumberElement, NumberPadding,
-    SelectObject, SelectSkin, TextAlign, TextElement, Track,
+    BAR_TITLE_NORMAL, BAR_TITLE_SONG, BarGraph, BarGraphDirection, Element, Lr2Font, NumberAlign,
+    NumberElement, NumberPadding, SelectObject, SelectSkin, TextAlign, TextElement, Track,
 };
 
 use crate::layout::{ImageSize, SpriteInstance, SpriteList, image_sizes};
@@ -61,6 +61,8 @@ pub trait SelectSource {
     fn number(&self, id: i32) -> Option<i32>;
     /// 값이 없으면 빈 문자열(그리지 않는다).
     fn text(&self, id: i32) -> &str;
+    /// 막대 그래프 값(beatoraja `SkinProperty.RATE_*`). 0~1이고 모르는 값은 0이다.
+    fn rate(&self, id: i32) -> f32;
 }
 
 /// LR2 폰트가 없거나 폰트에 없는 글자를 그리는 시스템 폰트.
@@ -157,7 +159,7 @@ impl SkinClock for Clock<'_> {
 }
 
 #[derive(Debug, Clone)]
-struct NumberDraw {
+pub(crate) struct NumberDraw {
     animated: Animated,
     value_id: i32,
     align: NumberAlign,
@@ -169,7 +171,7 @@ struct NumberDraw {
 }
 
 impl NumberDraw {
-    fn new(number: &NumberElement, sizes: &[ImageSize]) -> Option<Self> {
+    pub(crate) fn new(number: &NumberElement, sizes: &[ImageSize]) -> Option<Self> {
         Some(Self {
             animated: Animated::new(&number.element, sizes)?,
             value_id: number.value_id,
@@ -182,8 +184,12 @@ impl NumberDraw {
         })
     }
 
+    pub(crate) fn value_id(&self) -> i32 {
+        self.value_id
+    }
+
     /// `offset_px`는 DST 좌표에 더할 값(바 부품이면 바 본문의 왼쪽 위).
-    fn draw(
+    pub(crate) fn draw(
         &self,
         clock: &dyn SkinClock,
         now_ns: i64,
@@ -413,9 +419,50 @@ fn system_px_size(height_px: f32) -> u16 {
 }
 
 #[derive(Debug, Clone)]
+struct BarGraphDraw {
+    animated: Animated,
+    value_id: i32,
+    direction: BarGraphDirection,
+}
+
+impl BarGraphDraw {
+    fn new(graph: &BarGraph, map: &ImageMap, sizes: &[ImageSize]) -> Option<Self> {
+        Some(Self {
+            animated: Animated::new(&map.element(&graph.element), sizes)?,
+            value_id: graph.value_id,
+            direction: graph.direction,
+        })
+    }
+
+    /// beatoraja `SkinGraph.draw`처럼 SRC 칸과 DST를 값만큼 잘라 그린다. 아래 방향은 beatoraja가 DST 높이를
+    /// 음수로 바꿔 그리므로 SRC 칸의 아래쪽이 위아래가 뒤집혀 DST 위쪽부터 붙는다. 그 결과를 그대로 따른다.
+    fn draw(&self, clock: &dyn SkinClock, now_ns: i64, rate: f32, out: &mut SpriteList) {
+        let rate = rate.clamp(0.0, 1.0);
+        if rate <= 0.0 {
+            return;
+        }
+        let Some(placement) = self.animated.place(clock, now_ns) else {
+            return;
+        };
+        let cell = self
+            .animated
+            .source_frame(clock, now_ns, self.animated.sprite.cell_count());
+        let [u0, v0, u1, v1] = self.animated.sprite.cell_uv(cell);
+        let [x, y, w, h] = placement.rect_px;
+        let (rect_px, uv) = match self.direction {
+            BarGraphDirection::Right => ([x, y, w * rate, h], [u0, v0, u0 + (u1 - u0) * rate, v1]),
+            BarGraphDirection::Down => ([x, y, w, h * rate], [u0, v1, u1, v1 - (v1 - v0) * rate]),
+        };
+        self.animated
+            .push_uv(&placement, rect_px, uv, placement.color[3], out);
+    }
+}
+
+#[derive(Debug, Clone)]
 enum DrawObject {
     Image(Animated),
     Number(NumberDraw),
+    BarGraph(BarGraphDraw),
     Text(TextDraw),
     Bars,
 }
@@ -710,6 +757,9 @@ impl SelectRenderer {
                 SelectObject::Number(number) => {
                     NumberDraw::new(&map.number(number), &sizes).map(DrawObject::Number)
                 }
+                SelectObject::BarGraph(graph) => {
+                    BarGraphDraw::new(graph, &map, &sizes).map(DrawObject::BarGraph)
+                }
                 SelectObject::Text(text) => TextDraw::new(text, &skin.fonts).map(DrawObject::Text),
                 SelectObject::Bars => Some(DrawObject::Bars),
             })
@@ -746,6 +796,9 @@ impl SelectRenderer {
                         [0.0; 2],
                         out,
                     );
+                }
+                DrawObject::BarGraph(graph) => {
+                    graph.draw(&clock, now_ns, source.rate(graph.value_id), out);
                 }
                 DrawObject::Text(text) => {
                     if let Some(placement) = text.motion.place(&clock, now_ns) {

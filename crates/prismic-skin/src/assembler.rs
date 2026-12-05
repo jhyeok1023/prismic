@@ -5,12 +5,18 @@ use std::path::PathBuf;
 
 use crate::condition::OpTable;
 use crate::csv::Line;
-use crate::element::{Destination, Source, parse_source};
+use crate::element::{Destination, Element, Source, parse_source};
 use crate::image::{SkinImage, load_image};
 use crate::path::PathResolver;
+use crate::play::NumberAlign;
+use crate::select::{NumberElement, NumberPadding};
 
 /// LR2 시스템 이미지(`gr` 100 이상: STAGEFILE, BANNER 등)의 시작 번호.
 pub(crate) const SYSTEM_IMAGE_BASE: i32 = 100;
+
+const SIGNED_NUMBER_CELLS: i32 = 24;
+const DIGIT_CELLS: i32 = 10;
+const DIGIT_WITH_FILLER_CELLS: i32 = 11;
 
 /// beatoraja가 `#IMAGE`를 동영상으로 여는 확장자(`VideoFormat.getAllExtensions`).
 /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/video/VideoFormat.java
@@ -176,4 +182,49 @@ pub(crate) fn finalize_draw_ops(
         }
     }
     Some(draw_ops)
+}
+
+/// `#SRC_NUMBER`류 줄을 숫자로 읽는다. `source`는 그 줄의 SRC다.
+/// 열 순서: `#SRC_NUMBER, (NULL), gr, x, y, w, h, div_x, div_y, cycle, timer, num, align, keta, zeropadding, space`.
+pub(crate) fn parse_number(
+    line: &Line,
+    source: Source,
+    unsupported: &mut Unsupported,
+) -> Option<NumberElement> {
+    let total_cells = source.div_x * source.div_y;
+    if total_cells < DIGIT_CELLS {
+        unsupported.mark(&format!("#{} with fewer than 10 cells", line.command));
+        return None;
+    }
+    let signed = total_cells % SIGNED_NUMBER_CELLS == 0;
+    let (cells_per_frame, padding, extra_digit) = if signed {
+        let padding = match line.int(14) {
+            1 => NumberPadding::Zero,
+            2 => NumberPadding::FillerCell,
+            _ => NumberPadding::Blank,
+        };
+        (SIGNED_NUMBER_CELLS, padding, 1)
+    } else if total_cells % DIGIT_CELLS == 0 {
+        (DIGIT_CELLS, NumberPadding::Blank, 0)
+    } else {
+        (DIGIT_WITH_FILLER_CELLS, NumberPadding::FillerCell, 0)
+    };
+    let align = match line.int(12) {
+        1 => NumberAlign::Left,
+        2 => NumberAlign::Center,
+        _ => NumberAlign::Right,
+    };
+    Some(NumberElement {
+        element: Element {
+            source,
+            ..Element::default()
+        },
+        value_id: line.int(11),
+        align,
+        digits: u32::try_from(line.int(13) + extra_digit).unwrap_or(0),
+        padding,
+        signed,
+        cells_per_frame: cells_per_frame as u32,
+        space_px: line.int(15),
+    })
 }
