@@ -111,6 +111,7 @@ fn entry(path: &str, title: &str, difficulty: Difficulty, level: u8) -> ChartEnt
         initial_bpm: 120.0,
         stage_file: None,
         banner: None,
+        preview: None,
         sha256: [0; 32],
     }
 }

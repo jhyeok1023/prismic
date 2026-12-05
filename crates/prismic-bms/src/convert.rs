@@ -233,6 +233,7 @@ pub(crate) fn meta_of(raw: &RawChart, initial_bpm: f64) -> ChartMeta {
         initial_bpm,
         stage_file: file_path(raw.stage_file.as_deref()),
         banner: file_path(raw.banner.as_deref()),
+        preview: file_path(raw.preview.as_deref()),
         sha256: [0; 32],
     }
 }

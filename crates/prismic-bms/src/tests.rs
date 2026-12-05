@@ -355,6 +355,13 @@ fn header_reads_metadata_without_notes() {
 }
 
 #[test]
+fn header_reads_preview() {
+    let source = "#PREVIEW preview.ogg\n#00111:01\n";
+    let meta = chart_header(source.as_bytes(), 0).unwrap();
+    assert_eq!(meta.preview, Some(std::path::PathBuf::from("preview.ogg")));
+}
+
+#[test]
 fn empty_stagefile_and_banner_are_none() {
     let source = "#STAGEFILE \n#BANNER\n#00111:01\n";
     let meta = chart_header(source.as_bytes(), 0).unwrap();

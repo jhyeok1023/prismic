@@ -868,6 +868,7 @@ mod tests {
                 initial_bpm: 120.0,
                 stage_file: None,
                 banner: None,
+                preview: None,
                 sha256,
             }],
         }

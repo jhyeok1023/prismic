@@ -125,6 +125,8 @@ pub struct ChartMeta {
     pub initial_bpm: f64,
     pub stage_file: Option<PathBuf>,
     pub banner: Option<PathBuf>,
+    /// `#PREVIEW`. 곡 선택 미리듣기 오디오 파일.
+    pub preview: Option<PathBuf>,
     /// 차트 파일 바이트 전체의 SHA-256. 플레이 기록의 차트 키다.
     pub sha256: [u8; 32],
 }

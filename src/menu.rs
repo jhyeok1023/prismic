@@ -173,6 +173,22 @@ impl Select {
         self.songs.get(self.song)?.charts.get(self.chart)
     }
 
+    /// 위·아래로 한 칸 옮겼을 때 고르게 될 차트. 곡이 하나뿐이면 비어 있다.
+    pub(crate) fn neighbor_charts(&self) -> impl Iterator<Item = &ChartEntry> {
+        let count = self.songs.len();
+        // 곡이 둘이면 위·아래가 같은 곡이라 하나만 낸다.
+        let neighbor_count = count.saturating_sub(1).min(2);
+        let previous = (self.song + count.max(1) - 1) % count.max(1);
+        let next = (self.song + 1) % count.max(1);
+        [previous, next]
+            .into_iter()
+            .take(neighbor_count)
+            .map(|index| {
+                let song = &self.songs[index];
+                &song.charts[select_skin::preferred_chart(song, self.preferred)]
+            })
+    }
+
     pub(crate) fn view<'a>(&'a self, best_records: &'a BestRecords) -> SelectView<'a> {
         SelectView {
             songs: &self.songs,
@@ -452,6 +468,7 @@ mod tests {
                     initial_bpm: 120.0,
                     stage_file: None,
                     banner: None,
+                    preview: None,
                     sha256: [0; 32],
                 })
                 .collect(),
@@ -465,6 +482,31 @@ mod tests {
         assert_eq!(select.song, 2);
         select.move_song(true);
         assert_eq!(select.song, 0);
+    }
+
+    #[test]
+    fn neighbors_are_the_songs_above_and_below_without_repeats() {
+        let neighbor_count = |song_count| {
+            Select::new(vec![song(&[Difficulty::Hyper]); song_count])
+                .neighbor_charts()
+                .count()
+        };
+        assert_eq!(neighbor_count(0), 0);
+        assert_eq!(neighbor_count(1), 0);
+        assert_eq!(neighbor_count(2), 1);
+        assert_eq!(neighbor_count(5), 2);
+
+        use Difficulty::*;
+        let select = Select::new(vec![
+            song(&[Hyper]),
+            song(&[Normal, Another]),
+            song(&[Beginner, Hyper]),
+        ]);
+        let difficulties: Vec<_> = select
+            .neighbor_charts()
+            .map(|chart| chart.difficulty)
+            .collect();
+        assert_eq!(difficulties, vec![Hyper, Normal]);
     }
 
     #[test]

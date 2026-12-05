@@ -8,8 +8,7 @@ use crate::lex::{Line, LineKind};
 const OBJ_PAIR_LEN: usize = 2;
 const SUPPORTED_PLAYER: &str = "1";
 const SUPPORTED_LN_TYPE: &str = "1";
-const IGNORED_METADATA_HEADERS: &[&str] =
-    &["PREVIEW", "BACKBMP", "COMMENT", "MAKER", "EMAIL", "URL"];
+const IGNORED_METADATA_HEADERS: &[&str] = &["BACKBMP", "COMMENT", "MAKER", "EMAIL", "URL"];
 
 /// 마디 안의 위치. 기약분수로 저장해서 같은 위치는 항상 같은 값이 된다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -110,6 +109,7 @@ pub(crate) struct RawChart {
     pub(crate) bpm: Option<f64>,
     pub(crate) stage_file: Option<String>,
     pub(crate) banner: Option<String>,
+    pub(crate) preview: Option<String>,
     pub(crate) wav_paths: Vec<Option<String>>,
     pub(crate) bmp_paths: Vec<Option<String>>,
     pub(crate) bpm_defs: Vec<Option<f64>>,
@@ -284,6 +284,7 @@ impl Parser {
             "BPM" => chart.bpm = parse_positive(line_no, name, args).or(chart.bpm),
             "STAGEFILE" => chart.stage_file = Some(args.to_string()),
             "BANNER" => chart.banner = Some(args.to_string()),
+            "PREVIEW" => chart.preview = Some(args.to_string()),
             _ if self.header_only => {}
             "LNTYPE" => {
                 self.ln_type_supported = args == SUPPORTED_LN_TYPE;
@@ -560,7 +561,7 @@ mod tests {
     #[test]
     fn out_of_scope_items_are_counted_once() {
         let mut parser = Parser::new(RawChart::default(), false);
-        for line in lex("#00121:01\n#00221:01\n#VOLWAV 80\n#PREVIEW a.ogg\n") {
+        for line in lex("#00121:01\n#00221:01\n#VOLWAV 80\n#BACKBMP a.bmp\n") {
             if let LineKind::Header { name, args } = &line.kind {
                 parser.header(line.line_no, name, args);
             } else if let LineKind::Message {

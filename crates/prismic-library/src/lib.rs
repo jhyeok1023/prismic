@@ -26,6 +26,8 @@ pub struct ChartEntry {
     pub stage_file: Option<PathBuf>,
     /// `#BANNER`. `stage_file`과 같다.
     pub banner: Option<PathBuf>,
+    /// `#PREVIEW`. `stage_file`과 같다.
+    pub preview: Option<PathBuf>,
     /// 차트 파일의 SHA-256. 플레이 기록의 키다.
     pub sha256: [u8; 32],
 }
@@ -168,6 +170,7 @@ fn entry_of(path: &Path, meta: ChartMeta) -> ChartEntry {
         initial_bpm: meta.initial_bpm,
         stage_file: meta.stage_file,
         banner: meta.banner,
+        preview: meta.preview,
         sha256: meta.sha256,
     }
 }

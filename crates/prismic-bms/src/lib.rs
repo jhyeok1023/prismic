@@ -80,7 +80,12 @@ pub fn load_chart_header(path: &Path) -> Result<ChartMeta, LoadError> {
     let bytes = std::fs::read(path).map_err(LoadError::Io)?;
     let mut meta = chart_header(&bytes, rng::fresh_seed())?;
     if let Some(chart_dir) = path.parent() {
-        for path in meta.stage_file.iter_mut().chain(meta.banner.iter_mut()) {
+        for path in meta
+            .stage_file
+            .iter_mut()
+            .chain(meta.banner.iter_mut())
+            .chain(meta.preview.iter_mut())
+        {
             *path = chart_dir.join(&*path);
         }
     }
@@ -126,6 +131,7 @@ pub fn load_chart_file(path: &Path) -> Result<Chart, LoadError> {
         .chain(chart.bga_paths.iter_mut())
         .chain(chart.meta.stage_file.iter_mut())
         .chain(chart.meta.banner.iter_mut())
+        .chain(chart.meta.preview.iter_mut())
     {
         *path = chart_dir.join(&*path);
     }

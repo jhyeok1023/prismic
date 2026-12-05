@@ -16,6 +16,7 @@ use sdl3::keyboard::Keycode;
 
 use crate::menu::{self, Boot, Select, State, Ui};
 use crate::play::PlaySession;
+use crate::preview::SongPreview;
 use crate::result::{self, PlayResult};
 use crate::select_skin::{self, LoadedScreen, SkinImages, SkinnedScreen, SystemImagePaths};
 use crate::song_load::{SongLoad, SongRequest};
@@ -214,6 +215,7 @@ struct Menu {
     /// 곡 선택에 들어갈 때는 다 올라갔거나 `Unavailable`이다.
     select_screen: BackgroundScreen,
     decide: BackgroundScreen,
+    preview: SongPreview,
 }
 
 const PLAIN_UI: Ui = Ui {
@@ -268,6 +270,15 @@ impl Menu {
         true
     }
 
+    /// 고른 차트의 미리듣기를 튼다.
+    fn play_preview(&self) {
+        if let State::Select(select) = &self.state
+            && let Some(chart) = select.chart_entry()
+        {
+            self.preview.play(chart, select.neighbor_charts());
+        }
+    }
+
     fn draw_select(
         &mut self,
         best_records: &BestRecords,
@@ -298,6 +309,7 @@ impl Menu {
         if let (State::Select(select), Some(skinned)) = (&self.state, self.select_screen.ready()) {
             skinned.start(SystemImagePaths::of_chart(select.chart_entry()));
         }
+        self.play_preview();
     }
 }
 
@@ -481,6 +493,7 @@ impl App {
                 "decide",
                 select_skin::load_decide,
             ),
+            preview: SongPreview::start(&config.audio),
         };
         let app = Self {
             audio: config.audio.clone(),
@@ -579,6 +592,7 @@ impl App {
             skin_settings: self.play_skin.clone(),
         });
         let title = chart.title.clone();
+        menu.preview.stop();
         let decide = menu.start_decide();
         if let Some(text) = &mut self.text {
             text.mark_atlas_dirty();
@@ -645,6 +659,7 @@ impl App {
             None => PLAIN_UI,
         };
         menu.state = State::Select(select);
+        menu.play_preview();
         if let Some(text) = &mut self.text {
             text.mark_atlas_dirty();
         }
@@ -998,11 +1013,13 @@ impl App {
             }
             _ => {}
         }
-        if select.position() != before
-            && let Some(skinned) = menu.select_screen.ready()
-        {
+        if select.position() == before {
+            return;
+        }
+        if let Some(skinned) = menu.select_screen.ready() {
             skinned.on_selection_changed(SystemImagePaths::of_chart(select.chart_entry()));
         }
+        menu.play_preview();
     }
 }
 
