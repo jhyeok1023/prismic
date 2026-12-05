@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use prismic_gpu::{
     FrameStatus, GpuError, ImageRgba8, PresentMode, SpriteRenderer, TextureSetId, TextureUploader,
@@ -14,6 +14,8 @@ const WINDOW_TITLE: &str = "prismic";
 pub(crate) const UNSKINNED_COORDINATE_SIZE_PX: [u32; 2] = [1280, 720];
 /// 창이 최소화돼 swapchain 텍스처가 없을 때 바쁜 대기를 피하려고 쉬는 시간.
 const SKIPPED_FRAME_SLEEP: Duration = Duration::from_millis(10);
+/// 프레임 제한 대기에서 이만큼 남으면 sleep을 멈추고 바쁜 대기로 맞춘다. sleep이 늦게 깨는 오차보다 크게 둔다.
+const PACING_SPIN_MARGIN: Duration = Duration::from_millis(1);
 
 #[cfg(target_os = "linux")]
 const HINT_VIDEO_DRIVER: &str = "SDL_VIDEO_DRIVER";
@@ -32,6 +34,8 @@ pub(crate) struct WindowSettings {
     /// 창 모드일 때의 크기(논리 픽셀). 전체화면이면 쓰지 않는다.
     pub size_px: [u32; 2],
     pub present_mode: PresentMode,
+    /// 프레임 사이 최소 간격. `None`이면 제한하지 않는다.
+    pub min_frame_interval: Option<Duration>,
 }
 
 /// 창에 그리는 앱. 장면 전환과 텍스처 세트 관리는 앱이 맡는다.
@@ -140,6 +144,7 @@ pub(crate) fn run(
         empty_set,
     };
     let mut event_pump = sdl.event_pump().map_err(|error| error.to_string())?;
+    let mut pacer = settings.min_frame_interval.map(FramePacer::new);
 
     'frames: loop {
         for event in event_pump.poll_iter() {
@@ -153,6 +158,10 @@ pub(crate) fn run(
         }
         if !app.update(&mut gpu) {
             break;
+        }
+        // swapchain을 받기 전에 기다린다. 화면 시각은 `draw`에서 재므로 기다린 만큼 늦은 시각이 그대로 반영된다.
+        if let Some(pacer) = &mut pacer {
+            pacer.wait();
         }
         let set = app.texture_set().unwrap_or(gpu.empty_set);
         let Gpu {
@@ -170,11 +179,89 @@ pub(crate) fn run(
     Ok(())
 }
 
+/// 프레임 시작 간격을 `interval` 이상으로 벌린다.
+struct FramePacer {
+    interval: Duration,
+    next_frame_at: Option<Instant>,
+}
+
+impl FramePacer {
+    fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            next_frame_at: None,
+        }
+    }
+
+    fn wait(&mut self) {
+        if let Some(deadline) = self.next_frame_at {
+            wait_until(deadline);
+        }
+        let now = Instant::now();
+        self.next_frame_at = Some(next_frame_at(self.next_frame_at, now, self.interval));
+    }
+}
+
+/// 마감에 맞춰 시작했으면 마감 + 간격으로 이어 가서 평균 간격을 지킨다. 한 간격 넘게 늦었으면
+/// 지금부터 다시 센다. 밀린 프레임을 몰아서 그리지 않으려는 것이다.
+fn next_frame_at(previous: Option<Instant>, now: Instant, interval: Duration) -> Instant {
+    match previous {
+        Some(previous) if now < previous + interval => previous + interval,
+        _ => now + interval,
+    }
+}
+
+fn wait_until(deadline: Instant) {
+    let now = Instant::now();
+    if let Some(sleep) = deadline
+        .checked_duration_since(now)
+        .and_then(|remaining| remaining.checked_sub(PACING_SPIN_MARGIN))
+    {
+        std::thread::sleep(sleep);
+    }
+    while Instant::now() < deadline {
+        std::hint::spin_loop();
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn set_hint(name: &str, value: &str) -> Result<(), String> {
     if sdl3::hint::set(name, value) {
         Ok(())
     } else {
         Err(format!("failed to set hint {name}={value}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INTERVAL: Duration = Duration::from_millis(4);
+
+    #[test]
+    fn first_frame_starts_the_schedule() {
+        let now = Instant::now();
+        assert_eq!(next_frame_at(None, now, INTERVAL), now + INTERVAL);
+    }
+
+    #[test]
+    fn on_time_frames_keep_the_average_interval() {
+        let deadline = Instant::now();
+        let woke_late = deadline + Duration::from_micros(50);
+        assert_eq!(
+            next_frame_at(Some(deadline), woke_late, INTERVAL),
+            deadline + INTERVAL
+        );
+    }
+
+    #[test]
+    fn late_frames_restart_instead_of_catching_up() {
+        let deadline = Instant::now();
+        let late = deadline + INTERVAL * 3;
+        assert_eq!(
+            next_frame_at(Some(deadline), late, INTERVAL),
+            late + INTERVAL
+        );
     }
 }

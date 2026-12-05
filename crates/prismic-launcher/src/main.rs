@@ -11,7 +11,8 @@ use iced::widget::{
 };
 use iced::{Element, Font, Length, Size, Task};
 use prismic_config::{
-    Config, PresentModeSetting, QUANTUM_FRAME_CHOICES, Resolution, STANDARD_RESOLUTIONS, ScreenSkin,
+    Config, MAX_FPS_CHOICES, PresentModeSetting, QUANTUM_FRAME_CHOICES, Resolution,
+    STANDARD_RESOLUTIONS, ScreenSkin,
 };
 
 use skins::{Screen, SkinEntry};
@@ -104,6 +105,7 @@ enum Message {
     ResolutionSelected(Resolution),
     FullscreenToggled(bool),
     PresentModeSelected(PresentModeSetting),
+    MaxFpsSelected(MaxFpsChoice),
     QuantumSelected(QuantumChoice),
     DevicesListed(Result<Vec<DeviceChoice>, String>),
     DeviceSelected(DeviceChoice),
@@ -201,6 +203,7 @@ impl Launcher {
             Message::ResolutionSelected(resolution) => self.config.video.window_size = resolution,
             Message::FullscreenToggled(fullscreen) => self.config.video.fullscreen = fullscreen,
             Message::PresentModeSelected(mode) => self.config.video.present_mode = mode,
+            Message::MaxFpsSelected(MaxFpsChoice(max_fps)) => self.config.video.max_fps = max_fps,
             Message::QuantumSelected(QuantumChoice(frames)) => {
                 self.config.audio.quantum_frames = frames;
             }
@@ -557,6 +560,11 @@ impl Launcher {
         if !resolutions.contains(&video.window_size) {
             resolutions.push(video.window_size);
         }
+        let mut max_fps_choices: Vec<MaxFpsChoice> =
+            MAX_FPS_CHOICES.iter().copied().map(MaxFpsChoice).collect();
+        if !MAX_FPS_CHOICES.contains(&video.max_fps) {
+            max_fps_choices.push(MaxFpsChoice(video.max_fps));
+        }
         let resolution_label = if video.fullscreen {
             "창 크기 (전체화면에서는 모니터 해상도)"
         } else {
@@ -581,6 +589,15 @@ impl Launcher {
                     PresentModeSetting::ALL,
                     Some(video.present_mode),
                     Message::PresentModeSelected
+                )
+                .width(Length::Fill),
+            ),
+            labeled(
+                "프레임 제한",
+                pick_list(
+                    max_fps_choices,
+                    Some(MaxFpsChoice(video.max_fps)),
+                    Message::MaxFpsSelected
                 )
                 .width(Length::Fill),
             ),
@@ -780,6 +797,18 @@ impl fmt::Display for QuantumChoice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let duration_ms = f64::from(self.0) * 1000.0 / MIXER_SAMPLE_RATE_HZ;
         write!(f, "{} 프레임 ({duration_ms:.1} ms)", self.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MaxFpsChoice(u32);
+
+impl fmt::Display for MaxFpsChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            0 => f.write_str("제한 없음"),
+            max_fps => write!(f, "{max_fps} fps"),
+        }
     }
 }
 

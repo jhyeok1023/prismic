@@ -22,6 +22,9 @@ pub const STANDARD_RESOLUTIONS: &[Resolution] = &[
     Resolution::new(3840, 2160),
 ];
 
+/// 런처에서 고를 수 있는 프레임 제한(fps). 0은 제한 없음이다. 설정 파일에는 다른 값도 쓸 수 있다.
+pub const MAX_FPS_CHOICES: &[u32] = &[0, 60, 120, 144, 240, 360, 480, 1000];
+
 /// 고를 수 있는 오디오 한 사이클 길이(48kHz 프레임).
 pub const QUANTUM_FRAME_CHOICES: &[u32] = &[64, 128, 256, 512, 1024];
 
@@ -145,6 +148,8 @@ pub struct VideoConfig {
     pub window_size: Resolution,
     pub fullscreen: bool,
     pub present_mode: PresentModeSetting,
+    /// 초당 최대 프레임 수. 0이면 제한하지 않는다. 표시 방식과 상관없이 적용한다.
+    pub max_fps: u32,
 }
 
 impl Default for VideoConfig {
@@ -153,6 +158,7 @@ impl Default for VideoConfig {
             window_size: DEFAULT_RESOLUTION,
             fullscreen: false,
             present_mode: PresentModeSetting::default(),
+            max_fps: 0,
         }
     }
 }
@@ -324,6 +330,7 @@ mod tests {
         assert_eq!(config.video.window_size, Resolution::new(1280, 720));
         assert!(!config.video.fullscreen);
         assert_eq!(config.video.present_mode, PresentModeSetting::Vsync);
+        assert_eq!(config.video.max_fps, 0);
         assert_eq!(config.audio.quantum_frames, 128);
         assert!(STANDARD_RESOLUTIONS.contains(&config.video.window_size));
         assert!(QUANTUM_FRAME_CHOICES.contains(&config.audio.quantum_frames));
@@ -349,6 +356,7 @@ mod tests {
         config.video.window_size = Resolution::new(1920, 1080);
         config.video.fullscreen = true;
         config.video.present_mode = PresentModeSetting::Mailbox;
+        config.video.max_fps = 240;
         config.audio.quantum_frames = 256;
         config.audio.output_device = Some("alsa_output.usb".into());
 
@@ -361,7 +369,14 @@ mod tests {
         let config = parse("[video]\nfullscreen = true\n").unwrap();
         assert!(config.video.fullscreen);
         assert_eq!(config.video.window_size, DEFAULT_RESOLUTION);
+        assert_eq!(config.video.max_fps, 0);
         assert_eq!(config.audio, AudioConfig::default());
+    }
+
+    #[test]
+    fn max_fps_outside_the_launcher_choices_is_kept() {
+        let config = parse("[video]\nmax_fps = 165\n").unwrap();
+        assert_eq!(config.video.max_fps, 165);
     }
 
     #[test]

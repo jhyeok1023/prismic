@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use prismic_config::{Config, PresentModeSetting};
 use prismic_gpu::PresentMode;
@@ -114,6 +115,7 @@ fn window_settings(config: &Config, force_fullscreen: bool) -> WindowSettings {
             PresentModeSetting::Mailbox => PresentMode::Mailbox,
             PresentModeSetting::Immediate => PresentMode::Immediate,
         },
+        min_frame_interval: (video.max_fps > 0).then(|| Duration::from_secs(1) / video.max_fps),
     }
 }
 
