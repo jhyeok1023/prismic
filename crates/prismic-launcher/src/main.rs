@@ -7,12 +7,12 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use iced::widget::{
-    button, checkbox, column, container, pick_list, row, rule, scrollable, space, text,
+    button, checkbox, column, container, pick_list, row, rule, scrollable, space, text, text_input,
 };
 use iced::{Element, Font, Length, Size, Task};
 use prismic_config::{
-    Config, MAX_FPS_CHOICES, PresentModeSetting, QUANTUM_FRAME_CHOICES, Resolution,
-    STANDARD_RESOLUTIONS, ScreenSkin,
+    Config, GREEN_NUMBER_RANGE, MAX_FPS_CHOICES, PresentModeSetting, QUANTUM_FRAME_CHOICES,
+    Resolution, STANDARD_RESOLUTIONS, ScreenSkin,
 };
 
 use skins::{Screen, SkinEntry};
@@ -42,6 +42,8 @@ struct Launcher {
     skins: SkinList,
     devices: DeviceList,
     status: Option<String>,
+    /// 입력 중인 녹색 숫자 글자. 범위 안 정수일 때만 `config`에 넣는다.
+    green_number_text: String,
 }
 
 #[derive(Debug, Clone)]
@@ -68,10 +70,11 @@ enum Tab {
     Bms,
     Video,
     Audio,
+    Play,
 }
 
 impl Tab {
-    const ALL: [Self; 4] = [Self::Skin, Self::Bms, Self::Video, Self::Audio];
+    const ALL: [Self; 5] = [Self::Skin, Self::Bms, Self::Video, Self::Audio, Self::Play];
 
     fn label(self) -> &'static str {
         match self {
@@ -79,6 +82,7 @@ impl Tab {
             Self::Bms => "BMS 폴더",
             Self::Video => "화면",
             Self::Audio => "오디오",
+            Self::Play => "플레이",
         }
     }
 }
@@ -109,6 +113,7 @@ enum Message {
     QuantumSelected(QuantumChoice),
     DevicesListed(Result<Vec<DeviceChoice>, String>),
     DeviceSelected(DeviceChoice),
+    GreenNumberEdited(String),
     Save,
     Launch,
 }
@@ -142,6 +147,7 @@ impl Launcher {
             None => Task::done(Message::SkinsScanned(Vec::new())),
         };
         let launcher = Self {
+            green_number_text: config.play.green_number.to_string(),
             tab: Tab::Skin,
             config,
             paths,
@@ -210,6 +216,23 @@ impl Launcher {
             Message::DevicesListed(Ok(devices)) => self.devices = DeviceList::Ready(devices),
             Message::DevicesListed(Err(error)) => self.devices = DeviceList::Failed(error),
             Message::DeviceSelected(choice) => self.config.audio.output_device = choice.node_name,
+            Message::GreenNumberEdited(edited) => {
+                match edited.trim().parse::<u32>() {
+                    Ok(green_number) if GREEN_NUMBER_RANGE.contains(&green_number) => {
+                        self.config.play.green_number = green_number;
+                        self.status = None;
+                    }
+                    _ => {
+                        self.status = Some(format!(
+                            "녹색 숫자는 {}~{} 정수만 됨 (저장값 {} 유지)",
+                            GREEN_NUMBER_RANGE.start(),
+                            GREEN_NUMBER_RANGE.end(),
+                            self.config.play.green_number
+                        ));
+                    }
+                }
+                self.green_number_text = edited;
+            }
             Message::Save => {
                 self.status = Some(match self.save() {
                     Ok(path) => format!("저장함: {}", path.display()),
@@ -332,6 +355,7 @@ impl Launcher {
             Tab::Bms => self.bms_view(),
             Tab::Video => scrollable(self.video_view()).height(Length::Fill).into(),
             Tab::Audio => scrollable(self.audio_view()).height(Length::Fill).into(),
+            Tab::Play => scrollable(self.play_view()).height(Length::Fill).into(),
         };
         let footer = row![
             text(self.status.as_deref().unwrap_or("")).width(Length::Fill),
@@ -652,6 +676,21 @@ impl Launcher {
                 .width(Length::Fill),
             ),
             device_row,
+        ]
+        .spacing(SPACING)
+        .into()
+    }
+
+    fn play_view(&self) -> Element<'_, Message> {
+        column![
+            labeled(
+                "녹색 숫자",
+                text_input("300", &self.green_number_text)
+                    .on_input(Message::GreenNumberEdited)
+                    .width(Length::Fill),
+            ),
+            text("플레이 중 Enter(START)를 누른 채 검은 건반은 빠르게, 흰 건반은 느리게 바꾼다. 바꾼 값은 곡이 끝날 때 저장된다.")
+                .size(12),
         ]
         .spacing(SPACING)
         .into()

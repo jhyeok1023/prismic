@@ -312,6 +312,11 @@ impl NoteLayout {
         self.visible_beats
     }
 
+    /// 플레이 중 하이스피드 변경. `visible_beats`는 양수여야 한다.
+    pub fn set_visible_beats(&mut self, visible_beats: f64) {
+        self.visible_beats = visible_beats;
+    }
+
     /// `notes`는 `Chart::notes`(시각순)이고 매 프레임 같은 슬라이스여야 한다.
     /// `progress`는 `notes`와 길이가 같고, 한 번 `Done`이 된 노트는 다시 돌아가면 안 된다.
     /// `now_ns`는 디스플레이 오프셋을 더한 차트 시각, `current_beat`는 그 시각의 스크롤 위치다.

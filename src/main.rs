@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use prismic_config::{Config, PresentModeSetting};
 use prismic_gpu::PresentMode;
-use prismic_render::GreenNumber;
 
 mod app;
 mod bga_assets;
@@ -26,7 +25,6 @@ const USAGE: &str = "usage: prismic [--fullscreen] [<chart path> [play skin .lr2
 const FULLSCREEN_FLAG: &str = "--fullscreen";
 const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
 // 설정 파일에 아직 넣지 않은 플레이 설정.
-const GREEN_NUMBER: GreenNumber = GreenNumber(300);
 const DISPLAY_OFFSET_MS: i64 = 0;
 const JUDGE_OFFSET_MS: i64 = 0;
 /// `true`면 노트 키음을 타임라인으로 재생하고 입력을 받지 않는다.

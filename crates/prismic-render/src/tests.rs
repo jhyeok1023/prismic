@@ -65,6 +65,63 @@ fn green_number_is_tenths_of_60fps_frames() {
     assert_close(visible_beats(GreenNumber(300), 150.0), 1.25);
 }
 
+#[test]
+fn hi_speed_follows_iidx_green_number_product() {
+    // 174800 ÷ (BPM 150 × 녹색 300) = HS 3.8844...
+    assert_close(GreenNumber(300).hi_speed(150.0), 174_800.0 / 45_000.0);
+}
+
+#[test]
+fn black_key_raises_hi_speed_and_white_key_lowers_it() {
+    let start = GreenNumber(300);
+    let faster = step_hi_speed(start, 150.0, true);
+    let slower = step_hi_speed(start, 150.0, false);
+    // HS 3.8844 + 0.25 = 4.1344 → 녹색 281.8, − 0.25 = 3.6344 → 녹색 320.6.
+    assert_eq!(faster, GreenNumber(282));
+    assert_eq!(slower, GreenNumber(321));
+}
+
+#[test]
+fn hi_speed_is_clamped_to_its_range() {
+    // HS 10.00(150BPM에서 녹색 116.5)를 넘지 않는다.
+    let mut green = GreenNumber(300);
+    for _ in 0..100 {
+        green = step_hi_speed(green, 150.0, true);
+    }
+    assert_eq!(green, GreenNumber(117));
+    assert_eq!(step_hi_speed(green, 150.0, true), green);
+    // HS 0.50(녹색 2330.7)보다 느려지지 않는다.
+    for _ in 0..100 {
+        green = step_hi_speed(green, 150.0, false);
+    }
+    assert_eq!(green, GreenNumber(2331));
+    assert_eq!(step_hi_speed(green, 150.0, false), green);
+}
+
+#[test]
+fn out_of_range_start_only_moves_the_requested_way() {
+    // 150BPM 녹색 9999는 HS 0.12로 하한 밖이다. 느리게는 그대로, 빠르게는 하한 HS로 간다.
+    let slow = GreenNumber(9999);
+    assert_eq!(step_hi_speed(slow, 150.0, false), slow);
+    assert_eq!(step_hi_speed(slow, 150.0, true), GreenNumber(2331));
+}
+
+#[test]
+fn repeated_round_trips_do_not_drift() {
+    let start = GreenNumber(300);
+    let mut green = start;
+    for _ in 0..20 {
+        green = step_hi_speed(green, 150.0, true);
+        green = step_hi_speed(green, 150.0, false);
+    }
+    assert!(green.0.abs_diff(start.0) <= 1, "drifted to {green:?}");
+}
+
+#[test]
+fn zero_green_number_becomes_one() {
+    assert_eq!(GreenNumber::new(0), GreenNumber(1));
+}
+
 const SKIN_WIDTH_PX: u32 = 640;
 const SKIN_HEIGHT_PX: u32 = 480;
 const IMAGE_SIZE_PX: u32 = 100;

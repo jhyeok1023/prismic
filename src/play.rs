@@ -25,8 +25,8 @@ mod linux {
     use prismic_judge::{GrooveGauge, Judge, JudgeEvent, Judgment, NotePart, ScoreBoard};
     use prismic_pipewire::{PlaybackStream, StreamOptions, monotonic_now_ns};
     use prismic_render::{
-        BgaState, GaugeScale, NoteProgress, PlayObjects, RecentJudge, ScrollMap, SkinRenderer,
-        SkinState, SpriteList, visible_beats,
+        BgaState, GaugeScale, GreenNumber, NoteProgress, PlayObjects, RecentJudge, ScrollMap,
+        SkinRenderer, SkinState, SpriteList, step_hi_speed, visible_beats,
     };
     use prismic_skin::SkinImage;
     use sdl3::keyboard::Keycode;
@@ -49,6 +49,8 @@ mod linux {
         max_percent: GrooveGauge::MAX_PERCENT,
     };
     const JUDGE_OFFSET_NS: i64 = crate::JUDGE_OFFSET_MS * NANOS_PER_MILLI;
+    /// IIDX START 버튼. 하이스피드 변경에만 쓰므로 입력 스레드가 아니라 창 키 이벤트로 받는다.
+    const START_KEY: Keycode = Keycode::Return;
 
     /// 입력 스레드가 메인 스레드로 보내는 것. 키 입력은 키빔 같은 스킨 타이머에 쓴다.
     #[derive(Debug, Clone, Copy)]
@@ -118,6 +120,7 @@ mod linux {
             loaded: LoadedSong,
             gpu: &mut Gpu<'_>,
             audio: &AudioConfig,
+            green_number: GreenNumber,
         ) -> Result<Self, String> {
             let LoadedSong {
                 chart,
@@ -145,7 +148,7 @@ mod linux {
                     .collect();
                 SkinRenderer::new(
                     skin,
-                    visible_beats(crate::GREEN_NUMBER, chart.meta.initial_bpm),
+                    visible_beats(green_number, chart.meta.initial_bpm),
                     bar_line_beats,
                 )
             });
@@ -258,6 +261,8 @@ mod linux {
                 bga,
                 warned_cycle: false,
                 requested_quantum_frames: mixer_config.quantum_frames(),
+                green_number,
+                start_held: false,
             };
             Ok(Self {
                 set,
@@ -358,9 +363,22 @@ mod linux {
         }
 
         pub(crate) fn on_key_down(&mut self, key: Keycode) {
-            if key == Keycode::Escape {
-                self.quit_requested = true;
+            match key {
+                Keycode::Escape => self.quit_requested = true,
+                START_KEY => self.scene.start_held = true,
+                _ => {}
             }
+        }
+
+        pub(crate) fn on_key_up(&mut self, key: Keycode) {
+            if key == START_KEY {
+                self.scene.start_held = false;
+            }
+        }
+
+        /// 지금 녹색 숫자. 플레이 중 START+건반으로 바뀌었을 수 있다.
+        pub(crate) fn green_number(&self) -> GreenNumber {
+            self.scene.green_number
         }
 
         pub(crate) fn draw(
@@ -623,6 +641,8 @@ mod linux {
         bga: Option<BgaPlayback>,
         warned_cycle: bool,
         requested_quantum_frames: u32,
+        green_number: GreenNumber,
+        start_held: bool,
     }
 
     impl PlayScene {
@@ -661,9 +681,38 @@ mod linux {
                         lane,
                         pressed,
                         time_ns,
-                    } => self.skin_state.on_key(lane.index(), pressed, time_ns),
+                    } => {
+                        self.skin_state.on_key(lane.index(), pressed, time_ns);
+                        if pressed && self.start_held {
+                            self.change_hi_speed(lane);
+                        }
+                    }
                 }
             }
+        }
+
+        /// IIDX START+건반 하이스피드 변경. 검은 건반은 빠르게, 흰 건반은 느리게 한다.
+        /// https://keionkakimasen.hatenadiary.com/entry/2022/11/12/190000 (「ハイスピード」 항목)
+        fn change_hi_speed(&mut self, lane: Lane) {
+            let faster = match lane {
+                Lane::Key2 | Lane::Key4 | Lane::Key6 => true,
+                Lane::Key1 | Lane::Key3 | Lane::Key5 | Lane::Key7 => false,
+                Lane::Scratch => return,
+            };
+            let base_bpm = self.chart.meta.initial_bpm;
+            let green_number = step_hi_speed(self.green_number, base_bpm, faster);
+            if green_number == self.green_number {
+                return;
+            }
+            self.green_number = green_number;
+            if let Some(skin) = &mut self.skin {
+                skin.set_visible_beats(visible_beats(green_number, base_bpm));
+            }
+            log::info!(
+                "green number {} (HS {:.2})",
+                green_number.0,
+                green_number.hi_speed(base_bpm)
+            );
         }
 
         fn apply_judge_event(&mut self, event: &JudgeEvent) {
@@ -765,7 +814,7 @@ mod linux {
 mod unsupported {
     use prismic_config::AudioConfig;
     use prismic_gpu::{TextureSetId, TextureUploader};
-    use prismic_render::SpriteList;
+    use prismic_render::{GreenNumber, SpriteList};
     use sdl3::keyboard::Keycode;
 
     use crate::result::PlayResult;
@@ -780,6 +829,7 @@ mod unsupported {
             _loaded: LoadedSong,
             _gpu: &mut Gpu<'_>,
             _audio: &AudioConfig,
+            _green_number: GreenNumber,
         ) -> Result<Self, String> {
             Err(String::from(
                 "audio output is not available on this platform yet",
@@ -807,6 +857,14 @@ mod unsupported {
         }
 
         pub(crate) fn on_key_down(&mut self, _key: Keycode) {
+            match *self {}
+        }
+
+        pub(crate) fn on_key_up(&mut self, _key: Keycode) {
+            match *self {}
+        }
+
+        pub(crate) fn green_number(&self) -> GreenNumber {
             match *self {}
         }
 

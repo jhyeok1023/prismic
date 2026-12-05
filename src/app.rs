@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use prismic_config::{AudioConfig, Config, ScreenSkin};
 use prismic_gpu::{GpuError, ImageRgba8, TextureSetId, TextureUploader};
-use prismic_render::SpriteList;
+use prismic_render::{GreenNumber, SpriteList};
 use prismic_text::{ATLAS_SIZE_PX, TextRenderer};
 use sdl3::keyboard::Keycode;
 
@@ -437,6 +437,8 @@ enum Phase {
 
 pub(crate) struct App {
     audio: AudioConfig,
+    /// 플레이 중 START+건반으로 바뀌면 다음 곡에도 이어 쓴다.
+    green_number: GreenNumber,
     skins_dir: PathBuf,
     play_skin: ScreenSkin,
     /// 스킨 화면의 시스템 폰트 글자. CLI 경로에서 폰트를 찾지 못하면 `None`이고 결과 화면을 건너뛴다.
@@ -476,6 +478,7 @@ impl App {
         };
         let app = Self {
             audio: config.audio.clone(),
+            green_number: GreenNumber::new(config.play.green_number),
             result_screens: ResultScreens::start(&config.skin.result, &skins_dir),
             skins_dir,
             play_skin: config.skin.play.clone(),
@@ -512,6 +515,7 @@ impl App {
         };
         Self {
             audio: config.audio.clone(),
+            green_number: GreenNumber::new(config.play.green_number),
             skins_dir,
             play_skin: config.skin.play.clone(),
             text,
@@ -528,6 +532,19 @@ impl App {
     }
 
     /// 곡 선택이 있으면 다른 곡을 고를 수 있으므로 종료 코드에 남기지 않는다.
+    /// 플레이 중 바뀐 녹색 숫자를 다음 곡에 쓰고 `config.toml`에도 남긴다.
+    /// 파일을 다시 읽어 녹색 숫자만 바꾼다. 게임이 뜬 뒤 런처가 저장한 다른 값을 덮지 않게 하려는 것이다.
+    fn remember_green_number(&mut self, play: &PlaySession) {
+        let green_number = play.green_number();
+        if green_number == self.green_number {
+            return;
+        }
+        self.green_number = green_number;
+        if let Err(error) = save_green_number(green_number) {
+            log::warn!("failed to save the green number: {error}");
+        }
+    }
+
     fn song_failed(&mut self) {
         if self.menu.is_none() {
             self.failed = true;
@@ -630,7 +647,12 @@ impl App {
             && let Some(result) = song.poll()
         {
             loading.song = None;
-            loading.play = Some(PlaySession::prepare(result?, gpu, &self.audio)?);
+            loading.play = Some(PlaySession::prepare(
+                result?,
+                gpu,
+                &self.audio,
+                self.green_number,
+            )?);
         }
         if let Some(play) = &mut loading.play {
             play.pump_uploads(gpu)?;
@@ -700,6 +722,14 @@ impl App {
             screen.scene_times().fade_out_ms,
         )
     }
+}
+
+fn save_green_number(green_number: GreenNumber) -> Result<(), Box<dyn std::error::Error>> {
+    let path = prismic_config::config_path()?;
+    let mut config = prismic_config::load(&path)?;
+    config.play.green_number = green_number.0;
+    prismic_config::save(&path, &config)?;
+    Ok(())
 }
 
 fn load_text() -> Result<TextRenderer, String> {
@@ -772,12 +802,14 @@ impl window::App for App {
             Phase::Playing(mut play) => match play.update() {
                 Ok(true) => self.phase = Phase::Playing(play),
                 Ok(false) => {
+                    self.remember_green_number(&play);
                     let result = play.finish(gpu);
                     self.show_result(result);
                 }
                 Err(error) => {
                     log::error!("{error}");
                     self.song_failed();
+                    self.remember_green_number(&play);
                     play.finish(gpu);
                     self.return_to_menu();
                 }
@@ -855,6 +887,12 @@ impl window::App for App {
                 }
                 upload_atlas(text, uploader);
             }
+        }
+    }
+
+    fn on_key_up(&mut self, key: Keycode) {
+        if let Phase::Playing(play) = &mut self.phase {
+            play.on_key_up(key);
         }
     }
 

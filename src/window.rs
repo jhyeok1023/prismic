@@ -52,6 +52,9 @@ pub(crate) trait App {
 
     /// 창이 받은 키 누름. 키 반복도 들어온다. 플레이 입력은 이 경로가 아니라 입력 스레드로 받는다.
     fn on_key_down(&mut self, key: Keycode);
+
+    /// 창이 받은 키 뗌.
+    fn on_key_up(&mut self, key: Keycode);
 }
 
 /// 창이 살아 있는 동안 유지하는 GPU 장치와 스프라이트 목록.
@@ -153,6 +156,9 @@ pub(crate) fn run(
                 Event::KeyDown {
                     keycode: Some(key), ..
                 } => app.on_key_down(key),
+                Event::KeyUp {
+                    keycode: Some(key), ..
+                } => app.on_key_up(key),
                 _ => {}
             }
         }

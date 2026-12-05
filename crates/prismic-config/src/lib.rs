@@ -32,6 +32,10 @@ pub const QUANTUM_FRAME_CHOICES: &[u32] = &[64, 128, 256, 512, 1024];
 /// 의존하지 않게 따로 둔다.
 pub const DEFAULT_QUANTUM_FRAMES: u32 = 128;
 
+pub const DEFAULT_GREEN_NUMBER: u32 = 300;
+/// 설정 파일과 런처가 받는 녹색 숫자 범위. 플레이 중 변경은 HS 범위로 따로 제한한다.
+pub const GREEN_NUMBER_RANGE: std::ops::RangeInclusive<u32> = 1..=9999;
+
 const DEFAULT_RESOLUTION: Resolution = Resolution::new(1280, 720);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +45,7 @@ pub struct Config {
     pub bms: BmsConfig,
     pub video: VideoConfig,
     pub audio: AudioConfig,
+    pub play: PlayConfig,
 }
 
 /// 테마 하나(`Skins/` 아래 폴더)를 모든 화면에 쓰고, 화면마다 그 테마의 스킨 파일 하나를 고른다.
@@ -205,6 +210,22 @@ impl Default for AudioConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlayConfig {
+    /// 곡 시작 BPM에서 노트가 레인 위쪽 끝에서 판정선까지 내려오는 시간(60fps 기준 0.1프레임 단위).
+    /// 게임이 플레이 중에 바꾸면 곡이 끝날 때 이 값만 다시 쓴다.
+    pub green_number: u32,
+}
+
+impl Default for PlayConfig {
+    fn default() -> Self {
+        Self {
+            green_number: DEFAULT_GREEN_NUMBER,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum ConfigError {
     Io(io::Error),
@@ -312,6 +333,13 @@ impl Config {
             );
             self.audio.quantum_frames = DEFAULT_QUANTUM_FRAMES;
         }
+        let green_number = self.play.green_number;
+        if !GREEN_NUMBER_RANGE.contains(&green_number) {
+            log::warn!(
+                "green number {green_number} is outside {GREEN_NUMBER_RANGE:?}; using {DEFAULT_GREEN_NUMBER}"
+            );
+            self.play.green_number = DEFAULT_GREEN_NUMBER;
+        }
     }
 }
 
@@ -332,6 +360,7 @@ mod tests {
         assert_eq!(config.video.present_mode, PresentModeSetting::Vsync);
         assert_eq!(config.video.max_fps, 0);
         assert_eq!(config.audio.quantum_frames, 128);
+        assert_eq!(config.play.green_number, 300);
         assert!(STANDARD_RESOLUTIONS.contains(&config.video.window_size));
         assert!(QUANTUM_FRAME_CHOICES.contains(&config.audio.quantum_frames));
     }
@@ -359,6 +388,7 @@ mod tests {
         config.video.max_fps = 240;
         config.audio.quantum_frames = 256;
         config.audio.output_device = Some("alsa_output.usb".into());
+        config.play.green_number = 285;
 
         let text = toml::to_string_pretty(&config).unwrap();
         assert_eq!(parse(&text).unwrap(), config);
@@ -371,6 +401,7 @@ mod tests {
         assert_eq!(config.video.window_size, DEFAULT_RESOLUTION);
         assert_eq!(config.video.max_fps, 0);
         assert_eq!(config.audio, AudioConfig::default());
+        assert_eq!(config.play, PlayConfig::default());
     }
 
     #[test]
@@ -382,11 +413,12 @@ mod tests {
     #[test]
     fn out_of_range_values_fall_back_to_defaults() {
         let config = parse(
-            "[video]\nwindow_size = { width_px = 0, height_px = 720 }\n[audio]\nquantum_frames = 100\n",
+            "[video]\nwindow_size = { width_px = 0, height_px = 720 }\n[audio]\nquantum_frames = 100\n[play]\ngreen_number = 0\n",
         )
         .unwrap();
         assert_eq!(config.video.window_size, DEFAULT_RESOLUTION);
         assert_eq!(config.audio.quantum_frames, DEFAULT_QUANTUM_FRAMES);
+        assert_eq!(config.play.green_number, DEFAULT_GREEN_NUMBER);
     }
 
     #[test]

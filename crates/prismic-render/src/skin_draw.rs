@@ -676,6 +676,11 @@ impl SkinRenderer {
         }
     }
 
+    /// 플레이 중 하이스피드 변경. 다음 `draw`부터 쓴다. `visible_beats`는 양수여야 한다.
+    pub fn set_visible_beats(&mut self, visible_beats: f64) {
+        self.notes.set_visible_beats(visible_beats);
+    }
+
     /// `now_ns`는 디스플레이 오프셋을 더한 차트 시각이고 호출마다 줄어들면 안 된다.
     /// `current_beat`는 그 시각의 스크롤 위치다.
     pub fn draw(
