@@ -176,6 +176,22 @@ impl BackgroundScreen {
         Ok(())
     }
 
+    /// 다 올라갔거나 쓸 수 없어서 더 기다릴 것이 없다.
+    fn is_settled(&self) -> bool {
+        match self {
+            Self::Loading { .. } => false,
+            Self::Ready { textures, .. } => textures.is_uploaded(),
+            Self::Unavailable => true,
+        }
+    }
+
+    fn uploaded_set(&self) -> Option<TextureSetId> {
+        match self {
+            Self::Ready { textures, .. } if textures.is_uploaded() => textures.set,
+            _ => None,
+        }
+    }
+
     /// 텍스처까지 다 올라가 바로 보여줄 수 있는 화면.
     fn ready(&mut self) -> Option<&mut SkinnedScreen> {
         match self {
@@ -190,10 +206,33 @@ struct Menu {
     state: State,
     /// 매 프레임 글을 만들 때 재사용하는 버퍼.
     line: String,
+    /// 부팅 때는 `PLAIN_UI`이고, 곡 선택에 들어갈 때 곡 선택 스킨에 맞춘다.
     ui: Ui,
-    skinned: Option<Box<SkinnedScreen>>,
-    textures: ScreenTextures,
+    /// 부팅 화면과 스킨 없는 곡 선택 화면의 세트.
+    plain_textures: ScreenTextures,
+    /// 곡 선택에 들어갈 때는 다 올라갔거나 `Unavailable`이다.
+    select_screen: BackgroundScreen,
     decide: BackgroundScreen,
+}
+
+const PLAIN_UI: Ui = Ui {
+    scale: 1.0,
+    atlas_image: menu::ATLAS_IMAGE,
+    white_image: Some(menu::WHITE_IMAGE),
+};
+
+fn skinned_ui(screen: &SkinnedScreen) -> Ui {
+    Ui {
+        scale: screen.coordinate_size_px()[0] as f32 / menu::SCREEN_SIZE_PX[0] as f32,
+        atlas_image: screen.atlas_image(),
+        white_image: None,
+    }
+}
+
+/// 곡 스캔과 화면 스킨(곡 선택·결정·결과)이 모두 끝나야 곡 선택으로 간다.
+/// 곡 선택 뒤에 결정·결과 스킨이 아직 올라가는 중이면 첫 곡에서 결정 화면 대신 로딩 글자가 나온다.
+fn ready_for_select(scanned: bool, skins_settled: &[bool]) -> bool {
+    scanned && skins_settled.iter().all(|&settled| settled)
 }
 
 impl Menu {
@@ -204,9 +243,57 @@ impl Menu {
         }
     }
 
+    fn texture_set(&self) -> Option<TextureSetId> {
+        match self.state {
+            State::Boot(_) => self.plain_textures.set,
+            State::Select(_) => self
+                .select_screen
+                .uploaded_set()
+                .or(self.plain_textures.set),
+        }
+    }
+
+    /// 결정 스킨이 다 올라갔으면 고른 곡으로 결정 화면을 시작한다.
+    fn start_decide(&mut self) -> bool {
+        let Self { state, decide, .. } = self;
+        let Some(screen) = decide.ready() else {
+            return false;
+        };
+        let chart = match state {
+            State::Select(select) => select.chart_entry(),
+            State::Boot(_) => None,
+        };
+        screen.start(SystemImagePaths::of_chart(chart));
+        true
+    }
+
+    fn draw_select(
+        &mut self,
+        text: &mut TextRenderer,
+        sprites: &mut SpriteList,
+        uploader: &mut TextureUploader<'_>,
+    ) {
+        let Self {
+            state,
+            line,
+            ui,
+            select_screen,
+            ..
+        } = self;
+        match (&*state, select_screen.ready()) {
+            (State::Boot(boot), _) => menu::draw_boot(text, line, *ui, boot, sprites),
+            (State::Select(select), Some(skinned)) if !select.songs.is_empty() => {
+                skinned.draw(&select.view(), text, sprites, uploader);
+            }
+            (State::Select(select), _) => {
+                menu::draw_select(text, line, *ui, select, sprites);
+            }
+        }
+    }
+
     /// 플레이·결과에서 돌아올 때 곡 선택 화면을 다시 시작한다.
     fn restart_select(&mut self) {
-        if let (State::Select(select), Some(skinned)) = (&self.state, &mut self.skinned) {
+        if let (State::Select(select), Some(skinned)) = (&self.state, self.select_screen.ready()) {
             skinned.start(SystemImagePaths::of_chart(select.chart_entry()));
         }
     }
@@ -361,52 +448,25 @@ pub(crate) struct App {
 }
 
 impl App {
-    /// 부팅(곡 스캔)부터 시작한다. 폰트를 찾지 못하면 에러다. 곡 선택 스킨은 창을 열기 전에 읽는다.
+    /// 부팅(곡 스캔)부터 시작한다. 폰트를 찾지 못하면 에러다. 화면 스킨은 모두 별도 스레드에서 읽는다.
     pub(crate) fn menu(config: &Config, skins_dir: PathBuf) -> Result<(Self, usize), String> {
+        let boot = Boot::start(config.bms.folders.clone());
         let text = load_text()?;
-
-        let atlas_size = [ATLAS_SIZE_PX, ATLAS_SIZE_PX];
-        let (ui, skinned, textures, sprite_capacity) =
-            match select_skin::load_select(&config.skin.select, &skins_dir, atlas_size) {
-                Some(loaded) => {
-                    let coordinate_size_px = loaded.screen.coordinate_size_px();
-                    let ui = Ui {
-                        scale: coordinate_size_px[0] as f32 / menu::SCREEN_SIZE_PX[0] as f32,
-                        atlas_image: loaded.screen.atlas_image(),
-                        white_image: None,
-                    };
-                    let textures = ScreenTextures::new(
-                        StaticImages::Skin(loaded.images),
-                        loaded.streaming_sizes_px,
-                        coordinate_size_px,
-                    );
-                    (
-                        ui,
-                        Some(Box::new(loaded.screen)),
-                        textures,
-                        SKINNED_SPRITE_CAPACITY,
-                    )
-                }
-                None => {
-                    let ui = Ui {
-                        scale: 1.0,
-                        atlas_image: menu::ATLAS_IMAGE,
-                        white_image: Some(menu::WHITE_IMAGE),
-                    };
-                    let textures = ScreenTextures::new(
-                        StaticImages::White,
-                        vec![atlas_size],
-                        menu::SCREEN_SIZE_PX,
-                    );
-                    (ui, None, textures, PLAIN_SPRITE_CAPACITY)
-                }
-            };
         let menu = Menu {
-            state: State::Boot(Boot::start(config.bms.folders.clone())),
+            state: State::Boot(boot),
             line: String::new(),
-            ui,
-            skinned,
-            textures,
+            ui: PLAIN_UI,
+            plain_textures: ScreenTextures::new(
+                StaticImages::White,
+                vec![[ATLAS_SIZE_PX, ATLAS_SIZE_PX]],
+                menu::SCREEN_SIZE_PX,
+            ),
+            select_screen: BackgroundScreen::start(
+                &config.skin.select,
+                skins_dir.clone(),
+                "select",
+                select_skin::load_select,
+            ),
             decide: BackgroundScreen::start(
                 &config.skin.decide,
                 skins_dir.clone(),
@@ -424,7 +484,7 @@ impl App {
             phase: Phase::Menu,
             failed: false,
         };
-        Ok((app, sprite_capacity))
+        Ok((app, PLAIN_SPRITE_CAPACITY))
     }
 
     /// 차트 하나를 바로 읽어 플레이하고, 결과 화면이 끝나면 종료한다.
@@ -492,14 +552,7 @@ impl App {
             skin_settings: self.play_skin.clone(),
         });
         let title = chart.title.clone();
-        let chart = chart.clone();
-        let decide = match menu.decide.ready() {
-            Some(screen) => {
-                screen.start(SystemImagePaths::of_chart(Some(&chart)));
-                true
-            }
-            None => false,
-        };
+        let decide = menu.start_decide();
         if let Some(text) = &mut self.text {
             text.mark_atlas_dirty();
         }
@@ -527,26 +580,47 @@ impl App {
         }
     }
 
-    fn update_menu(&mut self) {
+    fn update_menu(&mut self, gpu: &mut Gpu<'_>) -> Result<(), GpuError> {
         let Some(menu) = &mut self.menu else {
-            return;
+            return Ok(());
         };
-        if let State::Boot(boot) = &mut menu.state
-            && let Some(result) = boot.poll()
-        {
-            let chart_count = result.charts.len();
-            let songs = prismic_library::group_into_songs(result.charts);
-            println!(
-                "library: {} songs, {chart_count} charts, {} skipped",
-                songs.len(),
-                result.skipped
-            );
-            let select = Select::new(songs);
-            if let Some(skinned) = &mut menu.skinned {
-                skinned.start(SystemImagePaths::of_chart(select.chart_entry()));
-            }
-            menu.state = State::Select(select);
+        let State::Boot(boot) = &mut menu.state else {
+            return Ok(());
+        };
+        boot.poll();
+        let skins_settled = [
+            menu.select_screen.is_settled(),
+            menu.decide.is_settled(),
+            self.result_screens.clear.is_settled(),
+            self.result_screens.failed.is_settled(),
+        ];
+        if !ready_for_select(boot.is_scanned(), &skins_settled) {
+            return Ok(());
         }
+        let Some(result) = boot.take_result() else {
+            return Ok(());
+        };
+        let chart_count = result.charts.len();
+        let songs = prismic_library::group_into_songs(result.charts);
+        println!(
+            "library: {} songs, {chart_count} charts, {} skipped",
+            songs.len(),
+            result.skipped
+        );
+        let select = Select::new(songs);
+        menu.ui = match menu.select_screen.ready() {
+            Some(skinned) => {
+                gpu.ensure_sprite_capacity(SKINNED_SPRITE_CAPACITY)?;
+                skinned.start(SystemImagePaths::of_chart(select.chart_entry()));
+                skinned_ui(skinned)
+            }
+            None => PLAIN_UI,
+        };
+        menu.state = State::Select(select);
+        if let Some(text) = &mut self.text {
+            text.mark_atlas_dirty();
+        }
+        Ok(())
     }
 
     /// 로딩 장면 한 프레임. 플레이로 넘어갈 때면 `Ok(true)`.
@@ -641,12 +715,15 @@ impl window::App for App {
     fn update(&mut self, gpu: &mut Gpu<'_>) -> bool {
         // 플레이 중에는 다른 장면 텍스처를 올리지 않는다. 업로드가 플레이 프레임을 끊지 않게 하려는 것이다.
         if !matches!(self.phase, Phase::Playing(_)) {
-            let mut uploaded = self.result_screens.update(gpu);
+            let mut uploaded = Ok(());
             if let Some(menu) = &mut self.menu {
-                uploaded = uploaded
-                    .and_then(|()| menu.textures.update(gpu))
+                uploaded = menu
+                    .plain_textures
+                    .update(gpu)
+                    .and_then(|()| menu.select_screen.update(gpu))
                     .and_then(|()| menu.decide.update(gpu));
             }
+            uploaded = uploaded.and_then(|()| self.result_screens.update(gpu));
             if let Err(error) = uploaded {
                 log::error!("texture upload: {error}");
                 self.failed = true;
@@ -656,7 +733,11 @@ impl window::App for App {
         match std::mem::replace(&mut self.phase, Phase::Quit) {
             Phase::Menu => {
                 self.phase = Phase::Menu;
-                self.update_menu();
+                if let Err(error) = self.update_menu(gpu) {
+                    log::error!("song select: {error}");
+                    self.failed = true;
+                    return false;
+                }
             }
             Phase::Loading(loading) if loading.cancel_requested => self.leave_loading(loading, gpu),
             Phase::Loading(mut loading) => match self.update_loading(&mut loading, gpu) {
@@ -715,12 +796,12 @@ impl window::App for App {
 
     fn texture_set(&self) -> Option<TextureSetId> {
         match &self.phase {
-            Phase::Menu => self.menu.as_ref()?.textures.set,
+            Phase::Menu => self.menu.as_ref()?.texture_set(),
             Phase::Loading(loading) => {
                 let menu = self.menu.as_ref()?;
                 match (&menu.decide, loading.decide) {
                     (BackgroundScreen::Ready { textures, .. }, true) => textures.set,
-                    _ => menu.textures.set,
+                    _ => menu.texture_set(),
                 }
             }
             Phase::Playing(play) => Some(play.texture_set()),
@@ -752,22 +833,7 @@ impl window::App for App {
                 let (Some(menu), Some(text)) = (&mut self.menu, &mut self.text) else {
                     return;
                 };
-                let Menu {
-                    state,
-                    line,
-                    ui,
-                    skinned,
-                    ..
-                } = menu;
-                match (&*state, skinned) {
-                    (State::Boot(boot), _) => menu::draw_boot(text, line, *ui, boot, sprites),
-                    (State::Select(select), Some(skinned)) if !select.songs.is_empty() => {
-                        skinned.draw(&select.view(), text, sprites, uploader);
-                    }
-                    (State::Select(select), _) => {
-                        menu::draw_select(text, line, *ui, select, sprites);
-                    }
-                }
+                menu.draw_select(text, sprites, uploader);
                 upload_atlas(text, uploader);
             }
             Phase::Loading(loading) => {
@@ -806,7 +872,7 @@ impl window::App for App {
             }
             Phase::Loading(loading) => match key {
                 Keycode::Escape => loading.cancel_requested = true,
-                Keycode::Return => {
+                Keycode::Return if loading.decide => {
                     let accepts = self
                         .menu
                         .as_mut()
@@ -834,8 +900,8 @@ impl App {
             return;
         };
         if menu
-            .skinned
-            .as_ref()
+            .select_screen
+            .ready()
             .is_some_and(|skinned| !skinned.accepts_input())
         {
             return;
@@ -853,7 +919,7 @@ impl App {
             _ => {}
         }
         if select.position() != before
-            && let Some(skinned) = &mut menu.skinned
+            && let Some(skinned) = menu.select_screen.ready()
         {
             skinned.on_selection_changed(SystemImagePaths::of_chart(select.chart_entry()));
         }
@@ -863,6 +929,14 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn select_waits_for_the_scan_and_every_skin() {
+        assert!(!ready_for_select(false, &[true, true]));
+        assert!(!ready_for_select(true, &[true, false]));
+        assert!(ready_for_select(true, &[true, true]));
+        assert!(ready_for_select(true, &[]));
+    }
 
     #[test]
     fn fadeout_waits_for_the_song() {

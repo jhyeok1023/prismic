@@ -78,6 +78,8 @@ struct BootProgress {
 pub(crate) struct Boot {
     progress: mpsc::Receiver<BootProgress>,
     scan: Option<JoinHandle<ScanResult>>,
+    /// 스캔이 끝났지만 화면 스킨을 기다리는 동안 들고 있는 결과.
+    result: Option<ScanResult>,
     latest: Option<BootProgress>,
 }
 
@@ -99,25 +101,31 @@ impl Boot {
         Self {
             progress,
             scan: Some(scan),
+            result: None,
             latest: None,
         }
     }
 
-    /// 스캔이 끝났으면 결과를 돌려준다.
-    pub(crate) fn poll(&mut self) -> Option<ScanResult> {
+    /// 진행 상황을 받고, 스캔이 끝났으면 결과를 받아 둔다.
+    pub(crate) fn poll(&mut self) {
         while let Ok(progress) = self.progress.try_recv() {
             self.latest = Some(progress);
         }
-        if !self.scan.as_ref()?.is_finished() {
-            return None;
-        }
-        match self.scan.take()?.join() {
-            Ok(result) => Some(result),
-            Err(_) => {
-                log::error!("song scan thread panicked");
-                Some(ScanResult::default())
-            }
-        }
+        let Some(scan) = self.scan.take_if(|scan| scan.is_finished()) else {
+            return;
+        };
+        self.result = Some(scan.join().unwrap_or_else(|_| {
+            log::error!("song scan thread panicked");
+            ScanResult::default()
+        }));
+    }
+
+    pub(crate) fn is_scanned(&self) -> bool {
+        self.result.is_some()
+    }
+
+    pub(crate) fn take_result(&mut self) -> Option<ScanResult> {
+        self.result.take()
     }
 }
 
@@ -229,6 +237,7 @@ pub(crate) fn draw_boot(
 ) {
     line.clear();
     match &boot.latest {
+        _ if boot.is_scanned() => line.push_str("LOADING SKINS"),
         Some(progress) => {
             let _ = write!(
                 line,
