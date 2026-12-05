@@ -7,12 +7,15 @@ use std::collections::BTreeSet;
 
 use crate::assembler::{
     ImageTable, SYSTEM_IMAGE_BASE, SkinVideo, SystemImages, Unsupported, append_fonts,
-    finalize_draw_ops, load_font, parse_bar_graph, parse_number, parse_slider, parse_text,
+    chart_destination, chart_element, finalize_draw_ops, load_font, parse_bar_graph,
+    parse_bpm_chart, parse_image_index, parse_note_chart, parse_number, parse_slider, parse_text,
 };
 use crate::condition::OpTable;
 use crate::csv::Line;
-use crate::element::{Destination, Element, Source, StretchType, parse_destination};
-use crate::header::SkinHeader;
+use crate::element::{
+    Destination, Element, Source, StretchType, parse_destination, set_offset_ids,
+};
+use crate::header::{OffsetTable, SkinHeader};
 use crate::image::SkinImage;
 use crate::lr2font::Lr2Font;
 use crate::path::PathResolver;
@@ -36,8 +39,29 @@ pub const BAR_TITLE_SONG: usize = 2;
 pub const BAR_TITLE_FOLDER: usize = 4;
 /// LR2 클리어 램프 번호(`#SRC_BAR_LAMP` 1번 열)의 NO PLAY.
 pub const BAR_LAMP_NO_PLAY: usize = 0;
-/// `#SRC_BAR_GRAPH` 1번 열의 램프 분포. 1(DJ LEVEL 분포)은 아직 그리지 않는다.
+/// `#SRC_BAR_GRAPH` 1번 열. 0은 램프 분포, 1은 DJ LEVEL(스코어 랭크) 분포다.
 const BAR_GRAPH_KIND_LAMP: i32 = 0;
+const BAR_GRAPH_KIND_RANK: i32 = 1;
+/// 스코어 랭크 분포 칸 수. beatoraja `DirectoryBar.ranks`처럼 점수율을 27등분한 0~27이다.
+pub const BAR_RANK_KIND_COUNT: usize = 28;
+
+/// 폴더 바 분포 막대가 보여 주는 값.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BarGraphKind {
+    #[default]
+    Lamp,
+    Rank,
+}
+
+impl BarGraphKind {
+    /// SRC 한 묶음(애니메이션 한 프레임)의 칸 수.
+    pub fn cell_count(self) -> usize {
+        match self {
+            Self::Lamp => BAR_LAMP_KIND_COUNT,
+            Self::Rank => BAR_RANK_KIND_COUNT,
+        }
+    }
+}
 
 /// 곡마다 바뀌는 LR2 시스템 이미지(`SkinProperty.IMAGE_*`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -61,6 +85,8 @@ pub struct Track {
     pub keyframes: Vec<Destination>,
     /// `Element::draw_ops`와 같다.
     pub draw_ops: Vec<i32>,
+    /// `Element::offset_ids`와 같다.
+    pub offset_ids: Vec<i32>,
 }
 
 /// 앞자리 빈칸을 어떻게 채울지.
@@ -191,19 +217,6 @@ pub const BPM_CHART_COLOR_OTHER: usize = 3;
 pub const BPM_CHART_COLOR_STOP: usize = 4;
 pub const BPM_CHART_COLOR_TRANSITION: usize = 5;
 pub const BPM_CHART_COLOR_COUNT: usize = 6;
-/// 색 열이 비었거나 읽지 못할 때 쓰는 beatoraja `SkinBPMGraph`의 기본값.
-const BPM_CHART_DEFAULT_COLORS: [[u8; 3]; BPM_CHART_COLOR_COUNT] = [
-    [0x00, 0xff, 0x00],
-    [0x00, 0x00, 0xff],
-    [0xff, 0x00, 0x00],
-    [0xff, 0xff, 0x00],
-    [0xff, 0x00, 0xff],
-    [0x7f, 0x7f, 0x7f],
-];
-const BPM_CHART_DEFAULT_DELAY_MS: i32 = 0;
-const BPM_CHART_DEFAULT_LINE_WIDTH_PX: i32 = 2;
-const BPM_CHART_FIRST_COLOR_COLUMN: usize = 5;
-
 /// `#SRC_BUTTON`. 마우스 입력이 없으므로 값(`value_id`)에 맞는 칸을 고르는 그림으로만 쓴다.
 /// 해석은 beatoraja `LR2SkinCSVLoader`의 `#SRC_BUTTON`과 같다.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -253,9 +266,10 @@ pub struct BarSkin {
     /// `#SRC_BAR_MY_LAMP`. 라이벌이 없으므로 `lamps`가 없는 번호에만 쓴다.
     pub player_lamps: [Option<Element>; BAR_LAMP_KIND_COUNT],
     pub labels: [Option<Element>; BAR_LABEL_KIND_COUNT],
-    /// 폴더 바의 램프 분포(`#SRC_BAR_GRAPH` 0). SRC 칸은 `BAR_LAMP_KIND_COUNT`개씩 한 묶음이고,
-    /// 묶음 안 j번째 칸이 램프 번호 j의 그림, 묶음 순서가 애니메이션 프레임이다.
+    /// 폴더 바의 분포 막대(`#SRC_BAR_GRAPH`). SRC 칸은 `graph_kind.cell_count()`개씩 한 묶음이고,
+    /// 묶음 안 j번째 칸이 램프 번호(또는 랭크 칸) j의 그림, 묶음 순서가 애니메이션 프레임이다.
     pub graph: Option<Element>,
+    pub graph_kind: BarGraphKind,
 }
 
 impl Default for BarSkin {
@@ -270,6 +284,7 @@ impl Default for BarSkin {
             player_lamps: Default::default(),
             labels: Default::default(),
             graph: None,
+            graph_kind: BarGraphKind::Lamp,
         }
     }
 }
@@ -287,6 +302,8 @@ pub struct SelectSkin {
     pub fonts: Vec<Option<Lr2Font>>,
     pub objects: Vec<SelectObject>,
     pub bar: BarSkin,
+    /// `#CUSTOMOFFSET` 사용자 값.
+    pub offsets: OffsetTable,
 }
 
 /// 곡 선택 화면은 고른 곡에 따라 스테이지파일·배경·배너를 모두 바꿔 그린다.
@@ -315,6 +332,7 @@ pub(crate) fn assemble(
     lines: &[Line],
     resolver: &PathResolver<'_>,
     ops: &mut OpTable,
+    offsets: OffsetTable,
 ) -> SelectSkin {
     let mut assembler = Assembler {
         resolver,
@@ -332,7 +350,7 @@ pub(crate) fn assemble(
         assembler.process(line);
     }
     assembler.unsupported.report();
-    assembler.finish(header, ops)
+    assembler.finish(header, ops, offsets)
 }
 
 /// 곡 선택 화면에서는 커스텀 옵션이 아닌 op가 모두 선택한 곡에 따라 바뀐다.
@@ -375,7 +393,8 @@ impl Assembler<'_> {
             // 곡 선택 스킨은 `_1P` 없는 이름을 쓴다. 열 배치는 같다(beatoraja `LR2SelectSkinLoader`).
             "SRC_NOTECHART_1P" | "SRC_NOTECHART" => self.add_note_chart(line),
             "SRC_BPMCHART" => self.add_bpm_chart(line),
-            "SRC_SLIDER" => self.add_slider(line),
+            "SRC_SLIDER" => self.add_slider(line, false),
+            "SRC_SLIDER_REFNUMBER" => self.add_slider(line, true),
             "SRC_BUTTON" => self.add_image_index(line),
             "STRETCH" => self.stretch = StretchType::from_lr2(line.int(1)),
             "DST_IMAGE" | "DST_NUMBER" | "DST_TEXT" | "DST_BARGRAPH" | "DST_GAUGECHART_1P"
@@ -487,21 +506,13 @@ impl Assembler<'_> {
         self.push_object(SelectObject::Text(text));
     }
 
-    /// 그래프 크기 `values[11]`×`values[12]`는 DST 키프레임에 넣는다(`add_keyframe`).
-    fn chart_element(&mut self, line: &Line) -> Element {
-        Element {
-            source: self.system_images.white_source(),
-            keyframes: vec![Destination {
-                w: line.int(11),
-                h: line.int(12),
-                ..parse_destination(line)
-            }],
-            ..Element::default()
-        }
-    }
-
     fn add_gauge_chart(&mut self, line: &Line) {
-        let element = self.chart_element(line);
+        let element = chart_element(
+            self.system_images.white_source(),
+            line,
+            line.int(11),
+            line.int(12),
+        );
         self.push_object(SelectObject::GaugeChart(GaugeChart {
             element,
             line_width_px: line.int(6),
@@ -510,84 +521,36 @@ impl Assembler<'_> {
     }
 
     fn add_note_chart(&mut self, line: &Line) {
-        let kind = match line.int(1) {
-            0 => NoteChartKind::Notes,
-            1 => NoteChartKind::Judge,
-            2 => NoteChartKind::EarlyLate,
-            _ => {
-                self.unsupported
-                    .mark("#SRC_NOTECHART_1P type outside 0..=2");
-                self.current = None;
-                return;
-            }
-        };
-        let element = self.chart_element(line);
-        self.push_object(SelectObject::NoteChart(NoteChart {
-            element,
-            kind,
-            delay_ms: line.int(15),
-            background_off: line.int(16) == 1,
-            order_reverse: line.int(17) == 1,
-            no_gap: line.int(18) == 1,
-            no_gap_x: line.int(19) == 1,
-        }));
-    }
-
-    /// 열 순서: `#SRC_BPMCHART, field_w, field_h, delay, line_width, main, min, max, other, stop, transition`.
-    /// 그래프 크기는 `chart_element`처럼 첫 DST 키프레임 자리에 넣는다.
-    fn add_bpm_chart(&mut self, line: &Line) {
-        let element = Element {
-            source: self.system_images.white_source(),
-            keyframes: vec![Destination {
-                w: line.int(1),
-                h: line.int(2),
-                ..parse_destination(line)
-            }],
-            ..Element::default()
-        };
-        let positive_or = |value: i32, default: i32| if value > 0 { value } else { default };
-        let colors = std::array::from_fn(|index| {
-            parse_hex_color(line.text(BPM_CHART_FIRST_COLOR_COLUMN + index))
-                .unwrap_or(BPM_CHART_DEFAULT_COLORS[index])
-        });
-        self.push_object(SelectObject::BpmChart(BpmChart {
-            element,
-            delay_ms: positive_or(line.int(3), BPM_CHART_DEFAULT_DELAY_MS),
-            line_width_px: positive_or(line.int(4), BPM_CHART_DEFAULT_LINE_WIDTH_PX),
-            colors,
-        }));
-    }
-
-    fn add_slider(&mut self, line: &Line) {
-        match self.source(line) {
-            Some(source) => self.push_object(SelectObject::Slider(parse_slider(line, source))),
+        let white = self.system_images.white_source();
+        match parse_note_chart(line, white, &mut self.unsupported) {
+            Some(chart) => self.push_object(SelectObject::NoteChart(chart)),
             None => self.current = None,
         }
     }
 
-    /// 15번 열(값 수)이 양수면 칸들을 값 수만큼 묶는다. 아니면 칸 하나가 값 하나다.
-    fn add_image_index(&mut self, line: &Line) {
-        let Some(mut source) = self.source(line) else {
-            self.current = None;
-            return;
-        };
-        // 11~13번 열은 그리기 조건이 아니라 버튼 번호와 클릭 설정이다.
-        source.ops = [0; 3];
-        let cells = (source.div_x * source.div_y).max(1);
-        let value_count = line.int(15);
-        let cells_per_value = if value_count > 0 {
-            (cells / value_count).max(1)
-        } else {
-            1
-        };
-        self.push_object(SelectObject::ImageIndex(ImageIndex {
-            element: Element {
+    fn add_bpm_chart(&mut self, line: &Line) {
+        let chart = parse_bpm_chart(line, self.system_images.white_source());
+        self.push_object(SelectObject::BpmChart(chart));
+    }
+
+    fn add_slider(&mut self, line: &Line, references_number: bool) {
+        match self.source(line) {
+            Some(source) => self.push_object(SelectObject::Slider(parse_slider(
+                line,
                 source,
-                ..Element::default()
-            },
-            value_id: line.int(11),
-            cells_per_value: cells_per_value as u32,
-        }));
+                references_number,
+            ))),
+            None => self.current = None,
+        }
+    }
+
+    fn add_image_index(&mut self, line: &Line) {
+        match self.source(line) {
+            Some(source) => {
+                self.push_object(SelectObject::ImageIndex(parse_image_index(line, source)))
+            }
+            None => self.current = None,
+        }
     }
 
     fn add_keyframe(&mut self, line: &Line) {
@@ -596,30 +559,33 @@ impl Assembler<'_> {
         };
         let keyframe = parse_destination(line);
         let stretch = self.stretch;
-        let keyframes = match (line.command.as_str(), &mut self.objects[index]) {
+        let (keyframes, offset_ids) = match (line.command.as_str(), &mut self.objects[index]) {
             ("DST_IMAGE", SelectObject::Image(element)) => {
                 // beatoraja도 `#DST_IMAGE`에서만 `#STRETCH`를 붙인다.
                 element.stretch = stretch;
-                &mut element.keyframes
+                (&mut element.keyframes, &mut element.offset_ids)
             }
             ("DST_NUMBER", SelectObject::Number(NumberElement { element, .. }))
             | ("DST_BARGRAPH", SelectObject::BarGraph(BarGraph { element, .. }))
-            | ("DST_BUTTON", SelectObject::ImageIndex(ImageIndex { element, .. })) => {
-                &mut element.keyframes
+            | ("DST_BUTTON", SelectObject::ImageIndex(ImageIndex { element, .. }))
+            | ("DST_SLIDER", SelectObject::Slider(Slider { element, .. })) => {
+                (&mut element.keyframes, &mut element.offset_ids)
             }
-            ("DST_SLIDER", SelectObject::Slider(Slider { element, .. })) => &mut element.keyframes,
             ("DST_GAUGECHART_1P", SelectObject::GaugeChart(GaugeChart { element, .. }))
             | (
                 "DST_NOTECHART_1P" | "DST_NOTECHART",
                 SelectObject::NoteChart(NoteChart { element, .. }),
             )
             | ("DST_BPMCHART", SelectObject::BpmChart(BpmChart { element, .. })) => {
+                set_offset_ids(&mut element.offset_ids, line, &[]);
                 element
                     .keyframes
                     .push(chart_destination(keyframe, &element.keyframes[0]));
                 return;
             }
-            ("DST_TEXT", SelectObject::Text(text)) => &mut text.track.keyframes,
+            ("DST_TEXT", SelectObject::Text(text)) => {
+                (&mut text.track.keyframes, &mut text.track.offset_ids)
+            }
             _ => {
                 log::warn!(
                     "{}:{}: #{} does not follow a matching SRC",
@@ -630,6 +596,7 @@ impl Assembler<'_> {
                 return;
             }
         };
+        set_offset_ids(offset_ids, line, &[]);
         keyframes.push(keyframe);
     }
 
@@ -714,15 +681,25 @@ impl Assembler<'_> {
 
     fn set_bar_graph(&mut self, line: &Line) {
         self.current = None;
-        // DJ LEVEL 분포(1)는 IIDX의 テンキー 표시 전환과 같이 구현할 때 연다(ADR 0021).
-        if line.int(1) != BAR_GRAPH_KIND_LAMP {
-            return;
-        }
+        // beatoraja `LR2SelectSkinLoader`처럼 막대는 하나이고 마지막 `#SRC_BAR_GRAPH`가 이긴다.
+        let kind = match line.int(1) {
+            BAR_GRAPH_KIND_LAMP => BarGraphKind::Lamp,
+            BAR_GRAPH_KIND_RANK => BarGraphKind::Rank,
+            other => {
+                log::warn!(
+                    "{}:{}: unknown #SRC_BAR_GRAPH kind {other}",
+                    line.file.display(),
+                    line.line_number
+                );
+                return;
+            }
+        };
         if let Some(source) = self.source(line) {
             self.bar.graph = Some(Element {
                 source,
                 ..Element::default()
             });
+            self.bar.graph_kind = kind;
         }
     }
 
@@ -741,6 +718,7 @@ impl Assembler<'_> {
             keyframe.y += keyframe.h;
             keyframe.h = -keyframe.h;
         }
+        set_offset_ids(&mut graph.offset_ids, line, &[]);
         graph.keyframes.push(keyframe);
     }
 
@@ -754,7 +732,7 @@ impl Assembler<'_> {
         }
     }
 
-    fn finish(mut self, header: SkinHeader, ops: &mut OpTable) -> SelectSkin {
+    fn finish(mut self, header: SkinHeader, ops: &mut OpTable, offsets: OffsetTable) -> SelectSkin {
         let mut images = std::mem::take(&mut self.images.images);
         let system_map = self.system_images.finish(&mut images);
         let fonts = append_fonts(self.fonts, &mut images);
@@ -855,18 +833,8 @@ impl Assembler<'_> {
             fonts,
             objects,
             bar,
+            offsets,
         }
-    }
-}
-
-/// beatoraja는 그래프 DST의 y를 그래프 아래 변으로 읽고(`y = 높이 - values[4]`) DST 폭·높이 대신 SRC의 그래프 크기를 쓴다.
-/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2ResultSkinLoader.java
-fn chart_destination(keyframe: Destination, size: &Destination) -> Destination {
-    Destination {
-        y: keyframe.y - size.h,
-        w: size.w,
-        h: size.h,
-        ..keyframe
     }
 }
 
@@ -885,20 +853,3 @@ impl BarPart {
         }
     }
 }
-
-/// beatoraja `SkinBPMGraph.normalizeColorString`처럼 16진수가 아닌 글자를 버리고 앞 6자리를 RGB로 읽는다.
-fn parse_hex_color(text: &str) -> Option<[u8; 3]> {
-    let digits: String = text
-        .chars()
-        .filter(char::is_ascii_hexdigit)
-        .take(HEX_COLOR_DIGITS)
-        .collect();
-    if digits.len() < HEX_COLOR_DIGITS {
-        return None;
-    }
-    let value = u32::from_str_radix(&digits, 16).ok()?;
-    let [_, r, g, b] = value.to_be_bytes();
-    Some([r, g, b])
-}
-
-const HEX_COLOR_DIGITS: usize = 6;

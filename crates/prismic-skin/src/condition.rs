@@ -135,6 +135,16 @@ impl<'a> Expander<'a> {
                 }
             }
             _ if !self.is_active() => {}
+            // beatoraja `LR2SkinLoader.loadSkin0`처럼 뒤에 오는 `#IF`가 보도록 op 값을 바로 바꾼다.
+            // https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2SkinLoader.java
+            "SETOPTION" => {
+                let op = line.int(1);
+                if op != 0 {
+                    self.ops
+                        .custom
+                        .insert(op.saturating_abs(), line.int(2) >= 1);
+                }
+            }
             "INCLUDE" => match self.resolver.resolve(line.text(1)) {
                 Some(path) => self.include(&path)?,
                 None => log::warn!(

@@ -5,12 +5,13 @@ use prismic_bms::SpeedChange;
 use prismic_skin::{
     BPM_CHART_COLOR_COUNT, BPM_CHART_COLOR_MAIN, BPM_CHART_COLOR_MAX, BPM_CHART_COLOR_MIN,
     BPM_CHART_COLOR_OTHER, BPM_CHART_COLOR_STOP, BPM_CHART_COLOR_TRANSITION, BpmChart, GaugeChart,
-    ImageIndex, NoteChart, NoteChartKind, StretchType,
+    ImageIndex, NoteChart, NoteChartKind, StretchType, TIMING_COLOR_CENTER, TIMING_COLOR_COUNT,
+    TIMING_COLOR_LINE, TIMING_COLOR_PGREAT, TimingChart,
 };
 
 use crate::layout::{ImageSize, SpriteInstance, SpriteList};
 use crate::skin_draw::{Animated, Placement};
-use crate::skin_state::SkinClock;
+use crate::skin_state::{RECENT_OFFSET_COUNT, SkinClock, SkinState};
 
 /// 노트 분포 그래프 한 열(1초)의 분류별 노트 수. 분류 번호는 `NoteChartKind`마다 다르고
 /// beatoraja `SkinNoteDistributionGraph`와 같다(종류 7개, 판정 6개, FAST/SLOW 10개).
@@ -101,6 +102,9 @@ const NOTE_CHART_MAJOR_GRID_SECONDS: usize = 60;
 const NOTE_CHART_MINOR_GRID_GRAY: f32 = 0.125;
 const NOTE_CHART_MAJOR_GRID_GRAY: f32 = 0.25;
 const WHITE_UV: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+/// beatoraja `SkinNoteDistributionGraph`가 플레이 중 현재 위치에 긋는 선의 폭(그래프 텍스처 px).
+const NOTE_CHART_CURSOR_WIDTH: f32 = 3.0;
+const MILLIS_PER_SECOND: f32 = 1000.0;
 /// beatoraja `SkinBPMGraph`: 세로축은 main BPM 대비 1/8~8배의 log10이고, 가로축은 곡 길이 + 1초다.
 const BPM_GRAPH_MIN_RATIO: f64 = 1.0 / 8.0;
 const BPM_GRAPH_MAX_RATIO: f64 = 8.0;
@@ -280,12 +284,14 @@ impl NoteChartDraw {
     }
 
     /// beatoraja `SkinNoteDistributionGraph`처럼 1초 한 열, 노트 하나 한 칸으로 아래부터 분류 순서대로 쌓는다.
-    /// 세로 칸 수는 20부터 10 단위로 늘리고 100에서 멈춘다.
+    /// 세로 칸 수는 20부터 10 단위로 늘리고 100에서 멈춘다. `cursor_ms`(플레이 중 곡 시각)가 있으면 그 자리에
+    /// 흰 세로선을 긋는다.
     pub(crate) fn draw(
         &self,
         clock: &dyn SkinClock,
         now_ns: i64,
         columns: &[NoteColumn],
+        cursor_ms: Option<i64>,
         out: &mut SpriteList,
     ) {
         if columns.is_empty() {
@@ -374,7 +380,34 @@ impl NoteChartDraw {
                 stacked += count;
             }
         }
+        if let Some(cursor_ms) = cursor_ms {
+            let seconds = cursor_ms as f32 / MILLIS_PER_SECOND;
+            let cursor_x = x + seconds * NOTE_CELL_PITCH * scale_x;
+            if cursor_x < x + w {
+                painter.fill(
+                    [cursor_x, y, NOTE_CHART_CURSOR_WIDTH * scale_x, h],
+                    [1.0; 3],
+                    1.0,
+                    out,
+                );
+            }
+        }
     }
+}
+
+/// 노트 분포 그래프 하나가 열 `column_count`개로 한 프레임에 낼 수 있는 최대 스프라이트 수.
+pub fn note_chart_sprite_budget(column_count: usize) -> usize {
+    let background = 1
+        + (NOTE_CHART_MAX_ROWS / NOTE_CHART_BAND_ROWS) as usize
+        + column_count.div_ceil(NOTE_CHART_MINOR_GRID_SECONDS);
+    let cells = column_count * NOTE_CHART_MAX_ROWS as usize;
+    let cursor = 1;
+    background + cells + cursor
+}
+
+/// BPM 그래프 하나가 속도 변화 `change_count`개로 낼 수 있는 최대 스프라이트 수(변화마다 가로선·세로선).
+pub fn bpm_chart_sprite_budget(change_count: usize) -> usize {
+    change_count * 2 + 1
 }
 
 fn note_chart_rows(columns: &[NoteColumn], category_count: usize) -> u32 {
@@ -625,4 +658,119 @@ pub(crate) fn bpm_graph_rects(
         [left, y_at(last.bpm), width - left + line, line],
         color_of(last.bpm),
     );
+}
+
+/// 타이밍 그래프 판정 창 띠 수(PGREAT, GREAT, GOOD, BAD, POOR).
+pub const TIMING_WINDOW_COUNT: usize = 5;
+/// beatoraja `SkinTimingVisualizer`가 배경에 10ms마다 긋는 눈금(검정, 알파 0.25).
+const TIMING_GRID_STEP_MS: i64 = 10;
+const TIMING_GRID_ALPHA: f32 = 0.25;
+/// beatoraja는 최근 판정 선 알파를 `선 색 알파 / 100 × (순번 + 1)`로 준다(가장 최근이 순번 99).
+const TIMING_LINE_ALPHA_STEPS: f32 = 100.0;
+
+/// 타이밍 그래프 하나가 낼 수 있는 최대 스프라이트 수. `judge_width_ms`는 스킨 값(음수는 0)이다.
+pub fn timing_chart_sprite_budget(judge_width_ms: i32) -> usize {
+    let cells = usize::try_from(judge_width_ms).unwrap_or(0) * 2 + 1;
+    let center_and_bands = 1 + TIMING_WINDOW_COUNT * 2;
+    let grid = cells / TIMING_GRID_STEP_MS as usize + 1;
+    center_and_bands + grid + RECENT_OFFSET_COUNT
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct TimingChartDraw {
+    animated: Animated,
+    judge_width_ms: i64,
+    line_width_px: f32,
+    colors: [[f32; 4]; TIMING_COLOR_COUNT],
+    draw_decay: bool,
+}
+
+impl TimingChartDraw {
+    pub(crate) fn new(chart: &TimingChart, sizes: &[ImageSize]) -> Option<Self> {
+        Some(Self {
+            animated: Animated::new(&chart.element, sizes)?,
+            judge_width_ms: i64::from(chart.judge_width_ms),
+            line_width_px: chart.line_width_px as f32,
+            colors: chart
+                .colors
+                .map(|rgba| rgba.map(|channel| f32::from(channel) / 255.0)),
+            draw_decay: chart.draw_decay,
+        })
+    }
+
+    /// beatoraja `SkinTimingVisualizer`처럼 ±`judge_width_ms`를 `2 × judge_width_ms + 1`칸으로 나눈 배경(판정 창 띠,
+    /// 가운데 선, 10ms 눈금) 위에 최근 판정 선을 그린다. FAST가 오른쪽이다.
+    /// `windows_ms`는 `SkinRenderer::set_timing_windows`와 같다.
+    pub(crate) fn draw(
+        &self,
+        state: &SkinState,
+        now_ns: i64,
+        windows_ms: &[[i64; 2]; TIMING_WINDOW_COUNT],
+        out: &mut SpriteList,
+    ) {
+        let Some(placement) = self.animated.place(state, now_ns) else {
+            return;
+        };
+        let painter = Painter {
+            animated: &self.animated,
+            placement: &placement,
+        };
+        let [x, y, w, h] = placement.rect_px;
+        let center = self.judge_width_ms;
+        let cell_w = w / (center * 2 + 1) as f32;
+        let x_of_cell = |cell: i64| x + cell as f32 * cell_w;
+        let fill_cells = |from: i64, to: i64, color: [f32; 4], out: &mut SpriteList| {
+            if to > from {
+                painter.fill(
+                    [x_of_cell(from), y, (to - from) as f32 * cell_w, h],
+                    [color[0], color[1], color[2]],
+                    color[3],
+                    out,
+                );
+            }
+        };
+        // 안쪽 창부터 바깥으로, 앞 창이 칠하지 않은 부분만 칠한다.
+        fill_cells(center, center + 1, self.colors[TIMING_COLOR_CENTER], out);
+        let (mut left_edge, mut right_edge) = (center, center + 1);
+        for (window, color) in windows_ms.iter().zip(&self.colors[TIMING_COLOR_PGREAT..]) {
+            let left = center + window[0].clamp(-center, center);
+            let right = center + window[1].clamp(-center, center) + 1;
+            if left < left_edge {
+                fill_cells(left, left_edge, *color, out);
+                left_edge = left;
+            }
+            if right > right_edge {
+                fill_cells(right_edge, right, *color, out);
+                right_edge = right;
+            }
+        }
+        let mut grid = center % TIMING_GRID_STEP_MS;
+        while grid < center * 2 + 1 {
+            painter.fill(
+                [x_of_cell(grid), y, cell_w, h],
+                [0.0; 3],
+                TIMING_GRID_ALPHA,
+                out,
+            );
+            grid += TIMING_GRID_STEP_MS;
+        }
+
+        let line = self.colors[TIMING_COLOR_LINE];
+        let rate = w / (center * 2 + 1) as f32;
+        for (age, offset_ms) in state.recent_offsets_ms() {
+            if offset_ms.abs() > center {
+                continue;
+            }
+            let alpha = line[3] / TIMING_LINE_ALPHA_STEPS * (age + 1) as f32;
+            let left = x + (w - self.line_width_px) / 2.0 + offset_ms as f32 * rate;
+            let rect = if self.draw_decay {
+                // beatoraja는 오래된 선일수록 짧게 그리고 세로 가운데를 맞춘다.
+                let line_h = h * age as f32 / RECENT_OFFSET_COUNT as f32;
+                [left, y + (h - line_h) / 2.0, self.line_width_px, line_h]
+            } else {
+                [left, y, self.line_width_px, h]
+            };
+            painter.fill(rect, [line[0], line[1], line[2]], alpha, out);
+        }
+    }
 }

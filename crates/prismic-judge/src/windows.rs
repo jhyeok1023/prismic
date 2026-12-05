@@ -20,3 +20,29 @@ pub(crate) const BAD_WINDOW_NS: i64 = frames_ns(15);
 // https://github.com/exch-bms2/beatoraja/blob/cdd5ffaaef52ca228b01f1b7af2adbf7c4a4a66a/src/bms/player/beatoraja/play/JudgeProperty.java
 pub(crate) const EMPTY_POOR_EARLY_NS: i64 = 500_000_000;
 pub(crate) const EMPTY_POOR_LATE_NS: i64 = 150_000_000;
+
+/// 판정 하나가 받아 주는 폭. 노트 시각 기준으로 이른 쪽과 늦은 쪽 폭(ns, 둘 다 0 이상)이다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JudgeWindow {
+    pub early_ns: i64,
+    pub late_ns: i64,
+}
+
+const fn symmetric(width_ns: i64) -> JudgeWindow {
+    JudgeWindow {
+        early_ns: width_ns,
+        late_ns: width_ns,
+    }
+}
+
+/// PGREAT, GREAT, GOOD, BAD, 空POOR 순서의 판정 폭. 화면 표시(타이밍 그래프)용이다.
+pub const JUDGE_WINDOWS: [JudgeWindow; 5] = [
+    symmetric(PGREAT_WINDOW_NS),
+    symmetric(GREAT_WINDOW_NS),
+    symmetric(GOOD_WINDOW_NS),
+    symmetric(BAD_WINDOW_NS),
+    JudgeWindow {
+        early_ns: EMPTY_POOR_EARLY_NS,
+        late_ns: EMPTY_POOR_LATE_NS,
+    },
+];

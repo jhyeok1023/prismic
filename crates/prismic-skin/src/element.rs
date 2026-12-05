@@ -1,4 +1,5 @@
-use crate::csv::Line;
+use crate::csv::{Line, parse_int};
+use crate::header::OFFSET_ID_MAX;
 
 /// SRC 줄. `x, y, w, h`는 원본 이미지 픽셀 좌표이고, 로드 후 `w`·`h`는 항상 양수다
 /// (LR2의 `-1` = 이미지 전체는 로드 때 실제 크기로 바꾼다). 이미지를 `div_x * div_y`칸으로 나눠 `cycle_ms` 동안 돌린다.
@@ -49,6 +50,8 @@ pub struct Element {
     pub draw_ops: Vec<i32>,
     /// SRC를 DST에 맞추는 방법(`#STRETCH`). 곡 선택 계열 스킨의 `#DST_IMAGE`만 쓴다.
     pub stretch: StretchType,
+    /// DST에 더할 오프셋 번호(`OffsetTable`, 런타임 오프셋). 첫 DST 줄의 것만 쓴다.
+    pub offset_ids: Vec<i32>,
 }
 
 /// `#STRETCH` 번호. 번호와 동작은 beatoraja `StretchType`과 같다.
@@ -107,8 +110,41 @@ pub(crate) fn parse_source(line: &Line, image: usize) -> Source {
     }
 }
 
+/// DST 21번 열부터의 오프셋 번호. 로더가 붙이는 `defaults`가 앞에 온다. 범위 밖 번호와 중복은 버린다.
+/// beatoraja `LR2SkinCSVLoader.readOffset`·`SkinObject.setOffsetID`와 같다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinObject.java
+pub(crate) fn parse_offset_ids(line: &Line, defaults: &[i32]) -> Vec<i32> {
+    let mut ids: Vec<i32> = Vec::new();
+    let listed = line
+        .fields
+        .iter()
+        .skip(OFFSET_FIRST_COLUMN)
+        .filter_map(|field| {
+            let digits: String = field
+                .chars()
+                .filter(|ch| ch.is_ascii_digit() || *ch == '-')
+                .collect();
+            parse_int(&digits)
+        });
+    for id in defaults.iter().copied().chain(listed) {
+        if (1..=OFFSET_ID_MAX).contains(&id) && !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+/// 아직 오프셋 번호가 없을 때만 이 줄의 번호를 쓴다(beatoraja `SkinObject.setOffsetID`는 처음 것만 받는다).
+pub(crate) fn set_offset_ids(target: &mut Vec<i32>, line: &Line, defaults: &[i32]) {
+    if target.is_empty() {
+        *target = parse_offset_ids(line, defaults);
+    }
+}
+
+const OFFSET_FIRST_COLUMN: usize = 21;
+
 /// 열 순서: `#DST_X, index, time, x, y, w, h, acc, a, r, g, b, blend, filter, angle, center, loop, timer, op1, op2, op3`.
-/// 21번째 열부터는 `#CUSTOMOFFSET` 번호인데 아직 지원하지 않아 읽지 않는다.
+/// 21번 열부터는 오프셋 번호다(`parse_offset_ids`).
 pub(crate) fn parse_destination(line: &Line) -> Destination {
     Destination {
         time_ms: line.int(2),

@@ -19,21 +19,27 @@ use std::rc::Rc;
 
 pub use assembler::SkinVideo;
 pub use element::{Destination, Element, Source, StretchType};
-pub use header::{CustomFile, CustomOption, SkinHeader, SkinResolution};
+pub use header::{
+    CustomFile, CustomOffset, CustomOption, OFFSET_AXIS_COUNT, OFFSET_HIDDEN_COVER, OFFSET_ID_MAX,
+    OFFSET_JUDGE_1P, OFFSET_LANECOVER, OFFSET_LIFT, OFFSET_NOTES_1P, OffsetTable, SkinHeader,
+    SkinOffset, SkinResolution,
+};
 pub use image::SkinImage;
 pub use lr2font::{Glyph, Lr2Font};
 pub use play::{
     BgaArea, ComboNumber, GrooveGauge, HiddenCover, JUDGMENT_KIND_COUNT, LANE_COUNT, LaneSprites,
     NowJudge, NumberAlign, PlaySkin, SceneTimes, SkinObject, Slider, SliderDirection,
+    TIMING_COLOR_CENTER, TIMING_COLOR_COUNT, TIMING_COLOR_LINE, TIMING_COLOR_PGREAT, TimingChart,
 };
 pub use select::{
     BAR_BODY_FOLDER, BAR_BODY_KIND_COUNT, BAR_BODY_SONG, BAR_LABEL_KIND_COUNT, BAR_LAMP_KIND_COUNT,
-    BAR_LAMP_NO_PLAY, BAR_LEVEL_KIND_COUNT, BAR_SLOT_COUNT, BAR_TITLE_FOLDER, BAR_TITLE_KIND_COUNT,
-    BAR_TITLE_NORMAL, BAR_TITLE_SONG, BPM_CHART_COLOR_COUNT, BPM_CHART_COLOR_MAIN,
-    BPM_CHART_COLOR_MAX, BPM_CHART_COLOR_MIN, BPM_CHART_COLOR_OTHER, BPM_CHART_COLOR_STOP,
-    BPM_CHART_COLOR_TRANSITION, BarGraph, BarGraphDirection, BarSkin, BarSlot, BpmChart,
-    GaugeChart, ImageIndex, NoteChart, NoteChartKind, NumberElement, NumberPadding, SelectObject,
-    SelectSkin, SystemImage, SystemImageSlot, TextAlign, TextElement, Track,
+    BAR_LAMP_NO_PLAY, BAR_LEVEL_KIND_COUNT, BAR_RANK_KIND_COUNT, BAR_SLOT_COUNT, BAR_TITLE_FOLDER,
+    BAR_TITLE_KIND_COUNT, BAR_TITLE_NORMAL, BAR_TITLE_SONG, BPM_CHART_COLOR_COUNT,
+    BPM_CHART_COLOR_MAIN, BPM_CHART_COLOR_MAX, BPM_CHART_COLOR_MIN, BPM_CHART_COLOR_OTHER,
+    BPM_CHART_COLOR_STOP, BPM_CHART_COLOR_TRANSITION, BarGraph, BarGraphDirection, BarGraphKind,
+    BarSkin, BarSlot, BpmChart, GaugeChart, ImageIndex, NoteChart, NoteChartKind, NumberElement,
+    NumberPadding, SelectObject, SelectSkin, SystemImage, SystemImageSlot, TextAlign, TextElement,
+    Track,
 };
 
 /// LR2 `#INFORMATION`에서 7K 플레이 스킨을 뜻하는 종류 번호(`SkinHeader::skin_type`).
@@ -83,6 +89,8 @@ pub struct SkinSettings {
     pub option_choices: BTreeMap<String, usize>,
     /// `CustomFile::title` → 확장자를 뺀 파일 이름. 없으면 `CustomFile::default_name`.
     pub file_choices: BTreeMap<String, String>,
+    /// `CustomOffset::title` → 값. 없으면 0이고, `CustomOffset::allowed`가 거짓인 축은 0으로 만든다.
+    pub offsets: BTreeMap<String, SkinOffset>,
 }
 
 /// 로드 시점에 참인 LR2 시스템 op(커스텀 옵션이 아닌 op). 여기 없는 op는 거짓으로 본다.
@@ -151,8 +159,9 @@ pub fn load_play_skin(
         lines,
         resolver,
         mut ops,
+        offsets,
     } = prepared;
-    let skin = play::assemble(header, &lines, &resolver, &mut ops);
+    let skin = play::assemble(header, &lines, &resolver, &mut ops, offsets);
     warn_unknown_ops(&ops);
     Ok(skin)
 }
@@ -198,7 +207,7 @@ pub fn load_decide_skin(
 }
 
 /// LR2 결과 화면 스킨을 읽는다. 이미지·숫자·글자 커맨드가 곡 선택 스킨과 같아 결과도 `SelectSkin`이다(곡 바는 비어 있다).
-/// 게이지·노트 분포 그래프는 아직 읽지 않고 경고만 남긴다. 경로 규칙과 경고는 `load_select_skin`과 같다.
+/// 경로 규칙과 경고는 `load_select_skin`과 같다.
 /// `#IF`는 `system_ops`(클리어 여부 등)로 평가한다. DST 그리기 조건의 커스텀 옵션이 아닌 op는 그릴 때 평가하도록 남긴다.
 ///
 /// # Errors
@@ -231,8 +240,9 @@ fn load_select_like_skin(
         lines,
         resolver,
         mut ops,
+        offsets,
     } = prepare(skin_path, skins_root, settings, system_ops, expected_type)?;
-    let skin = select::assemble(header, &lines, &resolver, &mut ops);
+    let skin = select::assemble(header, &lines, &resolver, &mut ops, offsets);
     warn_unknown_ops(&ops);
     Ok(skin)
 }
@@ -242,6 +252,7 @@ struct Prepared<'a> {
     lines: Vec<csv::Line>,
     resolver: path::PathResolver<'a>,
     ops: condition::OpTable,
+    offsets: OffsetTable,
 }
 
 fn prepare<'a>(
@@ -294,12 +305,23 @@ fn prepare<'a>(
             .collect(),
     };
 
+    let mut offsets = OffsetTable::default();
+    for offset in &header.custom_offsets {
+        let value = settings
+            .offsets
+            .get(&offset.title)
+            .copied()
+            .unwrap_or_default();
+        offsets.set(offset.id, value.masked(offset.allowed));
+    }
+
     let lines = condition::Expander::new(&mut ops, &resolver).expand_file(skin_path)?;
     Ok(Prepared {
         header,
         lines,
         resolver,
         ops,
+        offsets,
     })
 }
 

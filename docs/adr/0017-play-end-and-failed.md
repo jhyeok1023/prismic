@@ -21,7 +21,7 @@ beatoraja `BMSPlayer`의 STATE_PLAY → STATE_FINISHED / STATE_FAILED 전이를 
 - **곡 끝.**
   - 조건: 믹서가 끝났고 입력 스레드가 모든 노트를 판정했다(지금까지와 같다).
   - 페이드아웃 타이머를 켜고, 스킨 `#FADEOUT` ms 뒤에 결과로 간다.
-  - beatoraja의 `finishMargin`은 LR2 스킨에서 0이므로 따로 두지 않는다.
+  - 판정과 믹서가 끝난 뒤 스킨 `#FINISHMARGIN` ms를 더 기다린 다음 페이드아웃 타이머를 켠다(beatoraja STATE_FINISHED, ADR 0023). 처음에는 LR2 스킨에서 0이라 무시했지만, LR2 스킨도 `#FINISHMARGIN`을 쓸 수 있어 바꿨다.
 - **ESC.**
   - 노트가 남았으면 FAILED 타이머를 켠다. 그리고 판정을 멈추고(입력 스레드 종료), 믹서에 `StopTimeline`·`StopAllVoices`를 보낸다. 스킨 `#CLOSE` ms 뒤에 FAILED 결과로 간다.
   - 노트를 다 판정한 뒤의 ESC는 곡 끝과 같이 페이드아웃이다. beatoraja `stopPlay`가 노트 끝 뒤에는 STATE_FINISHED로 가는 것을 따른다.

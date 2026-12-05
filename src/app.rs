@@ -10,16 +10,20 @@ use std::time::{Duration, Instant};
 use prismic_config::{AudioConfig, Config, ScreenSkin};
 use prismic_gpu::{GpuError, ImageRgba8, TextureSetId, TextureUploader};
 use prismic_record::{BestRecord, BestRecords, RecordStore};
-use prismic_render::{GreenNumber, LaneCover, SpriteList};
+use prismic_render::{GreenNumber, LaneCover, SpriteList, step_hi_speed};
 use prismic_text::{ATLAS_SIZE_PX, TextRenderer};
 use sdl3::keyboard::Keycode;
 
-use crate::menu::{self, Boot, Select, SelectPosition, State, Ui};
+use crate::menu::{
+    self, Boot, OptionPanel, PanelAction, PanelKey, Select, SelectPosition, State, Ui,
+};
 use crate::play::{PlaySession, PlayStatus};
 use crate::preview::SongPreview;
 use crate::result::{self, PlayResult};
-use crate::select_skin::{self, LoadedScreen, SkinImages, SkinnedScreen, SystemImagePaths};
-use crate::song_load::{SongLoad, SongRequest};
+use crate::select_skin::{
+    self, LoadedScreen, SelectSettings, SkinImages, SkinnedScreen, SystemImagePaths,
+};
+use crate::song_load::{PlayOptions, ScrollSettings, SongLoad, SongRequest};
 use crate::texture_upload::{TEXTURE_UPLOAD_BYTES_PER_FRAME, UploadQueue};
 use crate::window::{self, Gpu};
 
@@ -292,6 +296,7 @@ impl Menu {
     fn draw_select(
         &mut self,
         best_records: &BestRecords,
+        settings: SelectSettings,
         text: &mut TextRenderer,
         sprites: &mut SpriteList,
         uploader: &mut TextureUploader<'_>,
@@ -306,7 +311,12 @@ impl Menu {
         match (&*state, select_screen.ready()) {
             (State::Boot(boot), _) => menu::draw_boot(text, line, *ui, boot, sprites),
             (State::Select(select), Some(skinned)) if !select.songs.is_empty() => {
-                skinned.draw(&select.view(best_records), text, sprites, uploader);
+                skinned.draw(
+                    &select.view(best_records, settings),
+                    text,
+                    sprites,
+                    uploader,
+                );
             }
             (State::Select(select), _) => {
                 menu::draw_select(text, line, *ui, select, sprites);
@@ -481,6 +491,13 @@ pub(crate) struct App {
     /// 플레이 중 START+건반으로 바뀌면 다음 곡에도 이어 쓴다.
     green_number: GreenNumber,
     lane_cover: LaneCover,
+    /// 곡 선택 옵션 패널로 바꾸면 다음 곡부터 쓴다.
+    play_options: PlayOptions,
+    /// START, SELECT 순서의 옵션 패널 키.
+    panel_keys: [Keycode; 2],
+    option_panel: OptionPanel,
+    /// 옵션 패널로 바꾼 값을 아직 `config.toml`에 쓰지 않았다.
+    panel_changes_unsaved: bool,
     skins_dir: PathBuf,
     play_skin: ScreenSkin,
     /// 스킨 화면의 시스템 폰트 글자. CLI 경로에서 폰트를 찾지 못하면 `None`이고 결과 화면을 건너뛴다.
@@ -527,6 +544,10 @@ impl App {
             audio: config.audio.clone(),
             green_number: GreenNumber::new(config.play.green_number),
             lane_cover: lane_cover_of(&config.play),
+            play_options: PlayOptions::of(&config.play),
+            panel_keys: panel_keys(&config.play),
+            option_panel: OptionPanel::default(),
+            panel_changes_unsaved: false,
             result_screens: ResultScreens::start(&config.skin.result, &skins_dir),
             skins_dir,
             play_skin: config.skin.play.clone(),
@@ -552,6 +573,7 @@ impl App {
             skin_path,
             skins_dir: skins_dir.clone(),
             skin_settings: config.skin.play.clone(),
+            options: PlayOptions::of(&config.play),
         });
         let (text, result_screens) = match load_text() {
             Ok(text) => (
@@ -567,6 +589,10 @@ impl App {
             audio: config.audio.clone(),
             green_number: GreenNumber::new(config.play.green_number),
             lane_cover: lane_cover_of(&config.play),
+            play_options: PlayOptions::of(&config.play),
+            panel_keys: panel_keys(&config.play),
+            option_panel: OptionPanel::default(),
+            panel_changes_unsaved: false,
             skins_dir,
             play_skin: config.skin.play.clone(),
             text,
@@ -590,13 +616,30 @@ impl App {
     fn remember_play_speed(&mut self, play: &PlaySession) {
         let green_number = play.green_number();
         let lane_cover = play.lane_cover();
-        if green_number == self.green_number && lane_cover == self.lane_cover {
+        if green_number == self.green_number
+            && lane_cover == self.lane_cover
+            && !self.panel_changes_unsaved
+        {
             return;
         }
         self.green_number = green_number;
         self.lane_cover = lane_cover;
-        if let Err(error) = save_play_speed(green_number, lane_cover) {
-            log::warn!("failed to save the green number and sudden+: {error}");
+        self.save_play_settings();
+    }
+
+    /// 옵션 패널로 바꾼 값이 남아 있으면 쓴다. 게임을 끝낼 때 부른다.
+    fn save_panel_changes(&mut self) {
+        if self.panel_changes_unsaved {
+            self.save_play_settings();
+        }
+    }
+
+    fn save_play_settings(&mut self) {
+        self.panel_changes_unsaved = false;
+        if let Err(error) =
+            save_play_settings(self.green_number, self.lane_cover, self.play_options)
+        {
+            log::warn!("failed to save the play settings: {error}");
         }
     }
 
@@ -622,6 +665,7 @@ impl App {
                 .map(|path| self.skins_dir.join(path)),
             skins_dir: self.skins_dir.clone(),
             skin_settings: self.play_skin.clone(),
+            options: self.play_options,
         });
         let title = chart.title.clone();
         menu.preview.stop();
@@ -711,9 +755,12 @@ impl App {
                 loaded,
                 gpu,
                 &self.audio,
-                self.green_number,
-                self.lane_cover,
+                ScrollSettings {
+                    green_number: self.green_number,
+                    lane_cover: self.lane_cover,
+                },
                 best,
+                self.play_options,
                 self.text.as_mut(),
             )?);
         }
@@ -807,20 +854,45 @@ impl App {
     }
 }
 
+/// 설정의 SDL 키 이름을 읽는다. 모르는 이름이면 기본 키를 쓴다.
+fn panel_keys(play: &prismic_config::PlayConfig) -> [Keycode; 2] {
+    let key = |name: &str, default: &str, fallback: Keycode| {
+        Keycode::from_name(name).unwrap_or_else(|| {
+            log::warn!("unknown option panel key {name:?}; using {default}");
+            Keycode::from_name(default).unwrap_or(fallback)
+        })
+    };
+    [
+        key(
+            &play.panel_start_key,
+            prismic_config::DEFAULT_PANEL_START_KEY,
+            Keycode::Tab,
+        ),
+        key(
+            &play.panel_select_key,
+            prismic_config::DEFAULT_PANEL_SELECT_KEY,
+            Keycode::Q,
+        ),
+    ]
+}
+
 fn lane_cover_of(play: &prismic_config::PlayConfig) -> LaneCover {
     LaneCover::new(play.sudden_plus, play.sudden_white, play.lift_white)
 }
 
-/// LIFT는 플레이 중에 바뀌지 않으므로 쓰지 않는다.
-fn save_play_speed(
+/// 플레이 중이나 옵션 패널에서 바뀌는 값만 쓴다. LIFT와 디스플레이 오프셋, 오토플레이는 게임 안에서 바뀌지 않는다.
+fn save_play_settings(
     green_number: GreenNumber,
     lane_cover: LaneCover,
+    options: PlayOptions,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let path = prismic_config::config_path()?;
     let mut config = prismic_config::load(&path)?;
     config.play.green_number = green_number.0;
     config.play.sudden_plus = lane_cover.sudden_plus;
     config.play.sudden_white = lane_cover.sudden_white;
+    config.play.judge_offset_ms = options.judge_offset_ms;
+    config.play.bga = options.bga;
     prismic_config::save(&path, &config)?;
     Ok(())
 }
@@ -938,7 +1010,10 @@ impl window::App for App {
                     self.phase = Phase::Result(scene);
                 }
             }
-            Phase::Quit => return false,
+            Phase::Quit => {
+                self.save_panel_changes();
+                return false;
+            }
         }
         true
     }
@@ -963,6 +1038,7 @@ impl window::App for App {
     }
 
     fn draw(&mut self, sprites: &mut SpriteList, uploader: &mut TextureUploader<'_>) {
+        let settings = self.select_settings();
         match &mut self.phase {
             Phase::Playing(play) => {
                 play.draw(sprites, uploader, self.text.as_mut());
@@ -987,7 +1063,7 @@ impl window::App for App {
                 let (Some(menu), Some(text)) = (&mut self.menu, &mut self.text) else {
                     return;
                 };
-                menu.draw_select(&self.best_records, text, sprites, uploader);
+                menu.draw_select(&self.best_records, settings, text, sprites, uploader);
                 upload_atlas(text, uploader);
             }
             Phase::Loading(loading) => {
@@ -1003,7 +1079,12 @@ impl window::App for App {
                 } = menu;
                 match (decide.ready(), &*state, loading.decide) {
                     (Some(screen), State::Select(select), true) => {
-                        screen.draw(&select.view(&self.best_records), text, sprites, uploader);
+                        screen.draw(
+                            &select.view(&self.best_records, settings),
+                            text,
+                            sprites,
+                            uploader,
+                        );
                     }
                     _ => menu::draw_loading(text, line, *ui, &loading.title, sprites),
                 }
@@ -1016,6 +1097,9 @@ impl window::App for App {
         match &mut self.phase {
             Phase::Playing(play) => play.on_key_up(key),
             Phase::Menu => {
+                if self.on_panel_key(key, false) {
+                    return;
+                }
                 if let Some(Menu {
                     state: State::Select(select),
                     ..
@@ -1060,6 +1144,9 @@ impl window::App for App {
 
 impl App {
     fn on_menu_key(&mut self, key: Keycode) {
+        if self.on_panel_key(key, true) {
+            return;
+        }
         let Some(menu) = &mut self.menu else {
             return;
         };
@@ -1105,6 +1192,79 @@ impl App {
             _ => {}
         }
         menu.on_selection_moved(before);
+    }
+
+    /// 옵션 패널 키와, 패널이 열린 동안의 키. 처리했으면 참이다. 패널이 열려 있으면 곡 이동과 결정을 막는다
+    /// (beatoraja `MusicSelectInputProcessor`는 패널이 열린 동안 바 입력을 받지 않는다).
+    fn on_panel_key(&mut self, key: Keycode, pressed: bool) -> bool {
+        let Some(menu) = &mut self.menu else {
+            return false;
+        };
+        let State::Select(select) = &mut menu.state else {
+            return false;
+        };
+        let panel_key = match self
+            .panel_keys
+            .iter()
+            .position(|&panel_key| panel_key == key)
+        {
+            Some(0) => Some(PanelKey::Start),
+            Some(_) => Some(PanelKey::Select),
+            None => None,
+        };
+        if let Some(panel_key) = panel_key {
+            self.option_panel.set_held(panel_key, pressed);
+            select.release_song_keys();
+            if let Some(screen) = menu.select_screen.ready() {
+                screen.set_panel(self.option_panel.panel());
+            }
+            return true;
+        }
+        if self.option_panel.panel() == 0 {
+            return false;
+        }
+        let action = menu::lane_of_key(key).and_then(|lane| self.option_panel.action(lane));
+        let Some(action) = action.filter(|_| pressed) else {
+            return true;
+        };
+        match action {
+            PanelAction::HiSpeed { faster } => {
+                let Some(base_bpm) = select
+                    .chart_entry()
+                    .map(|chart| chart.initial_bpm)
+                    .filter(|bpm| *bpm > 0.0)
+                else {
+                    return true;
+                };
+                let green_number =
+                    step_hi_speed(self.green_number, base_bpm, self.lane_cover, faster);
+                self.panel_changes_unsaved |= green_number != self.green_number;
+                self.green_number = green_number;
+            }
+            PanelAction::ToggleBga => {
+                self.play_options.bga = !self.play_options.bga;
+                self.panel_changes_unsaved = true;
+            }
+            PanelAction::JudgeOffset { step_ms } => {
+                let offset_ms = (self.play_options.judge_offset_ms + step_ms).clamp(
+                    *prismic_config::OFFSET_MS_RANGE.start(),
+                    *prismic_config::OFFSET_MS_RANGE.end(),
+                );
+                self.panel_changes_unsaved |= offset_ms != self.play_options.judge_offset_ms;
+                self.play_options.judge_offset_ms = offset_ms;
+            }
+        }
+        true
+    }
+
+    /// 곡 선택 화면이 보여 주는 플레이 설정.
+    fn select_settings(&self) -> SelectSettings {
+        SelectSettings {
+            green_number: self.green_number,
+            lane_cover: self.lane_cover,
+            judge_offset_ms: self.play_options.judge_offset_ms,
+            bga: self.play_options.bga,
+        }
     }
 
     /// 곡 이동 키를 누르고 있으면 곡을 계속 옮긴다.

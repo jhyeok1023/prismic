@@ -34,6 +34,7 @@ IIDX 자료(https://keionkakimasen.hatenadiary.com/entry/2022/11/12/190000):
   - 노트 기준선(노트 바닥, CN 시작 고정 자리, 판정선 아래 자르는 선)
   - 마디선
   - `#SRC_HIDDEN`·`#SRC_LIFT` 덮개. `#SRC_HIDDEN`의 사라지는 선도 함께 올라간다.
+  - 이 올림은 ADR 0023부터 DST 오프셋(LIFT = 3)으로 적용한다. 스킨이 DST에 다른 오프셋 id를 적었으면 그것도 더한다.
 - **SUD+ 그림.** 스킨의 커버 슬라이더(type 4·5)에 `sudden_white/1000`을 준다(SUD+를 껐으면 0). beatoraja는 lanecover × (1 − lift)를 주는데, 흰 숫자가 레인 전체 기준이라 같은 값이다.
 - **op.** 270(START 누름), 271(SUD+ 켬), 272(LIFT 켬)을 플레이 중 op로 둔다. HIDDEN+(273)는 구현하지 않아 거짓이다.
 - **숫자.** 14(SUD+ 흰 숫자), 314(LIFT 흰 숫자). 310·311 HS는 가린 길이를 넣어 계산한다.

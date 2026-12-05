@@ -1010,7 +1010,7 @@ fn select_note_and_bpm_charts_use_the_chart_size_and_the_dst_y_as_the_bottom_edg
 }
 
 #[test]
-fn select_slider_player_lamps_and_lamp_graph_are_read_and_rival_parts_are_ignored() {
+fn select_slider_player_lamps_and_last_bar_graph_are_read_and_rival_parts_are_ignored() {
     let skin = TempSkin::new();
     skin.write_cim("parts.cim", 200, 200);
     let text = format!(
@@ -1023,8 +1023,8 @@ fn select_slider_player_lamps_and_lamp_graph_are_read_and_rival_parts_are_ignore
          #DST_BAR_RIVAL_LAMP,1,0,-7,21,48,46,0,255,255,255,255\n\
          #SRC_BAR_TROPHY,0,0,0,0,40,40,1,1,0,0\n\
          #SRC_BAR_GRAPH,0,0,0,0,11,60,11,6,192,0\n\
-         #DST_BAR_GRAPH,0,0,300,40,-200,-8,0,255,255,255,255\n\
-         #SRC_BAR_GRAPH,1,0,0,60,28,10,28,1,0,0\n"
+         #SRC_BAR_GRAPH,1,0,0,60,28,10,28,2,0,0\n\
+         #DST_BAR_GRAPH,0,0,300,40,-200,-8,0,255,255,255,255\n"
     );
     let select = load_select(&skin, &text);
     let [SelectObject::Slider(slider)] = select.objects.as_slice() else {
@@ -1040,8 +1040,151 @@ fn select_slider_player_lamps_and_lamp_graph_are_read_and_rival_parts_are_ignore
         select.bar.player_lamps[1].as_ref().unwrap().keyframes[0].y,
         -7
     );
+    // beatoraja처럼 막대는 하나이고 마지막 `#SRC_BAR_GRAPH`(DJ LEVEL 분포)가 이긴다.
+    assert_eq!(select.bar.graph_kind, crate::BarGraphKind::Rank);
     let graph = select.bar.graph.as_ref().unwrap();
-    assert_eq!((graph.source.div_x, graph.source.div_y), (11, 6));
+    assert_eq!((graph.source.div_x, graph.source.div_y), (28, 2));
     let frame = graph.keyframes[0];
     assert_eq!((frame.x, frame.y, frame.w, frame.h), (100, 32, 200, 8));
+}
+
+#[test]
+fn play_charts_timing_and_buttons_use_the_chart_size_and_value_cells() {
+    let skin = TempSkin::new();
+    skin.write_cim("button.cim", 40, 10);
+    let loaded = skin.load(&format!(
+        "{HEADER}#IMAGE,.\\LR2files\\Theme\\T\\button.cim\n\
+         #SRC_NOTECHART_1P,1,111,0,0,1,1,1,1,0,41,560,150,0,500,500,1,1,1\n\
+         #DST_NOTECHART_1P,0,0,100,400,1,1,0,255,255,255,255,0,0,0,0,0,0,0,0,0,43\n\
+         #SRC_BPMCHART,560,150,500,2,00ff00,0000ff,ff0000,ffff00,ff00ff,7f7f7f\n\
+         #DST_BPMCHART,0,0,100,400,1,1,0,255,255,255,255\n\
+         #SRC_TIMING_1P,0,0,0,560,125,250,9,00ff00ff,ffffff,0088ffcc,zz,ffff00cc,ff8800cc,ff0000cc,1,1\n\
+         #DST_TIMING_1P,0,0,100,600,1,1,0,255,255,255,255\n\
+         #SRC_BUTTON,0,0,0,0,40,10,4,1,0,0,72,0,0,0,2\n\
+         #DST_BUTTON,0,0,10,20,20,10,0,255,255,255,255\n"
+    ));
+    let [
+        SkinObject::NoteChart(notes),
+        SkinObject::BpmChart(bpm),
+        SkinObject::TimingChart(timing),
+        SkinObject::ImageIndex(button),
+    ] = loaded.objects.as_slice()
+    else {
+        panic!("{:?}", loaded.objects);
+    };
+    assert_eq!(notes.kind, NoteChartKind::Judge);
+    assert_eq!(notes.element.offset_ids, [43]);
+    let keyframe = notes.element.keyframes[0];
+    assert_eq!((keyframe.y, keyframe.w, keyframe.h), (250, 560, 150));
+    assert_eq!(bpm.element.keyframes[0].y, 250);
+    let keyframe = timing.element.keyframes[0];
+    assert_eq!((keyframe.y, keyframe.w, keyframe.h), (475, 560, 125));
+    assert_eq!(
+        (
+            timing.judge_width_ms,
+            timing.line_width_px,
+            timing.draw_decay
+        ),
+        (250, 4, true)
+    );
+    assert_eq!(timing.colors[TIMING_COLOR_LINE], [0x00, 0xff, 0x00, 0xff]);
+    assert_eq!(timing.colors[TIMING_COLOR_CENTER], [0xff, 0xff, 0xff, 0xff]);
+    assert_eq!(
+        timing.colors[TIMING_COLOR_PGREAT + 1],
+        [0xff, 0x00, 0x00, 0xff]
+    );
+    assert_eq!(timing.colors[TIMING_COLOR_COUNT - 1], [0; 4]);
+    assert_eq!((button.value_id, button.cells_per_value), (72, 2));
+}
+
+#[test]
+fn bpm_and_stop_lines_and_note_area_read_offset_ids() {
+    let skin = TempSkin::new();
+    skin.write_cim("line.cim", 10, 10);
+    let loaded = skin.load(&format!(
+        "{HEADER}#IMAGE,.\\LR2files\\Theme\\T\\line.cim\n\
+         #SRC_LINE,2,0,0,0,10,2,1,1,0,0\n#DST_LINE,2,0,75,720,431,3,0,255,255,255,255,0,0,0,0,0,0,0,0,0,49\n\
+         #SRC_LINE,4,0,0,0,10,2,1,1,0,0\n#DST_LINE,4,0,75,720,431,3,0,255,255,255,255\n\
+         #SRC_LINE,6,0,0,0,10,2,1,1,0,0\n\
+         #SRC_NOTE,1,0,0,0,10,2,1,1,0,0\n\
+         #DST_NOTE,1,0,10,700,20,10,0,255,255,255,255,0,0,0,0,0,0,0,0,0,49\n\
+         #DST_NOTE,2,0,30,700,20,10,0,255,255,255,255,0,0,0,0,0,0,0,0,0,50\n"
+    ));
+    assert!(loaded.bar_line.is_none());
+    assert_eq!(loaded.bpm_line.unwrap().offset_ids, [OFFSET_LIFT, 49]);
+    assert_eq!(loaded.stop_line.unwrap().offset_ids, [OFFSET_LIFT]);
+    assert_eq!(loaded.note_offset_ids, [OFFSET_NOTES_1P, 49]);
+}
+
+#[test]
+fn custom_offsets_take_user_values_only_on_allowed_axes() {
+    let skin = TempSkin::new();
+    let offset = SkinOffset {
+        x: 5,
+        y: 6,
+        w: 7,
+        h: 8,
+        r: 9,
+        a: -10,
+    };
+    let settings = SkinSettings {
+        offsets: [
+            ("Frame".to_owned(), offset),
+            ("Judge offset".to_owned(), offset),
+        ]
+        .into(),
+        ..SkinSettings::default()
+    };
+    let loaded = skin.load_with(
+        &format!("{HEADER}#CUSTOMOFFSET,Frame,40,1,0,1,0,0,1\n#CUSTOMOFFSET,Lane,41\n"),
+        &settings,
+    );
+    let titles: Vec<&str> = loaded
+        .header
+        .custom_offsets
+        .iter()
+        .map(|offset| offset.title.as_str())
+        .collect();
+    assert_eq!(titles, ["Frame", "Lane", "Notes offset", "Judge offset"]);
+    assert_eq!(
+        loaded.offsets.get(40),
+        SkinOffset {
+            x: 5,
+            w: 7,
+            a: -10,
+            ..SkinOffset::default()
+        }
+    );
+    assert_eq!(loaded.offsets.get(41), SkinOffset::default());
+    assert_eq!(
+        loaded.offsets.get(OFFSET_JUDGE_1P),
+        SkinOffset { r: 0, ..offset }
+    );
+}
+
+#[test]
+fn setoption_changes_later_conditions_and_play_timings_are_read() {
+    let skin = TempSkin::new();
+    skin.write_cim("a.cim", 4, 4);
+    let loaded = skin.load(&format!(
+        "{HEADER}#IMAGE,.\\LR2files\\Theme\\T\\a.cim\n\
+         #SETOPTION,900,1\n#JUDGETIMER,2\n#FINISHMARGIN,1500\n#DST_NOTE2,600\n#DST_NOTE_EXPANSION_RATE,120,120\n\
+         #STRETCH,1\n\
+         #IF,900\n#SRC_IMAGE,0,0,0,0,1,1,1,1,0,0\n#DST_IMAGE,0,0,0,0,1,1,0,255,255,255,255\n#ENDIF\n\
+         #IF,901\n#SRC_IMAGE,0,0,0,0,1,1,1,1,0,0\n#DST_IMAGE,0,0,0,0,1,1,0,255,255,255,255\n#ENDIF\n\
+         #SRC_SLIDER_REFNUMBER,0,0,0,0,1,1,1,1,0,0,1,100,313,0,1,9999\n\
+         #DST_SLIDER,0,0,0,0,1,1,0,255,255,255,255\n"
+    ));
+    let images = image_elements(&loaded);
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].stretch, StretchType::FitInner);
+    assert_eq!(loaded.judge_timer, 2);
+    assert_eq!(loaded.scene_times.finish_margin_ms, 1500);
+    let Some(SkinObject::Slider(slider)) = loaded.objects.last() else {
+        panic!("{:?}", loaded.objects);
+    };
+    assert_eq!(
+        (slider.value_id, slider.number_range),
+        (313, Some([1, 9999]))
+    );
 }

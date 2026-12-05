@@ -45,6 +45,7 @@ LITONE5 `Play/AC7.lr2skin` 기준으로 플레이 화면에서 빠진 것이 많
 ## 결과
 
 - AC7에서 남는 unsupported 경고는 beatoraja 확장과 마우스 버튼뿐이다: `#IMAGESET`, `#STRETCH`, `#SRC_NOTECHART_1P`, `#SRC_BPMCHART`, `#SRC_TIMING_1P`, `#SRC_SLIDER_REFNUMBER`, `#SRC_BUTTON`, `#CUSTOMOFFSET`. 이번 범위에서 빼기로 했다(사용자 결정).
+  - 이 중 `#IMAGESET`·`#SRC_IMAGESET`을 뺀 나머지는 ADR 0023에서 구현했다.
 - DST 높이가 키프레임 사이에서 보간되는 글자는 중간 크기 글리프를 플레이 중에 처음 만들 수 있다. LITONE5의 곡 정보 글자는 높이가 고정이라 해당하지 않는다.
 - 글자 오브젝트 하나의 스프라이트 몫은 128자로 잡았다. 더 긴 제목은 뒤쪽 글자가 빠진다.
 - 레인 커버 숫자(14·314·1312~1327)와 슬라이더 type 4는 ADR 0018에서 채운다.

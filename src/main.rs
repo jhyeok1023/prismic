@@ -30,11 +30,6 @@ use window::{WindowMode, WindowSettings};
 const USAGE: &str = "usage: prismic [--fullscreen] [<chart path> [play skin .lr2skin path]]";
 const FULLSCREEN_FLAG: &str = "--fullscreen";
 const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
-// 설정 파일에 아직 넣지 않은 플레이 설정.
-const DISPLAY_OFFSET_MS: i64 = 0;
-const JUDGE_OFFSET_MS: i64 = 0;
-/// `true`면 노트 키음을 타임라인으로 재생하고 입력을 받지 않는다.
-const AUTOPLAY: bool = false;
 /// 한 프레임에 노트와 마디선에 쓰는 최대 스프라이트 수. 노트 하나는 최대 3개(LN 몸통·시작·끝)다.
 /// 스킨 오브젝트 몫은 `skin_budget::sprite_capacity`가 더한다.
 const NOTE_SPRITE_CAPACITY: usize = 4096;

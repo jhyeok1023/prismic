@@ -182,7 +182,7 @@ pub(crate) fn motion_of(track: &Track) -> Option<Motion> {
         .iter()
         .map(|keyframe| normalized(*keyframe))
         .collect();
-    Motion::new(keyframes, &track.draw_ops)
+    Motion::new(keyframes, &track.draw_ops, &track.offset_ids)
 }
 
 /// 글자를 그리는 데 필요한, 화면과 상관없는 것들.

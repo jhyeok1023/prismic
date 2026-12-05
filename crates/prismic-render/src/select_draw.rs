@@ -6,8 +6,9 @@
 
 use prismic_skin::{
     BAR_BODY_FOLDER, BAR_BODY_KIND_COUNT, BAR_BODY_SONG, BAR_LAMP_KIND_COUNT, BAR_LEVEL_KIND_COUNT,
-    BAR_TITLE_FOLDER, BAR_TITLE_NORMAL, BAR_TITLE_SONG, BpmChart, Element, GaugeChart, ImageIndex,
-    Lr2Font, NoteChart, NoteChartKind, NumberElement, SelectObject, SelectSkin, StretchType, Track,
+    BAR_RANK_KIND_COUNT, BAR_TITLE_FOLDER, BAR_TITLE_NORMAL, BAR_TITLE_SONG, BarGraphKind,
+    BpmChart, Element, GaugeChart, ImageIndex, Lr2Font, NoteChart, NoteChartKind, NumberElement,
+    OffsetTable, SelectObject, SelectSkin, StretchType, Track,
 };
 
 use crate::layout::{ImageSize, SpriteList, image_sizes};
@@ -15,7 +16,7 @@ use crate::result_graph::{
     BpmChartDraw, BpmGraph, GaugeChartDraw, GaugeHistory, ImageIndexDraw, NoteChartDraw,
     NoteColumn, StretchedImageDraw,
 };
-use crate::skin_draw::{Animated, Motion, Placement, SliderDraw};
+use crate::skin_draw::{Animated, DstOffset, Motion, Placement, SliderDraw};
 use crate::skin_parts::{BarGraphDraw, NumberDraw, SystemFont, TextContext, TextDraw, motion_of};
 use crate::skin_state::SkinClock;
 
@@ -23,6 +24,11 @@ use crate::skin_state::SkinClock;
 const TIMER_STARTINPUT: usize = 1;
 const TIMER_FADEOUT: usize = 2;
 const TIMER_SONGBAR_CHANGE: usize = 11;
+/// 옵션 패널 n(1~3)이 열린 타이머는 `TIMER_PANEL1_ON + n - 1`, 닫힌 타이머는 `TIMER_PANEL1_OFF + n - 1`이다.
+const TIMER_PANEL1_ON: usize = 21;
+const TIMER_PANEL1_OFF: usize = 31;
+const PANEL_COUNT: usize = 3;
+const OPTION_PANEL1: i32 = 21;
 const TIMER_SLOT_COUNT: usize = 64;
 const NANOS_PER_MILLI: i64 = 1_000_000;
 /// `#SRC_BAR_LABEL` 번호. beatoraja `BarRenderer`는 CN이면 3을, 없으면 0(LN)을 그린다.
@@ -49,8 +55,10 @@ pub struct BarInfo<'a> {
     /// LR2 클리어 램프 번호(`prismic_skin::BAR_LAMP_NO_PLAY` 등).
     pub lamp: usize,
     pub labels: BarLabels,
-    /// 폴더 바 안 차트의 LR2 램프 번호별 수. 곡 바는 모두 0이고, 합이 0이면 램프 분포를 그리지 않는다.
+    /// 폴더 바 안 차트의 LR2 램프 번호별 수. 곡 바는 모두 0이고, 합이 0이면 분포를 그리지 않는다.
     pub lamp_distribution: [u32; BAR_LAMP_KIND_COUNT],
+    /// 폴더 바 안 차트의 스코어 랭크 칸(0~27)별 수. 기록이 없는 차트는 0번 칸이다.
+    pub rank_distribution: [u32; BAR_RANK_KIND_COUNT],
 }
 
 /// 곡 바에 붙이는 라벨. 롱노트는 모두 CN이다(CLAUDE.md).
@@ -72,6 +80,11 @@ pub trait SelectSource {
     fn op(&self, id: i32) -> bool;
     /// 값이 없으면 `None`(그리지 않는다).
     fn number(&self, id: i32) -> Option<i32>;
+    /// `#SRC_BUTTON` 그림 칸 번호. beatoraja는 버튼 번호를 숫자 번호와 따로 두므로(72는 숫자로 최대 점수, 버튼으로
+    /// BGA) 화면이 겹치는 번호를 따로 답할 수 있게 한다. 기본은 `number`다.
+    fn button(&self, id: i32) -> Option<i32> {
+        self.number(id)
+    }
     /// 값이 없으면 빈 문자열(그리지 않는다).
     fn text(&self, id: i32) -> &str;
     /// 막대 그래프 값(beatoraja `SkinProperty.RATE_*`). 0~1이고 모르는 값은 0이다.
@@ -101,6 +114,7 @@ pub struct SelectState {
     scene_start_ns: i64,
     start_input_ms: i64,
     timers_ns: [Option<i64>; TIMER_SLOT_COUNT],
+    panel: usize,
 }
 
 impl SelectState {
@@ -112,7 +126,36 @@ impl SelectState {
             scene_start_ns,
             start_input_ms: i64::from(start_input_ms.max(0)),
             timers_ns,
+            panel: 0,
         }
+    }
+
+    /// 열린 옵션 패널(0 = 닫힘, 1~3). 바뀌면 beatoraja `MusicSelector.setPanelState`처럼 앞 패널의 닫힘 타이머와
+    /// 새 패널의 열림 타이머를 켜고, 반대쪽 타이머를 끈다. 3보다 큰 번호는 0으로 본다.
+    /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/select/MusicSelector.java
+    pub fn set_panel(&mut self, panel: usize, now_ns: i64) {
+        let panel = if panel <= PANEL_COUNT { panel } else { 0 };
+        if panel == self.panel {
+            return;
+        }
+        if self.panel != 0 {
+            self.timers_ns[TIMER_PANEL1_OFF + self.panel - 1] = Some(now_ns);
+            self.timers_ns[TIMER_PANEL1_ON + self.panel - 1] = None;
+        }
+        if panel != 0 {
+            self.timers_ns[TIMER_PANEL1_ON + panel - 1] = Some(now_ns);
+            self.timers_ns[TIMER_PANEL1_OFF + panel - 1] = None;
+        }
+        self.panel = panel;
+    }
+
+    pub fn panel(&self) -> usize {
+        self.panel
+    }
+
+    /// 타이머 `timer`가 켜진 시각. 꺼져 있거나 모르는 번호면 `None`.
+    pub(crate) fn timer_started_ns(&self, timer: usize) -> Option<i64> {
+        self.timers_ns.get(timer).copied().flatten()
     }
 
     pub fn update(&mut self, now_ns: i64) {
@@ -152,6 +195,7 @@ impl SelectState {
 struct Clock<'a> {
     state: &'a SelectState,
     source: &'a dyn SelectSource,
+    offsets: &'a OffsetTable,
 }
 
 impl SkinClock for Clock<'_> {
@@ -159,16 +203,24 @@ impl SkinClock for Clock<'_> {
         let started_ns = if timer <= 0 {
             self.state.scene_start_ns
         } else {
-            usize::try_from(timer)
-                .ok()
-                .and_then(|index| self.state.timers_ns.get(index).copied().flatten())?
+            self.state.timer_started_ns(usize::try_from(timer).ok()?)?
         };
         Some((now_ns - started_ns).div_euclid(NANOS_PER_MILLI))
     }
 
     fn op(&self, op: i32) -> bool {
-        let on = self.source.op(op.saturating_abs());
+        let id = op.saturating_abs();
+        // beatoraja `BooleanPropertyFactory`의 select_panel1~3(21~23): 그 패널이 열려 있다.
+        // https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/property/BooleanPropertyFactory.java
+        let on = match usize::try_from(id - OPTION_PANEL1 + 1) {
+            Ok(panel @ 1..=PANEL_COUNT) => self.state.panel == panel,
+            _ => self.source.op(id),
+        };
         if op > 0 { on } else { !on }
+    }
+
+    fn offset(&self, id: i32) -> DstOffset {
+        DstOffset::from_skin(self.offsets.get(id))
     }
 }
 
@@ -232,6 +284,7 @@ struct BarDraw {
     lamps: Vec<Option<Animated>>,
     labels: Vec<Option<Animated>>,
     graph: Option<Animated>,
+    graph_kind: BarGraphKind,
 }
 
 impl BarDraw {
@@ -300,6 +353,7 @@ impl BarDraw {
                 .graph
                 .as_ref()
                 .and_then(|graph| Animated::new(&map.element(graph), sizes)),
+            graph_kind: bar.graph_kind,
         }
     }
 
@@ -384,11 +438,11 @@ impl BarDraw {
         }
     }
 
-    /// beatoraja `SkinDistributionGraph.draw`(종류 0). 칸 수가 램프 수보다 적으면 그리지 않는다.
+    /// beatoraja `SkinDistributionGraph.draw`. 칸 수가 분포 칸 수보다 적으면 그리지 않는다.
     /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/select/SkinDistributionGraph.java
-    fn draw_lamp_graph(
+    fn draw_distribution_graph(
         &self,
-        counts: &[u32; BAR_LAMP_KIND_COUNT],
+        info: &BarInfo<'_>,
         clock: &Clock<'_>,
         now_ns: i64,
         anchor: [f32; 2],
@@ -397,7 +451,12 @@ impl BarDraw {
         let Some(graph) = &self.graph else {
             return;
         };
-        let frame_count = graph.sprite.cell_count() / BAR_LAMP_KIND_COUNT as i64;
+        let counts: &[u32] = match self.graph_kind {
+            BarGraphKind::Lamp => &info.lamp_distribution,
+            BarGraphKind::Rank => &info.rank_distribution,
+        };
+        let cells_per_frame = self.graph_kind.cell_count() as i64;
+        let frame_count = graph.sprite.cell_count() / cells_per_frame;
         if frame_count == 0 {
             return;
         }
@@ -405,13 +464,12 @@ impl BarDraw {
             return;
         };
         let [x, y, w, h] = placement.rect_px;
-        let first_cell =
-            graph.source_frame(clock, now_ns, frame_count) * BAR_LAMP_KIND_COUNT as i64;
-        for segment in lamp_graph_segments(counts, w) {
+        let first_cell = graph.source_frame(clock, now_ns, frame_count) * cells_per_frame;
+        for segment in distribution_segments(counts, w) {
             graph.push(
                 &placement,
                 [anchor[0] + x + segment.x_px, anchor[1] + y, segment.w_px, h],
-                first_cell + segment.lamp as i64,
+                first_cell + segment.cell as i64,
                 out,
             );
         }
@@ -462,9 +520,7 @@ impl BarDraw {
                         );
                         body_sprite.push(&body, body.rect_px, cell, out);
                     }
-                    Pass::Graph => {
-                        self.draw_lamp_graph(&info.lamp_distribution, clock, now_ns, anchor, out)
-                    }
+                    Pass::Graph => self.draw_distribution_graph(&info, clock, now_ns, anchor, out),
                     Pass::Lamp => {
                         if let Some(Some(lamp)) = self.lamps.get(info.lamp) {
                             draw_part(lamp, clock, now_ns, anchor, out);
@@ -517,30 +573,31 @@ enum Pass {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct LampSegment {
-    pub(crate) lamp: usize,
+pub(crate) struct DistributionSegment {
+    /// 램프 번호 또는 랭크 칸.
+    pub(crate) cell: usize,
     pub(crate) x_px: f32,
     pub(crate) w_px: f32,
 }
 
-/// 램프 분포 막대의 칸. beatoraja처럼 높은 램프 번호(10)부터 왼쪽에 놓고, 폭은 수에 비례한다.
-/// 수가 0인 램프는 내지 않는다.
-pub(crate) fn lamp_graph_segments(
-    counts: &[u32; BAR_LAMP_KIND_COUNT],
+/// 분포 막대의 칸. beatoraja처럼 높은 번호(램프 10, 랭크 27)부터 왼쪽에 놓고, 폭은 수에 비례한다.
+/// 수가 0인 칸은 내지 않는다.
+pub(crate) fn distribution_segments(
+    counts: &[u32],
     width_px: f32,
-) -> impl Iterator<Item = LampSegment> + '_ {
+) -> impl Iterator<Item = DistributionSegment> + '_ {
     let total: u64 = counts.iter().map(|&count| u64::from(count)).sum();
     let mut before: u64 = 0;
-    (0..BAR_LAMP_KIND_COUNT)
+    (0..counts.len())
         .rev()
         .filter(move |_| total > 0)
-        .filter_map(move |lamp| {
-            let count = u64::from(counts[lamp]);
+        .filter_map(move |cell| {
+            let count = u64::from(counts[cell]);
             if count == 0 {
                 return None;
             }
-            let segment = LampSegment {
-                lamp,
+            let segment = DistributionSegment {
+                cell,
                 x_px: (before as f64 * f64::from(width_px) / total as f64) as f32,
                 w_px: (count as f64 * f64::from(width_px) / total as f64) as f32,
             };
@@ -571,6 +628,7 @@ pub struct SelectRenderer {
     bar: BarDraw,
     fonts: Vec<Option<Lr2Font>>,
     sizes: Vec<ImageSize>,
+    offsets: OffsetTable,
 }
 
 /// 스킨이 크기를 모르는 이미지(동영상, `SelectSkin::system_images`)를 올린 스트리밍 텍스처.
@@ -693,6 +751,7 @@ impl SelectRenderer {
             bar: BarDraw::new(skin, &map, &sizes),
             fonts: skin.fonts.clone(),
             sizes,
+            offsets: skin.offsets.clone(),
         }
     }
 
@@ -704,7 +763,11 @@ impl SelectRenderer {
         now_ns: i64,
         out: &mut SpriteList,
     ) {
-        let clock = Clock { state, source };
+        let clock = Clock {
+            state,
+            source,
+            offsets: &self.offsets,
+        };
         let text_context = TextContext {
             fonts: &self.fonts,
             sizes: &self.sizes,
@@ -716,17 +779,23 @@ impl SelectRenderer {
                 DrawObject::GaugeChart(chart) => {
                     chart.draw(&clock, now_ns, source.gauge_history(), out);
                 }
-                DrawObject::NoteChart(chart) => {
-                    chart.draw(&clock, now_ns, source.note_distribution(chart.kind()), out)
-                }
+                DrawObject::NoteChart(chart) => chart.draw(
+                    &clock,
+                    now_ns,
+                    source.note_distribution(chart.kind()),
+                    None,
+                    out,
+                ),
                 DrawObject::ImageIndex(index) => {
-                    index.draw(&clock, now_ns, source.number(index.value_id()), out);
+                    index.draw(&clock, now_ns, source.button(index.value_id()), out);
                 }
                 DrawObject::BpmChart(chart) => {
                     chart.draw(&clock, now_ns, source.bpm_graph(), out);
                 }
                 DrawObject::Slider(slider) => {
-                    slider.draw(&clock, now_ns, source.rate(slider.value_id()), out);
+                    let id = slider.value_id();
+                    let position = slider.position(|| source.rate(id), || source.number(id));
+                    slider.draw(&clock, now_ns, position, out);
                 }
                 DrawObject::Number(number) => {
                     number.draw(

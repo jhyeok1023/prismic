@@ -5,14 +5,15 @@ use std::path::PathBuf;
 
 use crate::condition::OpTable;
 use crate::csv::Line;
-use crate::element::{Destination, Element, Source, parse_source};
+use crate::element::{Destination, Element, Source, parse_destination, parse_source};
 use crate::image::{SkinImage, load_image};
 use crate::lr2font::{LoadedFont, Lr2Font, load_lr2_font};
 use crate::path::PathResolver;
 use crate::play::{NumberAlign, Slider, SliderDirection};
 use crate::select::{
-    BarGraph, BarGraphDirection, NumberElement, NumberPadding, SystemImage, SystemImageSlot,
-    TextAlign, TextElement, Track,
+    BPM_CHART_COLOR_COUNT, BarGraph, BarGraphDirection, BpmChart, ImageIndex, NoteChart,
+    NoteChartKind, NumberElement, NumberPadding, SystemImage, SystemImageSlot, TextAlign,
+    TextElement, Track,
 };
 
 /// LR2 시스템 이미지(`gr` 100 이상: STAGEFILE, BANNER 등)의 시작 번호.
@@ -402,7 +403,9 @@ pub(crate) fn parse_text(line: &Line, text_id: i32) -> TextElement {
 }
 
 /// 열 순서: `#SRC_SLIDER, (NULL), gr, x, y, w, h, div_x, div_y, cycle, timer, muki, range, type`.
-pub(crate) fn parse_slider(line: &Line, source: Source) -> Slider {
+/// `references_number`면 `#SRC_SLIDER_REFNUMBER`이고 type이 숫자 번호, 15·16번 열이 그 숫자의 min·max다
+/// (beatoraja `LR2SkinCSVLoader` SRC_SLIDER_REFNUMBER).
+pub(crate) fn parse_slider(line: &Line, source: Source, references_number: bool) -> Slider {
     let direction = match line.int(11) {
         1 => SliderDirection::Right,
         2 => SliderDirection::Down,
@@ -417,6 +420,7 @@ pub(crate) fn parse_slider(line: &Line, source: Source) -> Slider {
         direction,
         range_px: line.int(12),
         value_id: line.int(13),
+        number_range: references_number.then(|| [line.int(15), line.int(16)]),
     }
 }
 
@@ -436,4 +440,122 @@ pub(crate) fn parse_bar_graph(line: &Line, source: Source) -> BarGraph {
             BarGraphDirection::Right
         },
     }
+}
+
+/// 색 열이 비었거나 읽지 못할 때 쓰는 beatoraja `SkinBPMGraph`의 기본값.
+const BPM_CHART_DEFAULT_COLORS: [[u8; 3]; BPM_CHART_COLOR_COUNT] = [
+    [0x00, 0xff, 0x00],
+    [0x00, 0x00, 0xff],
+    [0xff, 0x00, 0x00],
+    [0xff, 0xff, 0x00],
+    [0xff, 0x00, 0xff],
+    [0x7f, 0x7f, 0x7f],
+];
+const BPM_CHART_DEFAULT_DELAY_MS: i32 = 0;
+const BPM_CHART_DEFAULT_LINE_WIDTH_PX: i32 = 2;
+const BPM_CHART_FIRST_COLOR_COLUMN: usize = 5;
+
+const HEX_COLOR_DIGITS: usize = 6;
+
+/// 그래프 오브젝트(SRC 이미지 없이 흰 1x1을 칠해 그린다). 그래프 크기 `w`×`h`는 첫 DST 키프레임 자리에 넣어 두고,
+/// DST가 오면 `chart_destination`으로 쓰고 다 모이면 그 자리를 뺀다.
+pub(crate) fn chart_element(white: Source, line: &Line, w: i32, h: i32) -> Element {
+    Element {
+        source: white,
+        keyframes: vec![Destination {
+            w,
+            h,
+            ..parse_destination(line)
+        }],
+        ..Element::default()
+    }
+}
+
+/// beatoraja는 그래프 DST의 y를 그래프 아래 변으로 읽고(`y = 높이 - values[4]`) DST 폭·높이 대신 SRC의 그래프 크기를 쓴다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2ResultSkinLoader.java
+pub(crate) fn chart_destination(keyframe: Destination, size: &Destination) -> Destination {
+    Destination {
+        y: keyframe.y - size.h,
+        w: size.w,
+        h: size.h,
+        ..keyframe
+    }
+}
+
+/// 열 순서: `#SRC_NOTECHART_1P, type, gr, x, y, w, h, div_x, div_y, cycle, timer, field_w, field_h, start, end,
+/// delay, backTexOff, orderReverse, noGap, noGapX`. 곡 선택·결과·플레이가 같다.
+pub(crate) fn parse_note_chart(
+    line: &Line,
+    white: Source,
+    unsupported: &mut Unsupported,
+) -> Option<NoteChart> {
+    let kind = match line.int(1) {
+        0 => NoteChartKind::Notes,
+        1 => NoteChartKind::Judge,
+        2 => NoteChartKind::EarlyLate,
+        _ => {
+            unsupported.mark(&format!("#{} type outside 0..=2", line.command));
+            return None;
+        }
+    };
+    Some(NoteChart {
+        element: chart_element(white, line, line.int(11), line.int(12)),
+        kind,
+        delay_ms: line.int(15),
+        background_off: line.int(16) == 1,
+        order_reverse: line.int(17) == 1,
+        no_gap: line.int(18) == 1,
+        no_gap_x: line.int(19) == 1,
+    })
+}
+
+/// 열 순서: `#SRC_BPMCHART, field_w, field_h, delay, line_width, main, min, max, other, stop, transition`.
+pub(crate) fn parse_bpm_chart(line: &Line, white: Source) -> BpmChart {
+    let positive_or = |value: i32, default: i32| if value > 0 { value } else { default };
+    let colors = std::array::from_fn(|index| {
+        parse_hex_color(line.text(BPM_CHART_FIRST_COLOR_COLUMN + index))
+            .unwrap_or(BPM_CHART_DEFAULT_COLORS[index])
+    });
+    BpmChart {
+        element: chart_element(white, line, line.int(1), line.int(2)),
+        delay_ms: positive_or(line.int(3), BPM_CHART_DEFAULT_DELAY_MS),
+        line_width_px: positive_or(line.int(4), BPM_CHART_DEFAULT_LINE_WIDTH_PX),
+        colors,
+    }
+}
+
+/// `#SRC_BUTTON`. 15번 열(값 수)이 양수면 칸들을 값 수만큼 묶는다. 아니면 칸 하나가 값 하나다.
+pub(crate) fn parse_image_index(line: &Line, mut source: Source) -> ImageIndex {
+    // 11~13번 열은 그리기 조건이 아니라 버튼 번호와 클릭 설정이다.
+    source.ops = [0; 3];
+    let cells = (source.div_x * source.div_y).max(1);
+    let value_count = line.int(15);
+    let cells_per_value = if value_count > 0 {
+        (cells / value_count).max(1)
+    } else {
+        1
+    };
+    ImageIndex {
+        element: Element {
+            source,
+            ..Element::default()
+        },
+        value_id: line.int(11),
+        cells_per_value: cells_per_value as u32,
+    }
+}
+
+/// beatoraja `SkinBPMGraph.normalizeColorString`처럼 16진수가 아닌 글자를 버리고 앞 6자리를 RGB로 읽는다.
+pub(crate) fn parse_hex_color(text: &str) -> Option<[u8; 3]> {
+    let digits: String = text
+        .chars()
+        .filter(char::is_ascii_hexdigit)
+        .take(HEX_COLOR_DIGITS)
+        .collect();
+    if digits.len() < HEX_COLOR_DIGITS {
+        return None;
+    }
+    let value = u32::from_str_radix(&digits, 16).ok()?;
+    let [_, r, g, b] = value.to_be_bytes();
+    Some([r, g, b])
 }

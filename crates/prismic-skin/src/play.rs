@@ -1,16 +1,25 @@
 use crate::assembler::{
     ImageTable, SYSTEM_IMAGE_BASE, SystemImageMap, SystemImages, Unsupported, append_fonts,
-    finalize_draw_ops, load_font, parse_bar_graph, parse_number, parse_slider, parse_text,
+    chart_destination, chart_element, finalize_draw_ops, load_font, parse_bar_graph,
+    parse_bpm_chart, parse_hex_color, parse_image_index, parse_note_chart, parse_number,
+    parse_slider, parse_text,
 };
 use crate::condition::OpTable;
 use crate::csv::Line;
-use crate::element::{Destination, Element, Source, parse_destination};
-use crate::header::SkinHeader;
+use crate::element::{
+    Destination, Element, Source, StretchType, parse_destination, set_offset_ids,
+};
+use crate::header::{
+    OFFSET_HIDDEN_COVER, OFFSET_JUDGE_1P, OFFSET_LIFT, OFFSET_NOTES_1P, OffsetTable, SkinHeader,
+};
 use crate::image::SkinImage;
 use crate::lr2font::{LoadedFont, Lr2Font};
 use crate::ops::is_runtime_op;
 use crate::path::PathResolver;
-use crate::select::{BarGraph, NumberElement, SystemImage, SystemImageSlot, TextElement};
+use crate::select::{
+    BarGraph, BpmChart, ImageIndex, NoteChart, NumberElement, SystemImage, SystemImageSlot,
+    TextElement,
+};
 
 /// 스크래치 1 + 건반 7.
 pub const LANE_COUNT: usize = 8;
@@ -87,6 +96,8 @@ pub struct BgaArea {
     pub keyframes: Vec<Destination>,
     /// `Element::draw_ops`와 같다.
     pub draw_ops: Vec<i32>,
+    /// `Element::offset_ids`와 같다.
+    pub offset_ids: Vec<i32>,
 }
 
 /// 슬라이더가 움직이는 방향(`#SRC_SLIDER` 11번 열 muki). 화면 좌표(아래가 +y) 기준이다.
@@ -107,7 +118,10 @@ pub struct Slider {
     pub direction: SliderDirection,
     pub range_px: i32,
     /// 값 번호(beatoraja `RateType`: 1 = 곡 선택 목록 위치, 4 = 레인 커버, 6 = 곡 진행 등).
+    /// `number_range`가 있으면 숫자 번호(`SkinProperty.NUMBER_*`)다.
     pub value_id: i32,
+    /// `#SRC_SLIDER_REFNUMBER`의 `[min, max]`. 숫자 값을 이 범위에서 0~1로 바꾼다.
+    pub number_range: Option<[i32; 2]>,
 }
 
 /// `#SRC_HIDDEN`/`#SRC_LIFT` 덮개. LIFT 높이만큼 위로 올려 그린다.
@@ -123,6 +137,36 @@ pub struct HiddenCover {
     /// `#SRC_HIDDEN`이면 참. HIDDEN+ 높이만큼 더 올린다(`#SRC_LIFT`는 LIFT만).
     pub follows_hidden_cover: bool,
 }
+
+/// `#SRC_TIMING_1P` 판정 타이밍 그래프. 최근 판정의 어긋남을 선으로 쌓는다. SRC 이미지는 쓰지 않고 흰 1x1을
+/// 칠해 그린다. 해석은 beatoraja `LR2PlaySkinLoader`·`SkinTimingVisualizer`와 같다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinTimingVisualizer.java
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimingChart {
+    /// `GaugeChart::element`와 같다.
+    pub element: Element,
+    /// 그래프 가로 전체가 ±이 시간이다.
+    pub judge_width_ms: i32,
+    /// 1~4.
+    pub line_width_px: i32,
+    /// RGBA. 순서는 `TIMING_COLOR_*`다. 최근 판정 선의 알파는 오래될수록 줄어든다.
+    pub colors: [[u8; 4]; TIMING_COLOR_COUNT],
+    /// 참이면 선 높이도 오래될수록 줄어든다.
+    pub draw_decay: bool,
+}
+
+/// `TimingChart::colors` 순서. `#SRC_TIMING_1P` 8~14번 열 순서와 같다.
+pub const TIMING_COLOR_LINE: usize = 0;
+pub const TIMING_COLOR_CENTER: usize = 1;
+/// 판정 창 띠 색의 첫 칸. PGREAT, GREAT, GOOD, BAD, POOR 순서다.
+pub const TIMING_COLOR_PGREAT: usize = 2;
+pub const TIMING_COLOR_COUNT: usize = 7;
+const TIMING_FIRST_COLOR_COLUMN: usize = 8;
+const TIMING_POOR_COLOR: usize = 6;
+const TIMING_MAX_LINE_WIDTH_PX: i32 = 4;
+/// beatoraja `SkinTimingVisualizer.colorStringValidation`이 잘못된 색을 바꾸는 값(불투명 빨강).
+const TIMING_INVALID_COLOR: [u8; 4] = [0xff, 0x00, 0x00, 0xff];
+const TRANSPARENT_COLOR: [u8; 4] = [0; 4];
 
 /// 그리는 순서대로 나열한 스킨 오브젝트. LR2는 CSV에 나온 순서대로 그린다.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +184,11 @@ pub enum SkinObject {
     BarGraph(BarGraph),
     Slider(Slider),
     Hidden(HiddenCover),
+    NoteChart(NoteChart),
+    BpmChart(BpmChart),
+    /// `#SRC_BUTTON`. 마우스 입력이 없으므로 값에 맞는 칸만 그린다.
+    ImageIndex(ImageIndex),
+    TimingChart(TimingChart),
 }
 
 /// 씬 타이머 값(ms). 커맨드가 없으면 0이다.
@@ -151,6 +200,8 @@ pub struct SceneTimes {
     pub play_start_ms: i32,
     pub fade_out_ms: i32,
     pub close_ms: i32,
+    /// `#FINISHMARGIN`. 곡이 끝난 뒤 페이드아웃을 시작하기까지 기다리는 시간이다.
+    pub finish_margin_ms: i32,
     /// `#SCENETIME`. 결정 화면이 페이드아웃을 시작하는 씬 시각이다.
     pub scene_ms: i32,
 }
@@ -166,6 +217,16 @@ pub struct PlaySkin {
     pub lanes: [LaneSprites; LANE_COUNT],
     /// `#SRC_LINE` 0번(1P 마디선). DST는 판정선 위치에 놓인 마디선 하나의 자리다.
     pub bar_line: Option<Element>,
+    /// `#SRC_LINE` 2번(1P BPM 변화선). DST는 `bar_line`과 같다.
+    pub bpm_line: Option<Element>,
+    /// `#SRC_LINE` 4번(1P STOP선). DST는 `bar_line`과 같다.
+    pub stop_line: Option<Element>,
+    /// 첫 `#DST_NOTE`의 오프셋 번호. 노트 위치·크기에 더한다.
+    pub note_offset_ids: Vec<i32>,
+    /// `#JUDGETIMER`. 봄(타이머 50~57)을 켜는 가장 낮은 판정(0 = PGREAT, 1 = GREAT …).
+    pub judge_timer: i32,
+    /// `#CUSTOMOFFSET` 사용자 값.
+    pub offsets: OffsetTable,
     /// `#LR2FONT` 순서. 읽지 못한 폰트는 `None`이다. 글리프 이미지는 `images` 뒤쪽에 붙어 있다.
     pub fonts: Vec<Option<Lr2Font>>,
     /// 곡에 따라 채울 시스템 이미지 자리(스테이지파일, 배경, 배너). 그 자리의 `images` 값은 `None`이다.
@@ -188,8 +249,13 @@ enum LaneSlot {
     HcnReactive,
 }
 
-/// `#SRC_LINE`/`#DST_LINE`에서 1P 마디선 번호.
+/// `#SRC_LINE`/`#DST_LINE` 번호. 짝수가 1P다(beatoraja `LR2PlaySkinLoader`의 `lines`).
 const BAR_LINE_INDEX: i32 = 0;
+const BPM_LINE_INDEX: i32 = 2;
+const STOP_LINE_INDEX: i32 = 4;
+/// beatoraja `PlaySkin.judgetimer` 기본값(GREAT 이상에서 봄을 켠다).
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/play/PlaySkin.java
+const DEFAULT_JUDGE_TIMER: i32 = 1;
 /// 플레이 화면에서는 곡이 정해진 뒤 스킨을 읽으므로 곡마다 바뀌는 시스템 이미지를 모두 정적 이미지로 채울 수 있다.
 const PLAY_SYSTEM_IMAGES: [SystemImage; 3] = [
     SystemImage::StageFile,
@@ -205,7 +271,12 @@ struct Assembler<'a> {
     now_judge_object: Option<usize>,
     lanes: [LaneSprites; LANE_COUNT],
     bar_line: Option<Element>,
+    bpm_line: Option<Element>,
+    stop_line: Option<Element>,
+    note_offset_ids: Vec<i32>,
+    judge_timer: i32,
     scene_times: SceneTimes,
+    stretch: StretchType,
     unsupported: Unsupported,
     system_images: SystemImages,
     fonts: Vec<Option<LoadedFont>>,
@@ -216,6 +287,7 @@ pub(crate) fn assemble(
     lines: &[Line],
     resolver: &PathResolver<'_>,
     ops: &mut OpTable,
+    offsets: OffsetTable,
 ) -> PlaySkin {
     let mut assembler = Assembler {
         resolver,
@@ -225,6 +297,11 @@ pub(crate) fn assemble(
         now_judge_object: None,
         lanes: Default::default(),
         bar_line: None,
+        bpm_line: None,
+        stop_line: None,
+        note_offset_ids: Vec::new(),
+        judge_timer: DEFAULT_JUDGE_TIMER,
+        stretch: StretchType::default(),
         scene_times: SceneTimes::default(),
         unsupported: Unsupported::default(),
         system_images: SystemImages::default(),
@@ -246,9 +323,11 @@ pub(crate) fn assemble(
         .into_iter()
         .filter_map(|object| finalize.object(object))
         .collect();
-    let bar_line = assembler
-        .bar_line
-        .and_then(|element| finalize.element(element));
+    let mut finalize_line =
+        |line: Option<Element>| line.and_then(|element| finalize.element(element));
+    let bar_line = finalize_line(assembler.bar_line);
+    let bpm_line = finalize_line(assembler.bpm_line);
+    let stop_line = finalize_line(assembler.stop_line);
     PlaySkin {
         header,
         scene_times: assembler.scene_times,
@@ -256,6 +335,11 @@ pub(crate) fn assemble(
         objects,
         lanes: assembler.lanes,
         bar_line,
+        bpm_line,
+        stop_line,
+        note_offset_ids: assembler.note_offset_ids,
+        judge_timer: assembler.judge_timer,
+        offsets,
         fonts,
         system_images: system_map.slots,
     }
@@ -328,7 +412,29 @@ impl Finalizer<'_, '_> {
                 hidden.element = self.element(hidden.element)?;
                 Some(SkinObject::Hidden(hidden))
             }
+            SkinObject::NoteChart(mut chart) => {
+                chart.element = self.chart(chart.element)?;
+                Some(SkinObject::NoteChart(chart))
+            }
+            SkinObject::BpmChart(mut chart) => {
+                chart.element = self.chart(chart.element)?;
+                Some(SkinObject::BpmChart(chart))
+            }
+            SkinObject::TimingChart(mut chart) => {
+                chart.element = self.chart(chart.element)?;
+                Some(SkinObject::TimingChart(chart))
+            }
+            SkinObject::ImageIndex(mut index) => {
+                index.element = self.element(index.element)?;
+                Some(SkinObject::ImageIndex(index))
+            }
         }
+    }
+
+    /// 첫 키프레임은 SRC가 넣은 그래프 크기 자리다(`chart_element`).
+    fn chart(&mut self, mut element: Element) -> Option<Element> {
+        element.keyframes.remove(0);
+        self.element(element)
     }
 
     fn element(&mut self, mut element: Element) -> Option<Element> {
@@ -348,13 +454,20 @@ impl Assembler<'_> {
             | "RESOLUTION"
             | "CUSTOMOPTION"
             | "CUSTOMOPTION_ADDITION_SETTING"
-            | "CUSTOMFILE" => {}
+            | "CUSTOMFILE"
+            | "CUSTOMOFFSET"
+            // PMS 전용 연출이다(beatoraja `LR2PlaySkinLoader` 주석: 놓친 노트가 떨어지는 소실점, PMS 리듬에 맞춘 노트 확대).
+            | "DST_NOTE2"
+            | "DST_NOTE_EXPANSION_RATE" => {}
             "STARTINPUT" => self.scene_times.start_input_ms = line.int(1),
             "LOADSTART" => self.scene_times.load_start_ms = line.int(1),
             "LOADEND" => self.scene_times.load_end_ms = line.int(1),
             "PLAYSTART" => self.scene_times.play_start_ms = line.int(1),
             "FADEOUT" => self.scene_times.fade_out_ms = line.int(1),
             "CLOSE" => self.scene_times.close_ms = line.int(1),
+            "FINISHMARGIN" => self.scene_times.finish_margin_ms = line.int(1),
+            "STRETCH" => self.stretch = StretchType::from_lr2(line.int(1)),
+            "JUDGETIMER" => self.judge_timer = line.int(1),
             "IMAGE" => self.images.push(line, self.resolver),
             "LR2FONT" => self.fonts.push(load_font(line, self.resolver)),
             // beatoraja는 `#FONT`를 읽지 않는다. `#LR2FONT`가 없는 글자는 시스템 폰트로 그린다.
@@ -362,15 +475,31 @@ impl Assembler<'_> {
             "SRC_IMAGE" => self.add_object(line, SkinObject::Image),
             "SRC_TEXT" => self.push_object(SkinObject::Text(parse_text(line, line.int(3)))),
             "SRC_BARGRAPH" => self.add_bar_graph(line),
-            "SRC_SLIDER" => self.add_slider(line),
+            "SRC_SLIDER" => self.add_slider(line, false),
+            "SRC_SLIDER_REFNUMBER" => self.add_slider(line, true),
+            "SRC_NOTECHART_1P" => {
+                let white = self.system_images.white_source();
+                match parse_note_chart(line, white, &mut self.unsupported) {
+                    Some(chart) => self.push_object(SkinObject::NoteChart(chart)),
+                    None => self.current_object = None,
+                }
+            }
+            "SRC_BPMCHART" => {
+                let chart = parse_bpm_chart(line, self.system_images.white_source());
+                self.push_object(SkinObject::BpmChart(chart));
+            }
+            "SRC_TIMING_1P" => self.add_timing_chart(line),
+            "SRC_BUTTON" => match self.source(line) {
+                Some(source) => self.push_object(SkinObject::ImageIndex(parse_image_index(line, source))),
+                None => self.current_object = None,
+            },
             "SRC_HIDDEN" => self.add_hidden(line, true),
             "SRC_LIFT" => self.add_hidden(line, false),
             "SRC_LINE" => self.set_bar_line(line),
             "DST_LINE" => {
-                if line.int(1) == BAR_LINE_INDEX
-                    && let Some(bar_line) = &mut self.bar_line
-                {
-                    bar_line.keyframes.push(parse_destination(line));
+                if let Some(element) = self.change_line(line.int(1)).and_then(Option::as_mut) {
+                    set_offset_ids(&mut element.offset_ids, line, &[OFFSET_LIFT]);
+                    element.keyframes.push(parse_destination(line));
                 }
             }
             "SRC_JUDGELINE" => self.add_object(line, SkinObject::JudgeLine),
@@ -384,7 +513,8 @@ impl Assembler<'_> {
                 self.current_object = Some(self.objects.len() - 1);
             }
             "DST_IMAGE" | "DST_NUMBER" | "DST_JUDGELINE" | "DST_GROOVEGAUGE" | "DST_BGA"
-            | "DST_TEXT" | "DST_BARGRAPH" | "DST_SLIDER" | "DST_HIDDEN" | "DST_LIFT" => {
+            | "DST_TEXT" | "DST_BARGRAPH" | "DST_SLIDER" | "DST_HIDDEN" | "DST_LIFT"
+            | "DST_NOTECHART_1P" | "DST_BPMCHART" | "DST_TIMING_1P" | "DST_BUTTON" => {
                 self.add_keyframe(line);
             }
             "SRC_NOWJUDGE_1P" => self.set_now_judge_source(line),
@@ -439,14 +569,39 @@ impl Assembler<'_> {
         }
     }
 
-    /// 열 순서: `#SRC_SLIDER, (NULL), gr, x, y, w, h, div_x, div_y, cycle, timer, muki, range, type, disable`.
+    /// 열 순서: `#SRC_SLIDER, (NULL), gr, x, y, w, h, div_x, div_y, cycle, timer, muki, range, type, disable`
+    /// (`#SRC_SLIDER_REFNUMBER`는 뒤에 `min, max`).
     /// 스킨 좌표로 그리므로 beatoraja가 range에 곱하는 해상도 비율은 1이다. 마우스 조작(disable)은 지원하지 않는다.
-    fn add_slider(&mut self, line: &Line) {
+    fn add_slider(&mut self, line: &Line, references_number: bool) {
         let Some(source) = self.source(line) else {
             self.current_object = None;
             return;
         };
-        self.push_object(SkinObject::Slider(parse_slider(line, source)));
+        self.push_object(SkinObject::Slider(parse_slider(
+            line,
+            source,
+            references_number,
+        )));
+    }
+
+    /// 열 순서: `#SRC_TIMING_1P, index, gr, x, width, height, judge_width_ms, line_width, line, center, PG, GR, GD,
+    /// BD, PR, transparent, draw_decay`(beatoraja `LR2PlaySkinLoader` SRC_TIMING_1P). 색은 RGBA 16진수 8자리이고,
+    /// 16진수가 아닌 글자가 있거나 6자리보다 짧으면 불투명 빨강이다. transparent가 1이면 POOR 띠를 그리지 않는다.
+    fn add_timing_chart(&mut self, line: &Line) {
+        let white = self.system_images.white_source();
+        let element = chart_element(white, line, line.int(4), line.int(5));
+        let mut colors: [[u8; 4]; TIMING_COLOR_COUNT] =
+            std::array::from_fn(|index| parse_rgba(line.text(TIMING_FIRST_COLOR_COLUMN + index)));
+        if line.int(15) == 1 {
+            colors[TIMING_POOR_COLOR] = TRANSPARENT_COLOR;
+        }
+        self.push_object(SkinObject::TimingChart(TimingChart {
+            element,
+            judge_width_ms: line.int(6).max(0),
+            line_width_px: line.int(7).clamp(1, TIMING_MAX_LINE_WIDTH_PX),
+            colors,
+            draw_decay: line.int(16) == 1,
+        }));
     }
 
     /// 열 순서: `#SRC_HIDDEN, (NULL), gr, x, y, w, h, div_x, div_y, cycle, timer, disapear_line, link_lift`.
@@ -489,16 +644,30 @@ impl Assembler<'_> {
         });
     }
 
-    /// 0번이 1P 레인 마디선이다. 나머지 번호(BPM·STOP 변화선 등)는 아직 쓰지 않는다.
+    /// 1P 마디선·BPM 변화선·STOP선 자리. 2P(홀수)와 TIME선(6·7)은 `None`이다.
+    fn change_line(&mut self, index: i32) -> Option<&mut Option<Element>> {
+        match index {
+            BAR_LINE_INDEX => Some(&mut self.bar_line),
+            BPM_LINE_INDEX => Some(&mut self.bpm_line),
+            STOP_LINE_INDEX => Some(&mut self.stop_line),
+            _ => None,
+        }
+    }
+
     /// 같은 번호가 다시 나오면 이미지를 읽은 것만 앞의 것을 바꾼다(beatoraja `LR2PlaySkinLoader` SRC_LINE과 같음).
+    /// beatoraja는 마디선만 있으면 BPM·STOP선을 기본 색으로 만들어 넣지만, IIDX에는 BPM·STOP선이 없어서
+    /// 스킨이 정의한 것만 그린다.
     fn set_bar_line(&mut self, line: &Line) {
         self.current_object = None;
-        if line.int(1) != BAR_LINE_INDEX {
-            self.mark_unsupported("#SRC_LINE with index other than 0");
+        let index = line.int(1);
+        if self.change_line(index).is_none() {
+            self.mark_unsupported("#SRC_LINE index other than 0, 2, 4 (2P or TIME line)");
             return;
         }
-        if let Some(source) = self.source(line) {
-            self.bar_line = Some(Element {
+        if let Some(source) = self.source(line)
+            && let Some(slot) = self.change_line(index)
+        {
+            *slot = Some(Element {
                 source,
                 ..Element::default()
             });
@@ -558,6 +727,11 @@ impl Assembler<'_> {
             .now_judge_mut()
             .and_then(|now_judge| now_judge.judgments[kind].as_mut())
         {
+            set_offset_ids(
+                &mut element.offset_ids,
+                line,
+                &[OFFSET_JUDGE_1P, OFFSET_LIFT],
+            );
             element.keyframes.push(parse_destination(line));
         }
     }
@@ -608,6 +782,11 @@ impl Assembler<'_> {
             .now_judge_mut()
             .and_then(|now_judge| now_judge.combos[kind].as_mut())
         {
+            set_offset_ids(
+                &mut combo.element.offset_ids,
+                line,
+                &[OFFSET_JUDGE_1P, OFFSET_LIFT],
+            );
             combo.element.keyframes.push(parse_destination(line));
         }
     }
@@ -641,19 +820,47 @@ impl Assembler<'_> {
         else {
             return;
         };
-        let keyframes = match (line.command.as_str(), object) {
-            ("DST_IMAGE", SkinObject::Image(element))
-            | ("DST_JUDGELINE", SkinObject::JudgeLine(element))
-            | ("DST_BARGRAPH", SkinObject::BarGraph(BarGraph { element, .. }))
-            | ("DST_SLIDER", SkinObject::Slider(Slider { element, .. }))
-            | ("DST_HIDDEN" | "DST_LIFT", SkinObject::Hidden(HiddenCover { element, .. })) => {
-                &mut element.keyframes
+        let command = line.command.as_str();
+        let stretch = self.stretch;
+        let (keyframes, offset_ids, default_offsets): (_, _, &[i32]) = match (command, object) {
+            ("DST_IMAGE", SkinObject::Image(element)) => {
+                // beatoraja도 `#DST_IMAGE`에서만 `#STRETCH`를 붙인다.
+                element.stretch = stretch;
+                (&mut element.keyframes, &mut element.offset_ids, &[])
             }
-            ("DST_TEXT", SkinObject::Text(TextElement { track, .. })) => &mut track.keyframes,
-            ("DST_GROOVEGAUGE", SkinObject::GrooveGauge(gauge)) => &mut gauge.element.keyframes,
-            ("DST_NUMBER", SkinObject::Number(number)) => &mut number.element.keyframes,
+            ("DST_BARGRAPH", SkinObject::BarGraph(BarGraph { element, .. }))
+            | ("DST_SLIDER", SkinObject::Slider(Slider { element, .. }))
+            | ("DST_BUTTON", SkinObject::ImageIndex(ImageIndex { element, .. }))
+            | ("DST_GROOVEGAUGE", SkinObject::GrooveGauge(GrooveGauge { element, .. }))
+            | ("DST_NUMBER", SkinObject::Number(NumberElement { element, .. })) => {
+                (&mut element.keyframes, &mut element.offset_ids, &[])
+            }
+            // 기본 오프셋은 beatoraja `LR2PlaySkinLoader`의 DST_JUDGELINE·DST_LIFT·DST_HIDDEN과 같다.
+            ("DST_JUDGELINE", SkinObject::JudgeLine(element))
+            | ("DST_LIFT", SkinObject::Hidden(HiddenCover { element, .. })) => (
+                &mut element.keyframes,
+                &mut element.offset_ids,
+                &[OFFSET_LIFT],
+            ),
+            ("DST_HIDDEN", SkinObject::Hidden(HiddenCover { element, .. })) => (
+                &mut element.keyframes,
+                &mut element.offset_ids,
+                &[OFFSET_LIFT, OFFSET_HIDDEN_COVER],
+            ),
+            ("DST_TEXT", SkinObject::Text(TextElement { track, .. })) => {
+                (&mut track.keyframes, &mut track.offset_ids, &[])
+            }
+            ("DST_NOTECHART_1P", SkinObject::NoteChart(NoteChart { element, .. }))
+            | ("DST_BPMCHART", SkinObject::BpmChart(BpmChart { element, .. }))
+            | ("DST_TIMING_1P", SkinObject::TimingChart(TimingChart { element, .. })) => {
+                set_offset_ids(&mut element.offset_ids, line, &[]);
+                let keyframe = chart_destination(parse_destination(line), &element.keyframes[0]);
+                element.keyframes.push(keyframe);
+                return;
+            }
             // beatoraja는 DST_BGA의 시각 열을 읽지 않고 0으로 둔다(LR2PlaySkinLoader DST_BGA).
             ("DST_BGA", SkinObject::Bga(area)) => {
+                set_offset_ids(&mut area.offset_ids, line, &[]);
                 area.keyframes.push(Destination {
                     time_ms: 0,
                     ..parse_destination(line)
@@ -670,6 +877,7 @@ impl Assembler<'_> {
                 return;
             }
         };
+        set_offset_ids(offset_ids, line, default_offsets);
         keyframes.push(parse_destination(line));
     }
 
@@ -721,8 +929,28 @@ impl Assembler<'_> {
         if !self.objects.contains(&SkinObject::Notes) {
             self.objects.push(SkinObject::Notes);
         }
+        set_offset_ids(&mut self.note_offset_ids, line, &[OFFSET_NOTES_1P]);
         self.lanes[lane]
             .note_area
             .get_or_insert_with(|| parse_destination(line));
     }
+}
+
+/// beatoraja `SkinTimingVisualizer.colorStringValidation`과 libGDX `Color.valueOf`처럼 RGB(A) 16진수를 읽는다.
+/// 알파가 없으면 불투명이다.
+fn parse_rgba(text: &str) -> [u8; 4] {
+    const RGB_DIGITS: usize = 6;
+    const RGBA_DIGITS: usize = 8;
+    if text.len() < RGB_DIGITS || !text.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return TIMING_INVALID_COLOR;
+    }
+    let Some([r, g, b]) = parse_hex_color(text) else {
+        return TIMING_INVALID_COLOR;
+    };
+    let a = if text.len() >= RGBA_DIGITS {
+        u8::from_str_radix(&text[RGB_DIGITS..RGBA_DIGITS], 16).unwrap_or(u8::MAX)
+    } else {
+        u8::MAX
+    };
+    [r, g, b, a]
 }

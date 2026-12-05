@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use prismic_library::Song;
-use prismic_record::{BestRecords, ClearLamp};
-use prismic_skin::{BAR_LAMP_KIND_COUNT, BAR_LAMP_NO_PLAY};
+use prismic_record::{BestRecord, BestRecords, ClearLamp};
+use prismic_skin::{BAR_LAMP_KIND_COUNT, BAR_LAMP_NO_PLAY, BAR_RANK_KIND_COUNT};
 
 use crate::select_skin::bar_lamp;
 
@@ -32,6 +32,8 @@ pub(crate) struct Folder {
     pub title: String,
     /// 폴더 안 차트의 LR2 램프 번호별 수. 차트 하나를 한 번 센다(곡 단위가 아니다).
     pub lamp_counts: [u32; BAR_LAMP_KIND_COUNT],
+    /// 폴더 안 차트의 스코어 랭크 칸(`rank_cell`)별 수.
+    pub rank_counts: [u32; BAR_RANK_KIND_COUNT],
 }
 
 impl Folder {
@@ -40,6 +42,7 @@ impl Folder {
             kind,
             title,
             lamp_counts: [0; BAR_LAMP_KIND_COUNT],
+            rank_counts: [0; BAR_RANK_KIND_COUNT],
         }
     }
 
@@ -117,6 +120,18 @@ fn lamp_title(lamp: ClearLamp) -> &'static str {
     }
 }
 
+/// 스코어 랭크 분포 칸: EX 점수율을 27등분한 칸(27에서 자른다). 기록이 없거나 노트가 없으면 0이다.
+/// beatoraja `DirectoryBar.updateFolderStatus`와 같다. IIDX DJ LEVEL 분포 표시의 칸 나누기 자료는 찾지 못했다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/select/bar/DirectoryBar.java
+fn rank_cell(best: Option<&BestRecord>) -> usize {
+    let Some(best) = best.filter(|best| best.note_count > 0) else {
+        return 0;
+    };
+    let max_ex_score = u64::from(best.note_count) * 2;
+    let cell = u64::from(best.ex_score) * (BAR_RANK_KIND_COUNT as u64 - 1) / max_ex_score;
+    (cell as usize).min(BAR_RANK_KIND_COUNT - 1)
+}
+
 fn chart_lamp(song: &Song, chart: usize, best_records: &BestRecords) -> ClearLamp {
     best_records
         .get(&song.charts[chart].sha256)
@@ -172,6 +187,7 @@ pub(crate) fn refresh_lamp_counts(
 ) {
     for folder in folders {
         folder.lamp_counts = [0; BAR_LAMP_KIND_COUNT];
+        folder.rank_counts = [0; BAR_RANK_KIND_COUNT];
         for (song_index, song) in songs.iter().enumerate() {
             for chart in 0..song.charts.len() {
                 if contains_chart(
@@ -183,6 +199,8 @@ pub(crate) fn refresh_lamp_counts(
                     chart,
                 ) {
                     folder.lamp_counts[bar_lamp(chart_lamp(song, chart, best_records))] += 1;
+                    let best = best_records.get(&song.charts[chart].sha256);
+                    folder.rank_counts[rank_cell(best)] += 1;
                 }
             }
         }
@@ -302,6 +320,35 @@ mod tests {
             [(0, vec![0]), (1, vec![0, 1])]
         );
         assert_eq!(entries_of(FolderKind::Lamp(ClearLamp::FullCombo)), []);
+    }
+
+    #[test]
+    fn rank_cells_split_the_ex_rate_into_27ths() {
+        let scored = |ex_score, note_count| BestRecord {
+            ex_score,
+            note_count,
+            ..best(ClearLamp::Clear)
+        };
+        assert_eq!(rank_cell(None), 0);
+        assert_eq!(rank_cell(Some(&scored(10, 0))), 0);
+        // 최대 EX 200. 100/200 × 27 = 13.5 → 13, 만점은 27.
+        assert_eq!(rank_cell(Some(&scored(100, 100))), 13);
+        assert_eq!(rank_cell(Some(&scored(200, 100))), 27);
+        // 기록의 노트 수가 차트와 달라도 27을 넘지 않는다.
+        assert_eq!(rank_cell(Some(&scored(300, 100))), 27);
+
+        let (songs, roots) = library();
+        let song_roots = song_roots(&songs, &roots);
+        let mut folders = build_folders(&songs, &song_roots, &roots);
+        let mut records = BestRecords::new();
+        records.insert([1; 32], scored(200, 100));
+        refresh_lamp_counts(&mut folders, &songs, &song_roots, &records);
+        let all = &folders[2];
+        assert_eq!(all.rank_counts[27], 1);
+        assert_eq!(
+            all.rank_counts.iter().sum::<u32>(),
+            all.lamp_counts.iter().sum::<u32>()
+        );
     }
 
     #[test]

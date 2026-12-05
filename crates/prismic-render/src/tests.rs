@@ -274,6 +274,7 @@ fn skin() -> PlaySkin {
             },
             custom_options: Vec::new(),
             custom_files: Vec::new(),
+            custom_offsets: Vec::new(),
         },
         scene_times: SceneTimes::default(),
         images: vec![Some(SkinImage {
@@ -292,6 +293,11 @@ fn skin() -> PlaySkin {
             }
         }),
         bar_line: None,
+        bpm_line: None,
+        stop_line: None,
+        note_offset_ids: Vec::new(),
+        judge_timer: 1,
+        offsets: prismic_skin::OffsetTable::default(),
     }
 }
 
@@ -917,6 +923,7 @@ fn bga_skin() -> PlaySkin {
                 ..note_area()
             }],
             draw_ops: Vec::new(),
+            offset_ids: Vec::new(),
         })],
         ..skin()
     }
@@ -1152,6 +1159,7 @@ mod select {
                 lamp: 0,
                 labels: self.3,
                 lamp_distribution: [0; BAR_LAMP_KIND_COUNT],
+                rank_distribution: [0; prismic_skin::BAR_RANK_KIND_COUNT],
             }
         }
 
@@ -1199,6 +1207,7 @@ mod select {
                 lamp: 0,
                 labels: BarLabels::default(),
                 lamp_distribution: [0; BAR_LAMP_KIND_COUNT],
+                rank_distribution: [0; prismic_skin::BAR_RANK_KIND_COUNT],
             }
         }
 
@@ -1305,6 +1314,7 @@ mod select {
         Track {
             keyframes: vec![keyframe],
             draw_ops: Vec::new(),
+            offset_ids: Vec::new(),
         }
     }
 
@@ -1379,6 +1389,7 @@ mod select {
                 }),
             ],
             bar,
+            offsets: prismic_skin::OffsetTable::default(),
         }
     }
 
@@ -1466,28 +1477,28 @@ mod select {
 
     #[test]
     fn lamp_graph_segments_put_higher_lamps_left_and_skip_empty_lamps() {
-        use crate::select_draw::{LampSegment, lamp_graph_segments};
+        use crate::select_draw::{DistributionSegment, distribution_segments};
         let mut counts = [0; BAR_LAMP_KIND_COUNT];
-        assert_eq!(lamp_graph_segments(&counts, 40.0).count(), 0);
+        assert_eq!(distribution_segments(&counts, 40.0).count(), 0);
         counts[0] = 1;
         counts[3] = 2;
         counts[6] = 1;
-        let segments: Vec<LampSegment> = lamp_graph_segments(&counts, 40.0).collect();
+        let segments: Vec<DistributionSegment> = distribution_segments(&counts, 40.0).collect();
         assert_eq!(
             segments,
             [
-                LampSegment {
-                    lamp: 6,
+                DistributionSegment {
+                    cell: 6,
                     x_px: 0.0,
                     w_px: 10.0
                 },
-                LampSegment {
-                    lamp: 3,
+                DistributionSegment {
+                    cell: 3,
                     x_px: 10.0,
                     w_px: 20.0
                 },
-                LampSegment {
-                    lamp: 0,
+                DistributionSegment {
+                    cell: 0,
                     x_px: 30.0,
                     w_px: 10.0
                 },
@@ -1512,6 +1523,7 @@ mod select {
                 lamp: 0,
                 labels: BarLabels::default(),
                 lamp_distribution: self.0,
+                rank_distribution: [0; prismic_skin::BAR_RANK_KIND_COUNT],
             }
         }
 
@@ -1756,6 +1768,7 @@ fn slider_moves_by_rate_times_range_in_its_direction() {
             direction,
             range_px: 200,
             value_id: 6,
+            number_range: None,
         })
     };
     let skin = PlaySkin {
@@ -1871,6 +1884,7 @@ fn text_draws_with_the_system_font_and_prewarm_draws_each_height() {
                     },
                 ],
                 draw_ops: Vec::new(),
+                offset_ids: Vec::new(),
             },
         })],
         ..skin()
@@ -2038,6 +2052,7 @@ fn lift_raises_judge_line_notes_and_cut_line() {
                 ..keyframe(0, 0)
             }],
             draw_ops: Vec::new(),
+            offset_ids: vec![prismic_skin::OFFSET_LIFT],
             ..Element::default()
         }),
         SkinObject::Notes,
@@ -2045,11 +2060,14 @@ fn lift_raises_judge_line_notes_and_cut_line() {
     let mut renderer = SkinRenderer::new(&skin, VISIBLE_BEATS, Vec::new());
     // 판정선 y 400 = 레인 전체 길이. LIFT 1/4 → 100px 올라간다.
     renderer.set_lift(0.25);
+    let mut state = skin_state();
+    state.set_skin(&skin);
+    state.set_lane_cover(false, LaneCover::new(false, 0, 250));
     let notes = [note(1.0, 1.0, NoteKind::Normal)];
     let progress = [NoteProgress::Pending];
     let mut sprites = SpriteList::with_capacity(16);
     renderer.draw(
-        &skin_state(),
+        &state,
         PlayObjects {
             notes: &notes,
             progress: &progress,
@@ -2136,6 +2154,7 @@ mod result_graphs {
             fonts: Vec::new(),
             objects,
             bar: BarSkin::default(),
+            offsets: prismic_skin::OffsetTable::default(),
         }
     }
 
@@ -2439,4 +2458,191 @@ mod result_graphs {
             [0.0, 0.0, 200.0, 100.0]
         );
     }
+}
+
+struct NumberValues(Option<i32>);
+
+impl PlaySource for NumberValues {
+    fn number(&self, _id: i32) -> Option<i32> {
+        self.0
+    }
+
+    fn text(&self, _id: i32) -> &str {
+        ""
+    }
+
+    fn rate(&self, _id: i32) -> f32 {
+        1.0
+    }
+}
+
+#[test]
+fn reference_number_slider_maps_min_to_max_onto_its_range() {
+    let slider = |number_range| {
+        SkinObject::Slider(prismic_skin::Slider {
+            element: Element {
+                source: source(0),
+                keyframes: vec![keyframe(0, 0)],
+                ..Element::default()
+            },
+            direction: prismic_skin::SliderDirection::Down,
+            range_px: 200,
+            value_id: 6,
+            number_range,
+        })
+    };
+    let skin = PlaySkin {
+        // 20은 10~30의 가운데다. 범위를 뒤집어도(30~10) 같은 쪽 끝에서 잰 거리가 같다.
+        objects: vec![slider(Some([10, 30])), slider(Some([30, 10]))],
+        ..skin()
+    };
+    let mut renderer = SkinRenderer::new(&skin, 1.0, Vec::new());
+    let drawn = draw_with_values(
+        &mut renderer,
+        &skin_state(),
+        &NumberValues(Some(25)),
+        &mut NoFont,
+    );
+    assert_eq!(drawn[0].dst_px[1], 150.0);
+    assert_eq!(drawn[1].dst_px[1], 50.0);
+    // 숫자가 없으면 rate가 아니라 0이다.
+    let drawn = draw_with_values(
+        &mut renderer,
+        &skin_state(),
+        &NumberValues(None),
+        &mut NoFont,
+    );
+    assert_eq!(drawn[0].dst_px[1], 0.0);
+}
+
+#[test]
+fn custom_offsets_move_up_and_grow_around_the_center() {
+    const OFFSET_ID: i32 = 40;
+    let mut skin = image_skin(Element {
+        source: source(0),
+        keyframes: vec![Destination {
+            y: 100,
+            w: 20,
+            h: 10,
+            ..keyframe(0, 50)
+        }],
+        offset_ids: vec![OFFSET_ID],
+        ..Element::default()
+    });
+    skin.offsets.set(
+        OFFSET_ID,
+        prismic_skin::SkinOffset {
+            x: 5,
+            y: 10,
+            w: 4,
+            h: 2,
+            ..Default::default()
+        },
+    );
+    let mut renderer = SkinRenderer::new(&skin, 1.0, Vec::new());
+    let mut state = skin_state();
+    state.set_skin(&skin);
+    let drawn = draw_with_values(&mut renderer, &state, &NumberValues(None), &mut NoFont);
+    assert_eq!(drawn[0].dst_px, [53.0, 89.0, 24.0, 12.0]);
+}
+
+#[test]
+fn bpm_and_stop_lines_scroll_like_bar_lines() {
+    let line = |x| Element {
+        source: source(0),
+        keyframes: vec![Destination {
+            x,
+            y: JUDGE_Y_PX as i32,
+            w: 40,
+            h: 2,
+            ..note_area()
+        }],
+        ..Element::default()
+    };
+    let skin = PlaySkin {
+        objects: vec![SkinObject::Notes],
+        bpm_line: Some(line(10)),
+        stop_line: Some(line(20)),
+        ..skin()
+    };
+    let mut renderer = SkinRenderer::new(&skin, 4.0, Vec::new());
+    renderer.set_change_line_beats(vec![0.5, 2.0], vec![3.0]);
+    let mut sprites = SpriteList::with_capacity(16);
+    renderer.draw(&skin_state(), NO_OBJECTS, &mut NoFont, 0, 1.0, &mut sprites);
+    let lines: Vec<[f32; 2]> = sprites
+        .instances()
+        .iter()
+        .map(|sprite| [sprite.dst_px[0], sprite.dst_px[1]])
+        .collect();
+    // beat 0.5는 지났다. 레인 400px = 4beat이므로 1beat 앞은 100px 위다.
+    assert_eq!(
+        lines,
+        [[10.0, JUDGE_Y_PX - 100.0], [20.0, JUDGE_Y_PX - 200.0]]
+    );
+}
+
+#[test]
+fn timing_chart_puts_recent_judgments_fast_to_the_right() {
+    const LINE: [u8; 4] = [255, 0, 0, 255];
+    let skin = PlaySkin {
+        objects: vec![SkinObject::TimingChart(prismic_skin::TimingChart {
+            element: Element {
+                source: source(0),
+                keyframes: vec![Destination {
+                    w: 21,
+                    h: 10,
+                    ..keyframe(0, 100)
+                }],
+                ..Element::default()
+            },
+            judge_width_ms: 10,
+            line_width_px: 1,
+            colors: [LINE, [0; 4], [0; 4], [0; 4], [0; 4], [0; 4], [0; 4]],
+            draw_decay: false,
+        })],
+        ..skin()
+    };
+    let mut renderer = SkinRenderer::new(&skin, 1.0, Vec::new());
+    renderer.set_timing_windows([[-1, 1], [-2, 2], [-5, 5], [-8, 8], [-9, 10]]);
+    let mut state = skin_state();
+    let judge = |kind, offset_ms: i64| RecentJudge {
+        kind,
+        combo: 0,
+        offset_ns: offset_ms * NANOS_PER_MILLI,
+    };
+    // 3ms 이르게 친 GREAT와 POOR. POOR는 그래프에 넣지 않는다.
+    state.on_judge(1, judge(1, -3), 0);
+    state.on_judge(1, judge(4, 5), 0);
+    let drawn = draw_with_values(&mut renderer, &state, &NumberValues(None), &mut NoFont);
+    let lines: Vec<&SpriteInstance> = drawn
+        .iter()
+        .filter(|sprite| sprite.color == [1.0, 0.0, 0.0, 1.0])
+        .collect();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].dst_px, [113.0, 0.0, 1.0, 10.0]);
+}
+
+#[test]
+fn option_panel_timers_follow_the_open_panel() {
+    use crate::SelectState;
+    const PANEL1_ON: usize = 21;
+    const PANEL3_ON: usize = 23;
+    const PANEL1_OFF: usize = 31;
+    const PANEL3_OFF: usize = 33;
+    let mut state = SelectState::new(0, 0);
+    state.set_panel(1, ms(10));
+    assert_eq!(state.timer_started_ns(PANEL1_ON), Some(ms(10)));
+    assert_eq!(state.timer_started_ns(PANEL1_OFF), None);
+    // 다른 패널로 바뀌면 앞 패널은 닫히고 새 패널이 열린다.
+    state.set_panel(3, ms(20));
+    assert_eq!(state.timer_started_ns(PANEL1_ON), None);
+    assert_eq!(state.timer_started_ns(PANEL1_OFF), Some(ms(20)));
+    assert_eq!(state.timer_started_ns(PANEL3_ON), Some(ms(20)));
+    // 같은 패널이면 타이머를 다시 켜지 않는다.
+    state.set_panel(3, ms(25));
+    assert_eq!(state.timer_started_ns(PANEL3_ON), Some(ms(20)));
+    state.set_panel(0, ms(30));
+    assert_eq!(state.panel(), 0);
+    assert_eq!(state.timer_started_ns(PANEL3_ON), None);
+    assert_eq!(state.timer_started_ns(PANEL3_OFF), Some(ms(30)));
 }

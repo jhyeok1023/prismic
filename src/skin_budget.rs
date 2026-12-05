@@ -1,4 +1,16 @@
+use prismic_render::{
+    bpm_chart_sprite_budget, note_chart_sprite_budget, timing_chart_sprite_budget,
+};
 use prismic_skin::{PlaySkin, SkinObject};
+
+/// 곡마다 달라지는 그래프 크기.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ChartSizes {
+    /// 노트 분포 그래프 열 수(1초 한 열).
+    pub(crate) note_columns: usize,
+    /// BPM 그래프 속도 변화 수.
+    pub(crate) speed_changes: usize,
+}
 
 /// `#SRC_GROOVEGAUGE`에 칸 수가 없을 때 쓰는 칸 수(beatoraja `LR2SkinCSVLoader`).
 const DEFAULT_GAUGE_PARTS: usize = 50;
@@ -11,7 +23,11 @@ const SPRITES_PER_TEXT: usize = 128;
 
 /// 한 프레임에 필요한 스프라이트 수: 노트 몫 + 스킨 오브젝트가 한 프레임에 그릴 수 있는 최대 수.
 /// 플레이 중에 다시 할당하지 않도록 창을 띄우기 전에 정한다.
-pub(crate) fn sprite_capacity(skin: Option<&PlaySkin>, note_capacity: usize) -> usize {
+pub(crate) fn sprite_capacity(
+    skin: Option<&PlaySkin>,
+    note_capacity: usize,
+    charts: ChartSizes,
+) -> usize {
     let Some(skin) = skin else {
         return note_capacity;
     };
@@ -35,6 +51,10 @@ pub(crate) fn sprite_capacity(skin: Option<&PlaySkin>, note_capacity: usize) -> 
                     .unwrap_or(DEFAULT_GAUGE_PARTS);
                 parts * SPRITES_PER_GAUGE_PART
             }
+            SkinObject::ImageIndex(_) => 1,
+            SkinObject::NoteChart(_) => note_chart_sprite_budget(charts.note_columns),
+            SkinObject::BpmChart(_) => bpm_chart_sprite_budget(charts.speed_changes),
+            SkinObject::TimingChart(chart) => timing_chart_sprite_budget(chart.judge_width_ms),
             SkinObject::NowJudge(now_judge) => {
                 let combo_digits = now_judge
                     .combos

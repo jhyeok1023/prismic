@@ -2,21 +2,29 @@
 //! 값의 정의는 beatoraja `IntegerPropertyFactory`·`RateType`을 따른다.
 //! https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/property/IntegerPropertyFactory.java
 
-use prismic_bms::Chart;
+use prismic_bms::{Chart, SpeedChange};
 use prismic_judge::{Judgment, ScoreBoard, judged_note_count};
-use prismic_library::{bpm_range, song_length_ns};
+use prismic_library::ChartDetails;
 use prismic_record::BestRecord;
-use prismic_render::{GreenNumber, LaneCover, PlaySource, ScrollMap};
+use prismic_render::{
+    BpmGraph, GreenNumber, LaneCover, NoteColumn, PlaySource, ScrollMap, lane_beats,
+};
+use prismic_skin::NoteChartKind;
 
 use crate::result::{
-    BASIS_POINTS_PER_PERCENT, SKIN_JUDGMENT_ORDER, dj_level, join_nonempty,
+    BASIS_POINTS_PER_PERCENT, NoteDistribution, SKIN_JUDGMENT_ORDER, dj_level, join_nonempty,
     points_to_next_dj_level, rate_basis_points, signed,
 };
+use crate::skin_budget::ChartSizes;
 use crate::skin_property::*;
 
 const NANOS_PER_MILLI: i64 = 1_000_000;
 const MILLIS_PER_SECOND: i64 = 1000;
 const SECONDS_PER_MINUTE: i64 = 60;
+const MILLIS_PER_MINUTE: f64 = 60_000.0;
+/// beatoraja `PlayConfig`의 HS 고정 번호 1(FIX_HISPEED_STARTBPM). IIDX FHS는 곡 시작 BPM으로 녹색 숫자를 맞춘다(ADR 0012).
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/PlayConfig.java
+const HSFIX_START_BPM: i32 = 1;
 /// beatoraja `NUMBER_TIMELEFT_*`는 남은 시간에 1초를 더해 0초가 되는 순간이 곡 끝이 되게 한다.
 const TIME_LEFT_ROUND_UP_MS: i64 = 1000;
 /// HS 소수 둘째 자리까지(beatoraja `NUMBER_HISPEED_AFTERDOT`).
@@ -45,6 +53,9 @@ pub(crate) struct PlayInfo {
     note_count: u32,
     /// 곡 진행과 남은 시간의 기준. 마지막 노트(CN은 끝)의 차트 시각이다.
     song_length_ns: i64,
+    /// BPM 그래프(`#SRC_BPMCHART`).
+    main_bpm: f64,
+    speed_changes: Vec<SpeedChange>,
     /// 이 플레이 전 최고 기록.
     best: Option<BestRecord>,
 }
@@ -57,8 +68,7 @@ impl PlayInfo {
         let subtitle = text(&meta.subtitle);
         let artist = text(&meta.artist);
         let sub_artist = text(&meta.sub_artist);
-        let (min_bpm, max_bpm) = bpm_range(chart);
-        let song_length_ns = song_length_ns(chart);
+        let details = ChartDetails::of(chart, false);
         Self {
             full_title: join_nonempty(&title, &subtitle),
             full_artist: join_nonempty(&artist, &sub_artist),
@@ -68,17 +78,28 @@ impl PlayInfo {
             artist,
             sub_artist,
             play_level: meta.play_level,
-            min_bpm,
-            max_bpm,
+            min_bpm: details.min_bpm,
+            max_bpm: details.max_bpm,
             initial_bpm: meta.initial_bpm,
             note_count: judged_note_count(chart),
-            song_length_ns,
+            song_length_ns: details.length_ns,
+            main_bpm: details.main_bpm,
+            speed_changes: details.speed_changes,
             best,
         }
     }
 
     pub(crate) fn song_length_ns(&self) -> i64 {
         self.song_length_ns
+    }
+
+    pub(crate) fn chart_sizes(&self) -> ChartSizes {
+        ChartSizes {
+            note_columns: (self.song_length_ns.max(0) / NANOS_PER_MILLI / MILLIS_PER_SECOND)
+                as usize
+                + 1,
+            speed_changes: self.speed_changes.len(),
+        }
     }
 
     fn max_ex_score(&self) -> u32 {
@@ -109,6 +130,8 @@ pub(crate) struct PlayView<'a> {
     pub scroll: &'a ScrollMap,
     pub green_number: GreenNumber,
     pub lane_cover: LaneCover,
+    /// 노트 분포 그래프(`#SRC_NOTECHART_1P`). 판정할 때마다 칸을 옮긴다.
+    pub distribution: &'a NoteDistribution,
     /// 화면 차트 시각(ns).
     pub now_ns: i64,
 }
@@ -178,7 +201,50 @@ impl PlayView<'_> {
 }
 
 /// 타깃(라이벌) 점수는 없으므로 타깃 숫자(108, 121, 151, 153)는 그리지 않는다(결과 화면과 같다).
+impl PlayView<'_> {
+    /// beatoraja `IntegerPropertyFactory.createDurationLanecoverProperty`(1312~1327): 번호 차이 `offset`의
+    /// 0번 비트가 녹색 숫자(ms × 0.6), 1번 비트가 SUD+를 뺀 값, 그 위가 BPM(지금, main, 최소, 최대)이다.
+    /// 가리지 않은 구간은 녹색 숫자와 같게 LIFT를 뺀다. BPM이 0(STOP)이면 그리지 않는다.
+    /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/property/IntegerPropertyFactory.java
+    fn duration_by_bpm(&self, offset: i32) -> Option<i32> {
+        let green = offset % 2 == 1;
+        let without_cover = offset % 4 >= 2;
+        let bpm = match offset / 4 {
+            0 => self.scroll.bpm_at(self.now_ns),
+            1 => self.info.main_bpm,
+            2 => self.info.min_bpm,
+            _ => self.info.max_bpm,
+        };
+        let base_bpm = self.info.initial_bpm;
+        if bpm <= 0.0 || base_bpm <= 0.0 {
+            return None;
+        }
+        let lane_ms =
+            lane_beats(self.green_number, base_bpm, self.lane_cover) * MILLIS_PER_MINUTE / bpm;
+        let cover = if without_cover {
+            0.0
+        } else {
+            self.lane_cover.sudden_fraction()
+        };
+        let visible_ms = lane_ms * (1.0 - cover - self.lane_cover.lift_fraction());
+        let value = if green {
+            visible_ms * f64::from(DURATION_MS_PER_GREEN_DENOMINATOR)
+                / f64::from(DURATION_MS_PER_GREEN_NUMERATOR)
+        } else {
+            visible_ms
+        };
+        Some(value.round() as i32)
+    }
+}
+
 impl PlaySource for PlayView<'_> {
+    fn button(&self, id: i32) -> Option<i32> {
+        match id {
+            BUTTON_HSFIX => Some(HSFIX_START_BPM),
+            _ => self.number(id),
+        }
+    }
+
     fn number(&self, id: i32) -> Option<i32> {
         let to_i32 = |value: u32| i32::try_from(value).ok();
         match id {
@@ -242,6 +308,9 @@ impl PlaySource for PlayView<'_> {
                     / DURATION_MS_PER_GREEN_DENOMINATOR,
             ),
             NUMBER_DURATION_GREEN => to_i32(self.green_number.0),
+            NUMBER_DURATION_LANECOVER_ON..=NUMBER_MAXBPM_DURATION_GREEN_LANECOVER_OFF => {
+                self.duration_by_bpm(id - NUMBER_DURATION_LANECOVER_ON)
+            }
             NUMBER_LANECOVER1 => to_i32(self.lane_cover.active_sudden_white()),
             NUMBER_LIFT1 => to_i32(self.lane_cover.lift_white),
             NUMBER_EARLY_PERFECT..=NUMBER_LATE_POOR => {
@@ -300,6 +369,20 @@ impl PlaySource for PlayView<'_> {
             RATE_MAXCOMBO => ratio(self.score.max_combo(), self.info.note_count),
             _ => 0.0,
         }
+    }
+
+    fn note_distribution(&self, kind: NoteChartKind) -> &[NoteColumn] {
+        self.distribution.columns(kind)
+    }
+
+    fn bpm_graph(&self) -> Option<BpmGraph<'_>> {
+        Some(BpmGraph {
+            changes: &self.info.speed_changes,
+            main_bpm: self.info.main_bpm,
+            min_bpm: self.info.min_bpm,
+            max_bpm: self.info.max_bpm,
+            length_ns: self.info.song_length_ns,
+        })
     }
 }
 
@@ -375,6 +458,7 @@ mod tests {
             scroll: &scroll,
             green_number: GreenNumber(300),
             lane_cover: LaneCover::default(),
+            distribution: &NoteDistribution::default(),
             now_ns: NANOS_PER_SECOND,
         };
         assert_eq!(view.number(NUMBER_SCORE2), Some(2));
@@ -401,6 +485,7 @@ mod tests {
             scroll: &scroll,
             green_number: GreenNumber(300),
             lane_cover: LaneCover::default(),
+            distribution: &NoteDistribution::default(),
             now_ns: NANOS_PER_SECOND + NANOS_PER_SECOND / 2,
         };
         assert_eq!(view.rate(RATE_MUSIC_PROGRESS), 0.5);
@@ -422,6 +507,14 @@ mod tests {
         assert_eq!(covered.number(NUMBER_HISPEED_AFTERDOT), Some(55));
         assert_eq!(covered.number(NUMBER_LANECOVER1), Some(500));
         assert_eq!(covered.number(NUMBER_LIFT1), Some(100));
+        // 가리지 않은 구간은 녹색 숫자 그대로다. SUD+를 빼면 레인 길이(녹색 ÷ 0.4)의 0.9(LIFT만 뺌)다.
+        let duration = |offset| covered.number(NUMBER_DURATION_LANECOVER_ON + offset);
+        assert_eq!(duration(1), Some(300));
+        assert_eq!(duration(0), Some(500));
+        assert_eq!(duration(3), Some(675));
+        // 최대 BPM(150 = 시작 BPM) 줄도 같다.
+        assert_eq!(duration(13), Some(300));
+        assert_eq!(covered.button(BUTTON_HSFIX), Some(HSFIX_START_BPM));
         assert_eq!(covered.rate(RATE_LANECOVER), 0.5);
         assert_eq!(view.text(STRING_FULLTITLE), "Song [A]");
         assert_eq!(view.text(STRING_ARTIST), "Me");

@@ -9,9 +9,7 @@ use prismic_bga::BgaLoadResult;
 use prismic_bms::{Chart, NoteKind, load_chart_file};
 use prismic_config::ScreenSkin;
 use prismic_library::Difficulty;
-use prismic_skin::{
-    PlaySkin, SkinImage, SkinObject, SkinSettings, SystemImage, SystemOps, load_play_skin,
-};
+use prismic_skin::{PlaySkin, SkinImage, SkinObject, SystemImage, SystemOps, load_play_skin};
 
 use crate::bga_assets;
 use crate::select_skin::{difficulty_number, system_image_size};
@@ -32,6 +30,7 @@ const OPTION_LOADED: i32 = 81;
 /// IIDX NORMAL 게이지만 구현했다.
 const OPTION_GAUGE_GROOVE: i32 = 42;
 /// BGA 표시 설정. 끄는 설정은 아직 없다.
+const OPTION_BGA_OFF: i32 = 40;
 const OPTION_BGA_ON: i32 = 41;
 const OPTION_CHART_WITHOUT_BGA: i32 = 170;
 const OPTION_CHART_WITH_BGA: i32 = 171;
@@ -43,6 +42,34 @@ pub(crate) struct SongRequest {
     pub skins_dir: PathBuf,
     /// 플레이 스킨의 커스텀 옵션과 파일.
     pub skin_settings: ScreenSkin,
+    pub options: PlayOptions,
+}
+
+/// 노트 스크롤 설정. 플레이 중 START로 바뀌면 다음 곡에도 이어 쓴다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ScrollSettings {
+    pub green_number: prismic_render::GreenNumber,
+    pub lane_cover: prismic_render::LaneCover,
+}
+
+/// 곡마다 정하는 플레이 설정(`config.toml`의 `[play]`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PlayOptions {
+    pub judge_offset_ms: i32,
+    pub display_offset_ms: i32,
+    pub autoplay: bool,
+    pub bga: bool,
+}
+
+impl PlayOptions {
+    pub(crate) fn of(play: &prismic_config::PlayConfig) -> Self {
+        Self {
+            judge_offset_ms: play.judge_offset_ms,
+            display_offset_ms: play.display_offset_ms,
+            autoplay: play.autoplay,
+            bga: play.bga,
+        }
+    }
 }
 
 pub(crate) struct LoadedSong {
@@ -100,6 +127,7 @@ fn load(request: &SongRequest) -> Result<LoadedSong, String> {
                 &request.skins_dir,
                 &request.skin_settings,
                 &chart,
+                request.options,
             )
             .map_err(|error| format!("{}: {error}", skin_path.display()))?,
         ),
@@ -122,14 +150,20 @@ fn load(request: &SongRequest) -> Result<LoadedSong, String> {
         load_started.elapsed().as_secs_f64()
     );
 
-    let bga = bga_assets::load_for_skin(&chart, skin.as_ref());
-    let timeline = if crate::AUTOPLAY {
+    let autoplay = request.options.autoplay;
+    // BGA를 끄면 디코딩도 하지 않는다.
+    let bga = if request.options.bga {
+        bga_assets::load_for_skin(&chart, skin.as_ref())
+    } else {
+        None
+    };
+    let timeline = if autoplay {
         autoplay_timeline(&chart)
     } else {
         bgm_timeline(&chart)
     };
     #[cfg(any(target_os = "linux", windows))]
-    let keyboard = if crate::AUTOPLAY {
+    let keyboard = if autoplay {
         None
     } else {
         let bindings = prismic_input::DEFAULT_KEYBOARD_BINDINGS;
@@ -176,9 +210,10 @@ fn load_and_report_skin(
     skins_dir: &Path,
     skin_settings: &ScreenSkin,
     chart: &Chart,
+    options: PlayOptions,
 ) -> Result<PlaySkin, Box<dyn std::error::Error>> {
     let started = Instant::now();
-    let autoplay_op = if crate::AUTOPLAY {
+    let autoplay_op = if options.autoplay {
         OPTION_AUTOPLAY_ON
     } else {
         OPTION_AUTOPLAY_OFF
@@ -188,11 +223,8 @@ fn load_and_report_skin(
     } else {
         OPTION_CHART_WITH_BGA
     };
-    let system_ops = play_system_ops(chart, [autoplay_op, chart_bga_op]);
-    let settings = SkinSettings {
-        option_choices: skin_settings.options.clone(),
-        file_choices: skin_settings.files.clone(),
-    };
+    let system_ops = play_system_ops(chart, [autoplay_op, chart_bga_op], options.bga);
+    let settings = crate::select_skin::skin_settings(skin_settings);
     let mut skin = load_play_skin(skin_path, skins_dir, &settings, &system_ops)?;
     fill_system_images(&mut skin, chart);
     print_skin_summary(&skin, started.elapsed().as_secs_f64());
@@ -200,7 +232,7 @@ fn load_and_report_skin(
 }
 
 /// 로드 때 정해지는 op. 참인 op의 반대쪽은 `disabled`에 넣어 모르는 op 경고를 남기지 않는다.
-fn play_system_ops(chart: &Chart, extra: [i32; 2]) -> SystemOps {
+fn play_system_ops(chart: &Chart, extra: [i32; 2], bga: bool) -> SystemOps {
     let difficulty =
         OPTION_DIFFICULTY0 + difficulty_number(Difficulty::from_bms(chart.meta.difficulty)) as i32;
     let has_long_notes = chart
@@ -227,11 +259,11 @@ fn play_system_ops(chart: &Chart, extra: [i32; 2]) -> SystemOps {
         ),
         // BGA 확대 설정은 없다.
         (OPTION_BGANORMAL, OPTION_BGAEXTEND),
+        pick(bga, OPTION_BGA_ON, OPTION_BGA_OFF),
     ];
     let mut enabled: std::collections::BTreeSet<i32> = [
         OPTION_LOADED,
         OPTION_GAUGE_GROOVE,
-        OPTION_BGA_ON,
         OPTION_7KEYSONG,
         difficulty,
         // 판정 폭은 IIDX 고정이므로 `#RANK`와 상관없이 NORMAL로 보여준다.

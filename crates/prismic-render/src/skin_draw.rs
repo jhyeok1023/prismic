@@ -4,13 +4,18 @@
 use prismic_bms::Note;
 use prismic_skin::{
     ComboNumber, Destination, Element, GrooveGauge, HiddenCover, JUDGMENT_KIND_COUNT, Lr2Font,
-    NowJudge, NumberAlign, PlaySkin, SkinObject, Slider, SliderDirection,
+    NoteChartKind, NowJudge, NumberAlign, PlaySkin, SkinObject, SkinOffset, Slider,
+    SliderDirection, StretchType,
 };
 
 use crate::bga::BgaState;
 use crate::layout::{
     ImageSize, NoteLayout, NoteProgress, Sprite, SpriteBlend, SpriteInstance, SpriteList,
     image_sizes,
+};
+use crate::result_graph::{
+    BpmChartDraw, BpmGraph, ImageIndexDraw, NoteChartDraw, NoteColumn, StretchedImageDraw,
+    TIMING_WINDOW_COUNT, TimingChartDraw,
 };
 use crate::skin_parts::{BarGraphDraw, NumberDraw, SystemFont, TextContext, TextDraw};
 use crate::skin_state::{SkinClock, SkinState};
@@ -27,6 +32,7 @@ const ACCEL_EASE_OUT: i32 = 2;
 /// 보간하지 않고 앞 키프레임 값을 그대로 쓴다.
 const ACCEL_STEP: i32 = 3;
 const COLOR_MAX: f32 = 255.0;
+const NANOS_PER_MILLI: i64 = 1_000_000;
 /// `prewarm_text`가 버리는 스프라이트를 담을 크기. 넘치면 버려질 뿐 글리프는 만들어진다.
 const PREWARM_SPRITE_CAPACITY: usize = 256;
 
@@ -83,6 +89,42 @@ pub(crate) struct Placement {
     pub(crate) angle_deg: f32,
 }
 
+/// DST에 더하는 값(beatoraja `SkinOffset`). `up_px`는 위쪽이 양수이고, `w_px`·`h_px`만큼 가운데를 기준으로 키운다.
+/// `alpha`는 0~1 알파에 더한다.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct DstOffset {
+    pub(crate) x_px: f32,
+    pub(crate) up_px: f32,
+    pub(crate) w_px: f32,
+    pub(crate) h_px: f32,
+    pub(crate) angle_deg: f32,
+    pub(crate) alpha: f32,
+}
+
+impl DstOffset {
+    pub(crate) fn from_skin(offset: SkinOffset) -> Self {
+        Self {
+            x_px: offset.x as f32,
+            up_px: offset.y as f32,
+            w_px: offset.w as f32,
+            h_px: offset.h as f32,
+            angle_deg: offset.r as f32,
+            alpha: offset.a as f32 / COLOR_MAX,
+        }
+    }
+
+    pub(crate) fn plus(self, other: Self) -> Self {
+        Self {
+            x_px: self.x_px + other.x_px,
+            up_px: self.up_px + other.up_px,
+            w_px: self.w_px + other.w_px,
+            h_px: self.h_px + other.h_px,
+            angle_deg: self.angle_deg + other.angle_deg,
+            alpha: self.alpha + other.alpha,
+        }
+    }
+}
+
 /// SRC 하나와 그 DST 움직임.
 #[derive(Debug, Clone)]
 pub(crate) struct Animated {
@@ -101,6 +143,10 @@ pub(crate) struct Motion {
     blend: SpriteBlend,
     center_ratio: [f32; 2],
     draw_ops: Vec<i32>,
+    offset_ids: Vec<i32>,
+    /// 참이면 오프셋의 위치(x, y)는 더하지 않고 크기만 더한다. 다른 오브젝트 기준으로 놓이는 오브젝트(콤보 숫자)가
+    /// 기준 오브젝트의 오프셋 이동을 이미 물려받기 때문이다(beatoraja `SkinObject.applyOffsets`의 relative).
+    relative: bool,
 }
 
 impl Animated {
@@ -119,7 +165,7 @@ impl Animated {
         sizes: &[ImageSize],
     ) -> Option<Self> {
         let sprite = Sprite::resolve(Some(element.source), sizes)?;
-        let motion = Motion::new(keyframes, &element.draw_ops)?;
+        let motion = Motion::new(keyframes, &element.draw_ops, &element.offset_ids)?;
         Some(Self { sprite, motion })
     }
 
@@ -130,7 +176,12 @@ impl Animated {
 
 impl Motion {
     /// 키프레임이 없으면 `None`. 음수 폭·높이는 `normalized`로 미리 바꿔 둬야 한다.
-    pub(crate) fn new(mut keyframes: Vec<Destination>, draw_ops: &[i32]) -> Option<Self> {
+    /// `offset_ids`는 그릴 때 `SkinClock::offset`으로 값을 물어 DST에 더할 오프셋 번호다.
+    pub(crate) fn new(
+        mut keyframes: Vec<Destination>,
+        draw_ops: &[i32],
+        offset_ids: &[i32],
+    ) -> Option<Self> {
         if keyframes.is_empty() {
             return None;
         }
@@ -159,8 +210,21 @@ impl Motion {
             blend,
             center_ratio: [CENTER_X_RATIO[center], CENTER_Y_RATIO_FROM_TOP[center]],
             draw_ops: draw_ops.to_vec(),
+            offset_ids: offset_ids.to_vec(),
+            relative: false,
             keyframes,
         })
+    }
+
+    pub(crate) fn set_relative(&mut self) {
+        self.relative = true;
+    }
+
+    /// `offset_ids` 값의 합.
+    pub(crate) fn offset(&self, clock: &dyn SkinClock) -> DstOffset {
+        self.offset_ids
+            .iter()
+            .fold(DstOffset::default(), |sum, &id| sum.plus(clock.offset(id)))
     }
 
     pub(crate) fn blend(&self) -> SpriteBlend {
@@ -219,20 +283,35 @@ impl Motion {
             Some((to, rate)) => a as f32 + (pick(to) - a) as f32 * rate,
             None => a as f32,
         };
+        let mut rect_px = [
+            lerp(from.x, rate, |k| k.x),
+            lerp(from.y, rate, |k| k.y),
+            lerp(from.w, rate, |k| k.w),
+            lerp(from.h, rate, |k| k.h),
+        ];
+        let mut alpha = lerp(from.a, rate, |k| k.a) / COLOR_MAX;
+        let mut angle_deg = lerp(from.angle, rate, |k| k.angle);
+        if !self.offset_ids.is_empty() {
+            // beatoraja `SkinObject.applyOffsets`(크기는 가운데 기준으로 키운다)와 `prepareColor`·`prepareAngle`.
+            let offset = self.offset(state);
+            if !self.relative {
+                rect_px[0] += offset.x_px - offset.w_px / 2.0;
+                rect_px[1] -= offset.up_px + offset.h_px / 2.0;
+            }
+            rect_px[2] += offset.w_px;
+            rect_px[3] += offset.h_px;
+            angle_deg += offset.angle_deg;
+            alpha = (alpha + offset.alpha).clamp(0.0, 1.0);
+        }
         Some(Placement {
-            rect_px: [
-                lerp(from.x, rate, |k| k.x),
-                lerp(from.y, rate, |k| k.y),
-                lerp(from.w, rate, |k| k.w),
-                lerp(from.h, rate, |k| k.h),
-            ],
+            rect_px,
             color: [
                 lerp(from.r, rate, |k| k.r) / COLOR_MAX,
                 lerp(from.g, rate, |k| k.g) / COLOR_MAX,
                 lerp(from.b, rate, |k| k.b) / COLOR_MAX,
-                lerp(from.a, rate, |k| k.a) / COLOR_MAX,
+                alpha,
             ],
-            angle_deg: lerp(from.angle, rate, |k| k.angle),
+            angle_deg,
         })
     }
 }
@@ -355,8 +434,10 @@ impl ComboDraw {
             log::warn!("#SRC_NOWCOMBO_1P needs at least {DIGIT_CELLS} columns; combo not drawn");
             return None;
         }
+        let mut animated = Animated::new(&combo.element, sizes)?;
+        animated.motion.set_relative();
         Some(Self {
-            animated: Animated::new(&combo.element, sizes)?,
+            animated,
             digits: (combo.digits as usize).min(MAX_NUMBER_DIGITS),
             align: combo.align,
             space_px: combo.space_px as f32,
@@ -636,6 +717,7 @@ pub(crate) struct SliderDraw {
     direction: SliderDirection,
     range_px: f32,
     value_id: i32,
+    number_range: Option<[i32; 2]>,
 }
 
 impl SliderDraw {
@@ -645,11 +727,34 @@ impl SliderDraw {
             direction: slider.direction,
             range_px: slider.range_px as f32,
             value_id: slider.value_id,
+            number_range: slider.number_range,
         })
     }
 
     pub(crate) fn value_id(&self) -> i32 {
         self.value_id
+    }
+
+    /// 슬라이더 위치(0~1). `#SRC_SLIDER_REFNUMBER`면 `number`(값 번호의 숫자)를 min~max에서 0~1로 바꾸고,
+    /// 아니면 `rate`를 쓴다. 숫자가 없으면 0이다. beatoraja `SkinObject.RateProperty`와 같다.
+    /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinObject.java
+    pub(crate) fn position(
+        &self,
+        rate: impl FnOnce() -> f32,
+        number: impl FnOnce() -> Option<i32>,
+    ) -> f32 {
+        let Some([min, max]) = self.number_range else {
+            return rate();
+        };
+        let Some(value) = number() else {
+            return 0.0;
+        };
+        let (low, high) = if min <= max { (min, max) } else { (max, min) };
+        if high == low {
+            return 0.0;
+        }
+        let clamped = value.clamp(low, high);
+        ((clamped - min) as f32 / (max - min) as f32).abs()
     }
 
     /// beatoraja `SkinSlider.draw`와 같다. beatoraja는 아래에서 잰 좌표라 위·아래 부호가 반대다.
@@ -688,14 +793,14 @@ impl HiddenDraw {
         })
     }
 
-    /// beatoraja `SkinHidden.draw`처럼 LIFT 높이만큼 올리고 사라지는 선 아래 부분을 잘라 낸다.
+    /// beatoraja `SkinHidden.draw`처럼 사라지는 선 아래 부분을 잘라 낸다. 덮개는 DST 오프셋(LIFT)으로 이미 올라가 있고,
+    /// 사라지는 선은 `line_follows_lift`면 LIFT 높이만큼 따라 올린다.
     /// HIDDEN+는 구현하지 않으므로 HIDDEN+ 덮개 높이는 늘 0이다.
     fn draw(&self, state: &SkinState, now_ns: i64, lift_px: f32, out: &mut SpriteList) {
         let Some(placement) = self.animated.place(state, now_ns) else {
             return;
         };
-        let [x, y, w, h] = placement.rect_px;
-        let top_px = y - lift_px;
+        let [x, top_px, w, h] = placement.rect_px;
         let line_px = self.disappear_line_y.map(|line| {
             if self.line_follows_lift {
                 line - lift_px
@@ -728,7 +833,8 @@ impl HiddenDraw {
 #[derive(Debug, Clone)]
 enum DrawObject {
     Image(Animated),
-    /// LIFT만큼 올려 그린다(beatoraja `LR2PlaySkinLoader`의 DST_JUDGELINE에 붙는 OFFSET_LIFT).
+    StretchedImage(StretchedImageDraw),
+    /// LIFT만큼 올려 그린다(DST 오프셋 LIFT. beatoraja `LR2PlaySkinLoader`의 DST_JUDGELINE).
     JudgeLine(Animated),
     Notes,
     Gauge(Box<GaugeDraw>),
@@ -740,6 +846,10 @@ enum DrawObject {
     BarGraph(BarGraphDraw),
     Slider(SliderDraw),
     Hidden(HiddenDraw),
+    NoteChart(NoteChartDraw),
+    BpmChart(BpmChartDraw),
+    ImageIndex(ImageIndexDraw),
+    TimingChart(TimingChartDraw),
 }
 
 /// 플레이 화면이 스킨에 보여 줄 값. 번호는 beatoraja `SkinProperty`의 NUMBER_*, STRING_*, `RateType`이다.
@@ -751,6 +861,18 @@ pub trait PlaySource {
     fn text(&self, id: i32) -> &str;
     /// 막대 그래프(`#SRC_BARGRAPH` 값 번호)와 슬라이더(`#SRC_SLIDER` type) 값. 0~1이고 모르는 값은 0이다.
     fn rate(&self, id: i32) -> f32;
+    /// `#SRC_BUTTON` 그림 칸 번호(`SelectSource::button`과 같다). 기본은 `number`다.
+    fn button(&self, id: i32) -> Option<i32> {
+        self.number(id)
+    }
+    /// 노트 분포 그래프 열(1초 한 열). 없으면 그리지 않는다.
+    fn note_distribution(&self, _kind: NoteChartKind) -> &[NoteColumn] {
+        &[]
+    }
+    /// BPM 변화 그래프. 없으면 그리지 않는다.
+    fn bpm_graph(&self) -> Option<BpmGraph<'_>> {
+        None
+    }
 }
 
 /// 스킨 밖에서 상태가 바뀌는 그릴 거리.
@@ -764,14 +886,74 @@ pub struct PlayObjects<'a> {
     pub values: &'a dyn PlaySource,
 }
 
+/// 판정선 자리에 놓인 선 하나를 beat 위치마다 옮겨 그리는 마디선·BPM 변화선·STOP선.
+#[derive(Debug, Clone)]
+struct ChangeLines {
+    animated: Option<Animated>,
+    /// 오름차순.
+    beats: Vec<f64>,
+    /// 지나간 선을 건너뛴 첫 위치.
+    next: usize,
+}
+
+impl ChangeLines {
+    fn new(element: Option<&Element>, beats: Vec<f64>, sizes: &[ImageSize]) -> Self {
+        Self {
+            animated: element.and_then(|element| Animated::new(element, sizes)),
+            beats,
+            next: 0,
+        }
+    }
+
+    /// 선 DST는 판정선 위치의 선 하나이고, 선마다 판정선까지 남은 거리만큼 위로 옮긴다
+    /// (beatoraja `LaneRenderer`의 section line 처리). 지나간 선은 그리지 않는다. LIFT는 DST 오프셋으로 들어 있다.
+    fn draw(
+        &mut self,
+        state: &SkinState,
+        notes: &NoteLayout,
+        now_ns: i64,
+        current_beat: f64,
+        out: &mut SpriteList,
+    ) {
+        while self
+            .beats
+            .get(self.next)
+            .is_some_and(|&beat| beat < current_beat)
+        {
+            self.next += 1;
+        }
+        let Some(animated) = &self.animated else {
+            return;
+        };
+        let Some(placement) = animated.place(state, now_ns) else {
+            return;
+        };
+        let cell = animated.source_frame(state, now_ns, animated.sprite.cell_count());
+        let visible_beats = notes.visible_beats();
+        for &beat in &self.beats[self.next..] {
+            let beats_ahead = beat - current_beat;
+            if beats_ahead > visible_beats {
+                break;
+            }
+            let Some(distance_px) = notes.scroll_distance_px(beats_ahead) else {
+                return;
+            };
+            let [x, y, w, h] = placement.rect_px;
+            animated.push(&placement, [x, y + distance_px, w, h], cell, out);
+        }
+    }
+}
+
 /// 플레이 스킨 전체를 CSV 순서대로 그린다. 생성할 때만 할당하고 `draw`는 할당하지 않는다.
 #[derive(Debug, Clone)]
 pub struct SkinRenderer {
     objects: Vec<DrawObject>,
     notes: NoteLayout,
-    bar_line: Option<Animated>,
-    bar_line_beats: Vec<f64>,
-    next_bar_line: usize,
+    note_offset_ids: Vec<i32>,
+    bar_lines: ChangeLines,
+    bpm_lines: ChangeLines,
+    stop_lines: ChangeLines,
+    timing_windows_ms: [[i64; 2]; TIMING_WINDOW_COUNT],
     fonts: Vec<Option<Lr2Font>>,
     sizes: Vec<ImageSize>,
 }
@@ -785,7 +967,14 @@ impl SkinRenderer {
             .objects
             .iter()
             .filter_map(|object| match object {
-                SkinObject::Image(element) => Animated::new(element, &sizes).map(DrawObject::Image),
+                SkinObject::Image(element) => {
+                    Animated::new(element, &sizes).map(|animated| match element.stretch {
+                        StretchType::Stretch => DrawObject::Image(animated),
+                        stretch => {
+                            DrawObject::StretchedImage(StretchedImageDraw::new(animated, stretch))
+                        }
+                    })
+                }
                 SkinObject::JudgeLine(element) => {
                     Animated::new(element, &sizes).map(DrawObject::JudgeLine)
                 }
@@ -805,6 +994,7 @@ impl SkinRenderer {
                         .map(|keyframe| normalized(*keyframe))
                         .collect(),
                     &area.draw_ops,
+                    &area.offset_ids,
                 )
                 .map(DrawObject::Bga),
                 SkinObject::Text(text) => TextDraw::new(text, &skin.fonts).map(DrawObject::Text),
@@ -818,20 +1008,45 @@ impl SkinRenderer {
                 SkinObject::Hidden(hidden) => {
                     HiddenDraw::new(hidden, &sizes).map(DrawObject::Hidden)
                 }
+                SkinObject::NoteChart(chart) => {
+                    NoteChartDraw::new(chart, &sizes).map(DrawObject::NoteChart)
+                }
+                SkinObject::BpmChart(chart) => {
+                    BpmChartDraw::new(chart, &sizes).map(DrawObject::BpmChart)
+                }
+                SkinObject::ImageIndex(index) => {
+                    ImageIndexDraw::new(index, &sizes).map(DrawObject::ImageIndex)
+                }
+                SkinObject::TimingChart(chart) => {
+                    TimingChartDraw::new(chart, &sizes).map(DrawObject::TimingChart)
+                }
             })
             .collect();
         Self {
             objects,
             notes: NoteLayout::new(skin, visible_beats),
-            bar_line: skin
-                .bar_line
-                .as_ref()
-                .and_then(|element| Animated::new(element, &sizes)),
-            bar_line_beats,
-            next_bar_line: 0,
+            note_offset_ids: skin.note_offset_ids.clone(),
+            bar_lines: ChangeLines::new(skin.bar_line.as_ref(), bar_line_beats, &sizes),
+            bpm_lines: ChangeLines::new(skin.bpm_line.as_ref(), Vec::new(), &sizes),
+            stop_lines: ChangeLines::new(skin.stop_line.as_ref(), Vec::new(), &sizes),
+            timing_windows_ms: [[0; 2]; TIMING_WINDOW_COUNT],
             fonts: skin.fonts.clone(),
             sizes,
         }
+    }
+
+    /// BPM 변화선과 STOP선 위치(beat, 오름차순). 스킨에 그 선이 없으면 그리지 않는다.
+    pub fn set_change_line_beats(&mut self, bpm_line_beats: Vec<f64>, stop_line_beats: Vec<f64>) {
+        self.bpm_lines.beats = bpm_line_beats;
+        self.bpm_lines.next = 0;
+        self.stop_lines.beats = stop_line_beats;
+        self.stop_lines.next = 0;
+    }
+
+    /// 타이밍 그래프(`#SRC_TIMING_1P`)의 판정 창 띠. PGREAT, GREAT, GOOD, BAD, POOR 순서이고 칸마다
+    /// `[늦은 쪽 끝, 이른 쪽 끝]`(ms, FAST가 양수)이다.
+    pub fn set_timing_windows(&mut self, windows_ms: [[i64; 2]; TIMING_WINDOW_COUNT]) {
+        self.timing_windows_ms = windows_ms;
     }
 
     /// 스킨 글자를 키프레임 높이마다 한 번씩 그려 시스템 폰트가 글리프를 미리 만들게 한다.
@@ -892,6 +1107,7 @@ impl SkinRenderer {
     ) {
         let animation_ms = state.scene_ms(now_ns);
         let values = objects.values;
+        let number = |id: i32| state.number(id).or_else(|| values.number(id));
         for index in 0..self.objects.len() {
             match &mut self.objects[index] {
                 DrawObject::Text(text) => {
@@ -912,32 +1128,21 @@ impl SkinRenderer {
                     graph.draw(state, now_ns, values.rate(graph.value_id()), out);
                 }
                 DrawObject::Slider(slider) => {
-                    slider.draw(state, now_ns, values.rate(slider.value_id), out);
+                    let id = slider.value_id();
+                    let position = slider.position(|| values.rate(id), || number(id));
+                    slider.draw(state, now_ns, position, out);
                 }
                 DrawObject::Hidden(hidden) => {
                     hidden.draw(state, now_ns, self.notes.lift_px(), out);
                 }
-                DrawObject::Image(animated) => animated.draw_image(state, now_ns, out),
-                DrawObject::JudgeLine(animated) => {
-                    if let Some(placement) = animated.place(state, now_ns) {
-                        let [x, y, w, h] = placement.rect_px;
-                        let cell =
-                            animated.source_frame(state, now_ns, animated.sprite.cell_count());
-                        let lifted = [x, y - self.notes.lift_px(), w, h];
-                        animated.push(&placement, lifted, cell, out);
-                    }
+                DrawObject::Image(animated) | DrawObject::JudgeLine(animated) => {
+                    animated.draw_image(state, now_ns, out);
                 }
+                DrawObject::StretchedImage(image) => image.draw(state, now_ns, out),
                 DrawObject::Gauge(gauge) => gauge.draw(state, now_ns, out),
-                DrawObject::Number(number) => {
-                    number.draw(
-                        state,
-                        now_ns,
-                        state
-                            .number(number.value_id())
-                            .or_else(|| values.number(number.value_id())),
-                        [0.0; 2],
-                        out,
-                    );
+                DrawObject::Number(number_draw) => {
+                    let value = number(number_draw.value_id());
+                    number_draw.draw(state, now_ns, value, [0.0; 2], out);
                 }
                 DrawObject::NowJudge(now_judge) => now_judge.draw(state, now_ns, out),
                 DrawObject::Bga(motion) => {
@@ -946,8 +1151,32 @@ impl SkinRenderer {
                         bga.draw(placement.rect_px, placement.color, out);
                     }
                 }
+                DrawObject::NoteChart(chart) => {
+                    let columns = values.note_distribution(chart.kind());
+                    let cursor_ms = (now_ns >= 0).then_some(now_ns / NANOS_PER_MILLI);
+                    chart.draw(state, now_ns, columns, cursor_ms, out);
+                }
+                DrawObject::BpmChart(chart) => chart.draw(state, now_ns, values.bpm_graph(), out),
+                DrawObject::ImageIndex(index) => {
+                    let id = index.value_id();
+                    let value = state.number(id).or_else(|| values.button(id));
+                    index.draw(state, now_ns, value, out);
+                }
+                DrawObject::TimingChart(chart) => {
+                    chart.draw(state, now_ns, &self.timing_windows_ms, out);
+                }
                 DrawObject::Notes => {
-                    self.draw_bar_lines(state, now_ns, current_beat, out);
+                    let note_offset = self
+                        .note_offset_ids
+                        .iter()
+                        .fold(DstOffset::default(), |sum, &id| sum.plus(state.offset(id)));
+                    self.notes.set_offset(note_offset);
+                    self.bar_lines
+                        .draw(state, &self.notes, now_ns, current_beat, out);
+                    self.bpm_lines
+                        .draw(state, &self.notes, now_ns, current_beat, out);
+                    self.stop_lines
+                        .draw(state, &self.notes, now_ns, current_beat, out);
                     self.notes.layout(
                         objects.notes,
                         objects.progress,
@@ -958,43 +1187,6 @@ impl SkinRenderer {
                     );
                 }
             }
-        }
-    }
-
-    /// 마디선 DST는 판정선 위치의 마디선 하나이고, 마디선마다 판정선까지 남은 거리만큼 위로 옮긴다
-    /// (beatoraja `LaneRenderer`의 section line 처리). 지나간 마디선은 그리지 않는다.
-    fn draw_bar_lines(
-        &mut self,
-        state: &SkinState,
-        now_ns: i64,
-        current_beat: f64,
-        out: &mut SpriteList,
-    ) {
-        while self
-            .bar_line_beats
-            .get(self.next_bar_line)
-            .is_some_and(|&beat| beat < current_beat)
-        {
-            self.next_bar_line += 1;
-        }
-        let Some(bar_line) = &self.bar_line else {
-            return;
-        };
-        let Some(placement) = bar_line.place(state, now_ns) else {
-            return;
-        };
-        let cell = bar_line.source_frame(state, now_ns, bar_line.sprite.cell_count());
-        let visible_beats = self.notes.visible_beats();
-        for &beat in &self.bar_line_beats[self.next_bar_line..] {
-            let beats_ahead = beat - current_beat;
-            if beats_ahead > visible_beats {
-                break;
-            }
-            let Some(offset_px) = self.notes.scroll_offset_px(beats_ahead) else {
-                return;
-            };
-            let [x, y, w, h] = placement.rect_px;
-            bar_line.push(&placement, [x, y + offset_px, w, h], cell, out);
         }
     }
 }

@@ -3,6 +3,7 @@
 mod skins;
 mod ui_font;
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -11,8 +12,8 @@ use iced::widget::{
 };
 use iced::{Element, Font, Length, Size, Task};
 use prismic_config::{
-    Config, GREEN_NUMBER_RANGE, MAX_FPS_CHOICES, PresentModeSetting, QUANTUM_FRAME_CHOICES,
-    Resolution, STANDARD_RESOLUTIONS, ScreenSkin, WHITE_NUMBER_RANGE,
+    Config, GREEN_NUMBER_RANGE, MAX_FPS_CHOICES, OFFSET_MS_RANGE, OffsetValue, PresentModeSetting,
+    QUANTUM_FRAME_CHOICES, Resolution, STANDARD_RESOLUTIONS, ScreenSkin, WHITE_NUMBER_RANGE,
 };
 
 use skins::{Screen, SkinEntry};
@@ -46,6 +47,10 @@ struct Launcher {
     green_number_text: String,
     sudden_white_text: String,
     lift_white_text: String,
+    judge_offset_text: String,
+    display_offset_text: String,
+    /// 입력 중인 스킨 오프셋 글자. 키는 (화면, 오프셋 제목, 축)이고, 정수일 때만 `config`에 넣는다.
+    offset_texts: BTreeMap<(&'static str, String, usize), String>,
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +110,12 @@ enum Message {
         title: String,
         name: String,
     },
+    SkinOffsetEdited {
+        screen: Screen,
+        title: String,
+        axis: usize,
+        text: String,
+    },
     AddBmsFolders,
     BmsFoldersPicked(Vec<PathBuf>),
     RemoveBmsFolder(usize),
@@ -120,6 +131,10 @@ enum Message {
     SuddenPlusToggled(bool),
     SuddenWhiteEdited(String),
     LiftWhiteEdited(String),
+    JudgeOffsetEdited(String),
+    DisplayOffsetEdited(String),
+    AutoplayToggled(bool),
+    BgaToggled(bool),
     Save,
     Launch,
 }
@@ -156,6 +171,9 @@ impl Launcher {
             green_number_text: config.play.green_number.to_string(),
             sudden_white_text: config.play.sudden_white.to_string(),
             lift_white_text: config.play.lift_white.to_string(),
+            judge_offset_text: config.play.judge_offset_ms.to_string(),
+            display_offset_text: config.play.display_offset_ms.to_string(),
+            offset_texts: BTreeMap::new(),
             tab: Tab::Skin,
             config,
             paths,
@@ -193,6 +211,22 @@ impl Launcher {
                 screen_skin_mut(&mut self.config, screen)
                     .files
                     .insert(title, name);
+            }
+            Message::SkinOffsetEdited {
+                screen,
+                title,
+                axis,
+                text,
+            } => {
+                if let Ok(value) = text.trim().parse::<i32>() {
+                    let offset = screen_skin_mut(&mut self.config, screen)
+                        .offsets
+                        .entry(title.clone())
+                        .or_default();
+                    *offset_axis_mut(offset, axis) = value;
+                }
+                self.offset_texts
+                    .insert((screen.label(), title, axis), text);
             }
             Message::AddBmsFolders => {
                 return Task::perform(pick_folders(), Message::BmsFoldersPicked);
@@ -263,6 +297,24 @@ impl Launcher {
                 );
                 self.lift_white_text = edited;
             }
+            Message::JudgeOffsetEdited(edited) => {
+                self.status = edit_offset_ms(
+                    "판정 오프셋",
+                    &edited,
+                    &mut self.config.play.judge_offset_ms,
+                );
+                self.judge_offset_text = edited;
+            }
+            Message::DisplayOffsetEdited(edited) => {
+                self.status = edit_offset_ms(
+                    "디스플레이 오프셋",
+                    &edited,
+                    &mut self.config.play.display_offset_ms,
+                );
+                self.display_offset_text = edited;
+            }
+            Message::AutoplayToggled(on) => self.config.play.autoplay = on,
+            Message::BgaToggled(on) => self.config.play.bga = on,
             Message::Save => {
                 self.status = Some(match self.save() {
                     Ok(path) => format!("저장함: {}", path.display()),
@@ -295,6 +347,7 @@ impl Launcher {
             .map(|&screen| (screen, first_skin_of(skins, &theme, screen)))
             .collect();
         self.config.skin.theme = Some(theme);
+        self.offset_texts.clear();
         for (screen, path) in firsts {
             *screen_skin_mut(&mut self.config, screen) = ScreenSkin {
                 path,
@@ -337,6 +390,7 @@ impl Launcher {
             path: Some(skin.relative_path.clone()),
             ..ScreenSkin::default()
         };
+        self.offset_texts.clear();
     }
 
     fn save(&self) -> Result<PathBuf, String> {
@@ -480,6 +534,9 @@ impl Launcher {
                 for file in &skin.custom_files {
                     content = content.push(self.custom_file_view(screen, file));
                 }
+                for offset in &skin.custom_offsets {
+                    content = content.push(self.custom_offset_view(screen, offset));
+                }
             }
             (None, Some(missing)) => {
                 content = content.push(text(format!(
@@ -526,6 +583,44 @@ impl Launcher {
             })
             .width(Length::Fill),
         )
+    }
+
+    /// 스킨이 허용한 축만 숫자 칸으로 보인다. y는 위쪽이 양수다.
+    fn custom_offset_view<'a>(
+        &self,
+        screen: Screen,
+        offset: &'a prismic_skin::CustomOffset,
+    ) -> Element<'a, Message> {
+        let saved = screen_skin(&self.config, screen)
+            .offsets
+            .get(&offset.title)
+            .copied()
+            .unwrap_or_default();
+        let mut fields = row![].spacing(SPACING);
+        for (axis, name) in OFFSET_AXIS_NAMES.iter().enumerate() {
+            if !offset.allowed[axis] {
+                continue;
+            }
+            let key = (screen.label(), offset.title.clone(), axis);
+            let shown = self
+                .offset_texts
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| offset_axis(&saved, axis).to_string());
+            let title = offset.title.clone();
+            fields = fields.push(text(*name));
+            fields = fields.push(
+                text_input("0", &shown)
+                    .on_input(move |text| Message::SkinOffsetEdited {
+                        screen,
+                        title: title.clone(),
+                        axis,
+                        text,
+                    })
+                    .width(Length::Fixed(OFFSET_INPUT_WIDTH)),
+            );
+        }
+        labeled(&offset.title, fields)
     }
 
     fn custom_file_view<'a>(
@@ -747,6 +842,26 @@ impl Launcher {
             ),
             text("흰 숫자는 레인 전체를 1000으로 본 가린 길이다. 녹색 숫자는 가리지 않은 구간의 시간이다. 플레이 중 Enter를 두 번 누르면 SUD+를 켜고 끄고, Enter+스크래치로 SUD+를 내린다(끝에서 0으로 돌아간다). LIFT는 0이면 끈다.")
                 .size(12),
+            labeled(
+                "판정 오프셋(ms)",
+                text_input("0", &self.judge_offset_text)
+                    .on_input(Message::JudgeOffsetEdited)
+                    .width(Length::Fill),
+            ),
+            labeled(
+                "디스플레이 오프셋(ms)",
+                text_input("0", &self.display_offset_text)
+                    .on_input(Message::DisplayOffsetEdited)
+                    .width(Length::Fill),
+            ),
+            text("판정 오프셋은 입력 시각에, 디스플레이 오프셋은 노트를 그리는 시각에 더한다. 곡 선택에서 패널 키 둘을 함께 누른 채 3번·5번 건반으로 판정 오프셋을 1ms씩 바꿀 수 있다.")
+                .size(12),
+            checkbox(self.config.play.autoplay)
+                .label("오토플레이 (기록을 남기지 않음)")
+                .on_toggle(Message::AutoplayToggled),
+            checkbox(self.config.play.bga)
+                .label("BGA")
+                .on_toggle(Message::BgaToggled),
         ]
         .spacing(SPACING)
         .into()
@@ -770,6 +885,41 @@ fn edit_white_number(
             "{name} 흰 숫자는 SUD+와 LIFT 합이 {}~{}인 정수만 됨 (저장값 {} 유지)",
             WHITE_NUMBER_RANGE.start(),
             WHITE_NUMBER_RANGE.end(),
+            target
+        )),
+    }
+}
+
+/// `prismic_config::OffsetValue` 축 순서(x, y, w, h, r, a). 스킨 `#CUSTOMOFFSET` 허용 플래그 순서와 같다.
+const OFFSET_AXIS_NAMES: [&str; 6] = ["x", "y", "w", "h", "r", "a"];
+const OFFSET_INPUT_WIDTH: f32 = 56.0;
+
+fn offset_axis(offset: &OffsetValue, axis: usize) -> i32 {
+    [offset.x, offset.y, offset.w, offset.h, offset.r, offset.a][axis]
+}
+
+fn offset_axis_mut(offset: &mut OffsetValue, axis: usize) -> &mut i32 {
+    match axis {
+        0 => &mut offset.x,
+        1 => &mut offset.y,
+        2 => &mut offset.w,
+        3 => &mut offset.h,
+        4 => &mut offset.r,
+        _ => &mut offset.a,
+    }
+}
+
+/// 오프셋 입력을 받아 `target`에 넣는다. 범위 밖이면 넣지 않는다. 돌려주는 값은 상태 표시줄 문구다.
+fn edit_offset_ms(name: &str, edited: &str, target: &mut i32) -> Option<String> {
+    match edited.trim().parse::<i32>() {
+        Ok(offset_ms) if OFFSET_MS_RANGE.contains(&offset_ms) => {
+            *target = offset_ms;
+            None
+        }
+        _ => Some(format!(
+            "{name}은 {}~{} 정수만 됨 (저장값 {} 유지)",
+            OFFSET_MS_RANGE.start(),
+            OFFSET_MS_RANGE.end(),
             target
         )),
     }

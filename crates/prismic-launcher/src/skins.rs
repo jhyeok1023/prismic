@@ -51,6 +51,7 @@ pub(crate) struct SkinEntry {
     pub maker: String,
     pub custom_options: Vec<CustomOption>,
     pub custom_files: Vec<CustomFileEntry>,
+    pub custom_offsets: Vec<prismic_skin::CustomOffset>,
 }
 
 #[derive(Debug, Clone)]
@@ -117,6 +118,7 @@ fn read_entry(skins_dir: &Path, path: &Path) -> Option<SkinEntry> {
         maker: header.maker,
         custom_options: header.custom_options,
         custom_files,
+        custom_offsets: header.custom_offsets,
     })
 }
 

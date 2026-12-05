@@ -46,6 +46,92 @@ pub struct CustomFile {
     pub default_name: Option<String>,
 }
 
+/// `#CUSTOMOFFSET`. 사용자가 DST에 더할 값을 정하는 오프셋 칸. `allowed`는 x, y, w, h, r(각도), a(알파) 순서로
+/// 그 값을 바꿀 수 있는지다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomOffset {
+    pub title: String,
+    /// DST 22번째 열부터 적는 오프셋 번호(1~`OFFSET_ID_MAX`).
+    pub id: i32,
+    pub allowed: [bool; OFFSET_AXIS_COUNT],
+}
+
+/// DST에 더하는 값. `y`는 위쪽이 양수(beatoraja 좌표와 같음), `r`은 도, `a`는 0~255 알파에 더한다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SkinOffset {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub r: i32,
+    pub a: i32,
+}
+
+impl SkinOffset {
+    /// `allowed`(x, y, w, h, r, a 순서)가 거짓인 축을 0으로 만든다.
+    pub fn masked(self, allowed: [bool; OFFSET_AXIS_COUNT]) -> Self {
+        let keep = |value: i32, axis: usize| if allowed[axis] { value } else { 0 };
+        Self {
+            x: keep(self.x, 0),
+            y: keep(self.y, 1),
+            w: keep(self.w, 2),
+            h: keep(self.h, 3),
+            r: keep(self.r, 4),
+            a: keep(self.a, 5),
+        }
+    }
+}
+
+/// 오프셋 번호별 사용자 값. 정하지 않은 번호는 0이다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OffsetTable {
+    values: Vec<SkinOffset>,
+}
+
+impl Default for OffsetTable {
+    fn default() -> Self {
+        Self {
+            values: vec![SkinOffset::default(); OFFSET_ID_MAX as usize + 1],
+        }
+    }
+}
+
+impl OffsetTable {
+    /// 범위 밖 번호는 0이다.
+    pub fn get(&self, id: i32) -> SkinOffset {
+        usize::try_from(id)
+            .ok()
+            .and_then(|index| self.values.get(index))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// 범위 밖 번호는 무시한다. 같은 번호를 다시 넣으면 뒤의 값이 이긴다(beatoraja `LR2SkinCSVLoader.loadSkin`).
+    pub fn set(&mut self, id: i32, offset: SkinOffset) {
+        if let Some(value) = usize::try_from(id)
+            .ok()
+            .and_then(|index| self.values.get_mut(index))
+        {
+            *value = offset;
+        }
+    }
+}
+
+/// `CustomOffset::allowed`와 `SkinOffset` 값의 축 수(x, y, w, h, r, a).
+pub const OFFSET_AXIS_COUNT: usize = 6;
+/// beatoraja `SkinProperty.OFFSET_MAX`. 이보다 큰 오프셋 번호는 무시한다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinProperty.java
+pub const OFFSET_ID_MAX: i32 = 199;
+/// 플레이 중에 값이 바뀌는 오프셋(beatoraja `SkinProperty.OFFSET_*`). LIFT 높이, 레인 커버가 내려온 길이,
+/// HIDDEN+ 덮개 높이다.
+pub const OFFSET_LIFT: i32 = 3;
+pub const OFFSET_LANECOVER: i32 = 4;
+pub const OFFSET_HIDDEN_COVER: i32 = 5;
+/// 노트 높이(h)에 더하는 내장 오프셋(beatoraja `OFFSET_NOTES_1P`).
+pub const OFFSET_NOTES_1P: i32 = 30;
+/// 판정 문자·콤보 숫자에 더하는 내장 오프셋(beatoraja `OFFSET_JUDGE_1P`).
+pub const OFFSET_JUDGE_1P: i32 = 32;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkinHeader {
     /// `#INFORMATION`의 스킨 종류. LR2에서 0이 7K 플레이 스킨이다.
@@ -55,6 +141,7 @@ pub struct SkinHeader {
     pub resolution: SkinResolution,
     pub custom_options: Vec<CustomOption>,
     pub custom_files: Vec<CustomFile>,
+    pub custom_offsets: Vec<CustomOffset>,
 }
 
 /// LR2 본체 설정에 있던 플레이 옵션. beatoraja는 이것들을 커스텀 옵션으로 추가하고
@@ -73,6 +160,22 @@ const BUILT_IN_OPTIONS: [(&str, &[(&str, i32)]); 4] = [
     ),
 ];
 
+/// beatoraja가 플레이 스킨에 붙이는 내장 오프셋 중 prismic에 대상 오브젝트가 있는 것만 둔다.
+/// "All offset"(화면 전체 변환)과 "Judge Detail offset"(beatoraja가 따로 만드는 FAST/SLOW 그림)은 대상이 없다.
+/// 축 순서는 `CustomOffset::allowed`와 같다.
+const BUILT_IN_OFFSETS: [(&str, i32, [bool; OFFSET_AXIS_COUNT]); 2] = [
+    (
+        "Notes offset",
+        OFFSET_NOTES_1P,
+        [false, false, false, true, false, false],
+    ),
+    (
+        "Judge offset",
+        OFFSET_JUDGE_1P,
+        [true, true, true, true, false, true],
+    ),
+];
+
 /// LR2 `#INFORMATION` 종류 중 플레이 화면(5/7/9/10/14키와 배틀).
 const LR2_PLAY_SKIN_TYPES: [i32; 8] = [0, 1, 2, 3, 4, 12, 13, 14];
 
@@ -84,6 +187,7 @@ pub(crate) fn parse_header(lines: &[Line]) -> SkinHeader {
         resolution: LR2_RESOLUTIONS[0],
         custom_options: Vec::new(),
         custom_files: Vec::new(),
+        custom_offsets: Vec::new(),
     };
     let mut built_in_enabled = [true; BUILT_IN_OPTIONS.len()];
     for line in lines {
@@ -143,6 +247,18 @@ pub(crate) fn parse_header(lines: &[Line]) -> SkinHeader {
                     default_name,
                 });
             }
+            // 축 플래그가 비었으면 바꿀 수 있는 것으로 본다(beatoraja `LR2SkinHeaderLoader` CUSTOMOFFSET).
+            "CUSTOMOFFSET" => {
+                let allowed = std::array::from_fn(|axis| {
+                    let column = axis + 3;
+                    line.text(column).is_empty() || line.int(column) > 0
+                });
+                header.custom_offsets.push(CustomOffset {
+                    title: line.text(1).to_owned(),
+                    id: line.int(2),
+                    allowed,
+                });
+            }
             _ => {}
         }
     }
@@ -160,6 +276,13 @@ pub(crate) fn parse_header(lines: &[Line]) -> SkinHeader {
                 ops: choices.iter().map(|(_, op)| *op).collect(),
             });
         }
+    }
+    for (title, id, allowed) in BUILT_IN_OFFSETS {
+        header.custom_offsets.push(CustomOffset {
+            title: title.to_owned(),
+            id,
+            allowed,
+        });
     }
     header
 }

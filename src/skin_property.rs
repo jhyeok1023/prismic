@@ -144,3 +144,8 @@ pub const RATE_PGREAT: i32 = 140;
 pub const RATE_POOR: i32 = 144;
 pub const RATE_MAXCOMBO: i32 = 145;
 pub const RATE_EXSCORE: i32 = 147;
+
+/// 1312~1327: SUD+ 켬/끔 × 녹색 숫자/ms × BPM(지금, main, 최소, 최대)별 표시 시간.
+pub const NUMBER_DURATION_LANECOVER_ON: i32 = 1312;
+pub const NUMBER_MAXBPM_DURATION_GREEN_LANECOVER_OFF: i32 = 1327;
+pub const BUTTON_HSFIX: i32 = 55;

@@ -1,5 +1,7 @@
 use prismic_bms::{Note, NoteKind};
-use prismic_skin::{LANE_COUNT, LaneSprites, PlaySkin, SkinImage, Source};
+use prismic_skin::{Destination, LANE_COUNT, LaneSprites, PlaySkin, SkinImage, Source};
+
+use crate::skin_draw::DstOffset;
 
 /// 사각형 하나를 그리는 데 필요한 값. GPU 정점 버퍼에 그대로 올라가므로 필드 순서와 `repr(C)`를 바꾸지 않는다.
 ///
@@ -185,6 +187,8 @@ impl Sprite {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct LaneLayout {
+    /// `#DST_NOTE` 자리. 오프셋과 LIFT를 바꿀 때 아래 값들을 여기서 다시 계산한다.
+    area: Destination,
     x_px: f32,
     width_px: f32,
     note_height_px: f32,
@@ -208,11 +212,12 @@ impl LaneLayout {
     fn new(sprites: &LaneSprites, sizes: &[ImageSize]) -> Option<Self> {
         let area = sprites.note_area?;
         // LN은 모두 CN이므로 HCN 그림은 쓰지 않는다.
-        Some(Self {
-            x_px: area.x as f32,
-            width_px: area.w as f32,
-            note_height_px: area.h as f32,
-            judge_y_px: (area.y + area.h) as f32,
+        let mut lane = Self {
+            area,
+            x_px: 0.0,
+            width_px: 0.0,
+            note_height_px: 0.0,
+            judge_y_px: 0.0,
             skin_judge_y_px: (area.y + area.h) as f32,
             note: Sprite::resolve(sprites.note, sizes),
             mine: Sprite::resolve(sprites.mine, sizes),
@@ -220,7 +225,18 @@ impl LaneLayout {
             ln_end: Sprite::resolve(sprites.ln_end, sizes),
             ln_body: Sprite::resolve(sprites.ln_body_inactive, sizes),
             ln_body_active: Sprite::resolve(sprites.ln_body_active, sizes),
-        })
+        };
+        lane.place(0.0, DstOffset::default());
+        Some(lane)
+    }
+
+    /// beatoraja `LaneRenderer.drawLane`처럼 오프셋 x·y는 노트를 옮기고, w는 노트 폭에, h는 노트 높이에 더한다
+    /// (가운데 기준으로 키우지 않는다). 판정선도 y만큼 옮겨 노트를 자르는 자리가 같이 움직인다.
+    fn place(&mut self, lift_fraction: f32, offset: DstOffset) {
+        self.x_px = self.area.x as f32 + offset.x_px;
+        self.width_px = self.area.w as f32 + offset.w_px;
+        self.note_height_px = self.area.h as f32 + offset.h_px;
+        self.judge_y_px = self.skin_judge_y_px * (1.0 - lift_fraction) - offset.up_px;
     }
 
     fn lane_length_px(&self) -> f32 {
@@ -294,6 +310,8 @@ pub struct NoteLayout {
     lanes: [Option<LaneLayout>; LANE_COUNT],
     visible_beats: f64,
     first_unfinished: usize,
+    lift_fraction: f32,
+    offset: DstOffset,
 }
 
 impl NoteLayout {
@@ -304,15 +322,17 @@ impl NoteLayout {
             lanes: std::array::from_fn(|index| LaneLayout::new(&skin.lanes[index], &sizes)),
             visible_beats,
             first_unfinished: 0,
+            lift_fraction: 0.0,
+            offset: DstOffset::default(),
         }
     }
 
-    /// 스킨 판정선에서 `beats_ahead`만큼 위에 있는 물체를 스킨 판정선 자리에서 옮길 거리(px, 위쪽이 음수).
-    /// LIFT 높이가 들어 있다. 노트 레인이 하나도 없으면 `None`.
+    /// 판정선에서 `beats_ahead`만큼 위에 있는 물체를 판정선 자리에서 옮길 거리(px, 위쪽이 음수).
+    /// LIFT와 오프셋은 들어 있지 않다. 노트 레인이 하나도 없으면 `None`.
     /// 마디선처럼 레인과 상관없는 물체는 첫 레인의 길이를 쓴다.
-    pub(crate) fn scroll_offset_px(&self, beats_ahead: f64) -> Option<f32> {
+    pub(crate) fn scroll_distance_px(&self, beats_ahead: f64) -> Option<f32> {
         let lane = self.lanes.iter().flatten().next()?;
-        Some(lane.bottom_y_px(beats_ahead, self.visible_beats) - lane.skin_judge_y_px)
+        Some(-(beats_ahead / self.visible_beats) as f32 * lane.lane_length_px())
     }
 
     /// LIFT로 판정선을 올린 높이(px). 첫 레인 기준이고, 레인이 없으면 0이다.
@@ -321,14 +341,27 @@ impl NoteLayout {
             .iter()
             .flatten()
             .next()
-            .map_or(0.0, |lane| lane.skin_judge_y_px - lane.judge_y_px)
+            .map_or(0.0, |lane| lane.skin_judge_y_px * self.lift_fraction)
     }
 
     /// 판정선을 레인 전체 길이의 `lift_fraction`(0 이상 1 미만)만큼 올린다(beatoraja `LaneRenderer`의 lift).
     /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/play/LaneRenderer.java
     pub fn set_lift(&mut self, lift_fraction: f64) {
+        self.lift_fraction = lift_fraction as f32;
+        self.place_lanes();
+    }
+
+    /// 노트 DST 오프셋(첫 `#DST_NOTE`의 오프셋 번호 값의 합). 바뀔 때만 레인 자리를 다시 계산한다.
+    pub(crate) fn set_offset(&mut self, offset: DstOffset) {
+        if offset != self.offset {
+            self.offset = offset;
+            self.place_lanes();
+        }
+    }
+
+    fn place_lanes(&mut self) {
         for lane in self.lanes.iter_mut().flatten() {
-            lane.judge_y_px = lane.skin_judge_y_px * (1.0 - lift_fraction as f32);
+            lane.place(self.lift_fraction, self.offset);
         }
     }
 

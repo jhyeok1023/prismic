@@ -134,7 +134,7 @@ impl PlayLog {
 /// 노트 분포 그래프 세 종류. 분류 번호는 beatoraja `SkinNoteDistributionGraph.updateData`를 따른다.
 /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinNoteDistributionGraph.java
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct NoteDistribution {
+pub(crate) struct NoteDistribution {
     notes: Vec<NoteColumn>,
     judge: Vec<NoteColumn>,
     early_late: Vec<NoteColumn>,
@@ -153,7 +153,7 @@ pub(crate) fn note_column(types: &NoteTypeColumn) -> NoteColumn {
 }
 
 impl NoteDistribution {
-    fn new(chart: &Chart, log: &PlayLog, song_length_ns: i64) -> Self {
+    pub(crate) fn new(chart: &Chart, log: &PlayLog, song_length_ns: i64) -> Self {
         let column_count =
             (song_length_ns.max(0) / NANOS_PER_MILLI / MILLIS_PER_SECOND) as usize + 1;
         let mut distribution = Self {
@@ -182,24 +182,47 @@ impl NoteDistribution {
 
     /// 판정 칸은 판정하지 않음 0, PGREAT 1 … POOR 5다. FAST/SLOW는 GREAT~POOR만 나누고 FAST를 앞 칸에 둔다.
     fn add_judgment(&mut self, column: usize, judgment: Option<NoteJudgment>) {
-        let state = judgment.map_or(JUDGE_NONE, |note| note.judgment.index() + 1);
+        let (state, early_late) = judgment_cells(judgment);
         add(&mut self.judge[column][state], 1);
-        let early_late = match judgment {
-            Some(note) if state > Judgment::PGreat.index() + 1 && !is_fast(note.offset_ns) => {
-                state + EARLY_LATE_SLOW_SHIFT
-            }
-            _ => state,
-        };
         add(&mut self.early_late[column][early_late], 1);
     }
 
-    fn columns(&self, kind: NoteChartKind) -> &[NoteColumn] {
+    /// 플레이 중 판정 하나를 반영한다. `new`가 판정하지 않음으로 센 노트 하나를 판정 칸으로 옮긴다.
+    /// `note_time_ns`는 그 노트(CN 끝이면 끝)의 차트 시각이다. 할당하지 않는다.
+    pub(crate) fn record(&mut self, note_time_ns: i64, judgment: NoteJudgment) {
+        let Some(last) = self.judge.len().checked_sub(1) else {
+            return;
+        };
+        let column =
+            ((note_time_ns.max(0) / NANOS_PER_MILLI / MILLIS_PER_SECOND) as usize).min(last);
+        let (state, early_late) = judgment_cells(Some(judgment));
+        let judge = &mut self.judge[column];
+        judge[JUDGE_NONE] = judge[JUDGE_NONE].saturating_sub(1);
+        add(&mut judge[state], 1);
+        let early_late_column = &mut self.early_late[column];
+        early_late_column[JUDGE_NONE] = early_late_column[JUDGE_NONE].saturating_sub(1);
+        add(&mut early_late_column[early_late], 1);
+    }
+
+    pub(crate) fn columns(&self, kind: NoteChartKind) -> &[NoteColumn] {
         match kind {
             NoteChartKind::Notes => &self.notes,
             NoteChartKind::Judge => &self.judge,
             NoteChartKind::EarlyLate => &self.early_late,
         }
     }
+}
+
+/// 판정 분포 칸과 FAST/SLOW 분포 칸.
+fn judgment_cells(judgment: Option<NoteJudgment>) -> (usize, usize) {
+    let state = judgment.map_or(JUDGE_NONE, |note| note.judgment.index() + 1);
+    let early_late = match judgment {
+        Some(note) if state > Judgment::PGreat.index() + 1 && !is_fast(note.offset_ns) => {
+            state + EARLY_LATE_SLOW_SHIFT
+        }
+        _ => state,
+    };
+    (state, early_late)
 }
 
 fn add(count: &mut u16, amount: u16) {
@@ -983,6 +1006,30 @@ mod tests {
         assert_eq!(early_late[0][1], 1);
         assert_eq!(early_late[0][3 + EARLY_LATE_SLOW_SHIFT], 1);
         assert_eq!(early_late[1][2], 1);
+    }
+
+    #[test]
+    fn live_distribution_matches_the_result_distribution() {
+        let chart = mixed_chart();
+        let length_ns = song_length_ns(&chart);
+        let events = [
+            event(0, NotePart::Head, Judgment::PGreat, 3),
+            event(1, NotePart::Head, Judgment::Great, -20),
+            event(2, NotePart::Head, Judgment::Good, 40),
+        ];
+        let mut live = NoteDistribution::new(&chart, &PlayLog::new(&chart), length_ns);
+        let mut log = PlayLog::new(&chart);
+        for event in &events {
+            log.record_judge(event);
+            live.record(
+                chart.notes[event.note_index as usize].time_ns,
+                NoteJudgment {
+                    judgment: event.judgment,
+                    offset_ns: event.offset_ns,
+                },
+            );
+        }
+        assert_eq!(live, NoteDistribution::new(&chart, &log, length_ns));
     }
 
     #[test]

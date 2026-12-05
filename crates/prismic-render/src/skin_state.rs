@@ -1,6 +1,10 @@
-use prismic_skin::{JUDGMENT_KIND_COUNT, LANE_COUNT, ops};
+use prismic_skin::{
+    JUDGMENT_KIND_COUNT, LANE_COUNT, OFFSET_HIDDEN_COVER, OFFSET_LANECOVER, OFFSET_LIFT,
+    OffsetTable, PlaySkin, ops,
+};
 
 use crate::scroll::LaneCover;
+use crate::skin_draw::DstOffset;
 
 // LR2 타이머 번호. beatoraja `SkinProperty`의 TIMER_* 상수와 같다.
 // https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinProperty.java
@@ -24,10 +28,12 @@ const TIMER_COMBO_1P: usize = 446;
 /// 위 번호를 모두 담는 크기. 이보다 큰 번호는 켜지지 않는 타이머로 본다.
 const TIMER_SLOT_COUNT: usize = TIMER_COMBO_1P + 1;
 
-/// 봄(50~57)을 켜는 가장 낮은 판정. beatoraja `PlaySkin.judgetimer` 기본값 1(GREAT 이상)과 같다.
-/// IIDX 봄 조건 자료를 찾지 못해 beatoraja를 따른다.
+/// 봄(50~57)을 켜는 가장 낮은 판정의 기본값. 스킨이 `#JUDGETIMER`로 바꿀 수 있다.
+/// beatoraja `PlaySkin.judgetimer` 기본값 1(GREAT 이상)과 같다. IIDX 봄 조건 자료를 찾지 못해 beatoraja를 따른다.
 /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/play/AbstractJudgeManager.java (updateMicro)
-const BOMB_WORST_KIND: usize = 1;
+const DEFAULT_BOMB_WORST_KIND: usize = 1;
+/// 타이밍 그래프가 기억하는 최근 판정 수(beatoraja `JudgeManager.recentJudges` 길이).
+pub(crate) const RECENT_OFFSET_COUNT: usize = 100;
 /// 판정 종류 인덱스(`JUDGMENT_KIND_COUNT` 순서).
 const GOOD_KIND: usize = 2;
 const BAD_KIND: usize = 3;
@@ -100,6 +106,17 @@ pub struct SkinState {
     bar_line_beats: Vec<f64>,
     next_bar_line: usize,
     rhythm_elapsed_ms: Option<i64>,
+    bomb_worst_kind: usize,
+    /// `#CUSTOMOFFSET` 사용자 값.
+    offsets: OffsetTable,
+    /// 스킨 레인 전체 길이(첫 `#DST_NOTE` 바닥). LIFT·레인 커버 오프셋을 px로 바꿀 때 쓴다.
+    lane_length_px: f32,
+    lift_px: f32,
+    lane_cover_px: f32,
+    /// 최근 PGREAT~BAD 판정의 어긋남(ms, FAST가 양수). `recent_offset_next`가 다음에 쓸 칸이다.
+    recent_offsets_ms: [i64; RECENT_OFFSET_COUNT],
+    recent_offset_next: usize,
+    recent_offset_count: usize,
 }
 
 impl SkinState {
@@ -131,7 +148,26 @@ impl SkinState {
             bar_line_beats,
             next_bar_line: 0,
             rhythm_elapsed_ms: None,
+            bomb_worst_kind: DEFAULT_BOMB_WORST_KIND,
+            offsets: OffsetTable::default(),
+            lane_length_px: 0.0,
+            lift_px: 0.0,
+            lane_cover_px: 0.0,
+            recent_offsets_ms: [0; RECENT_OFFSET_COUNT],
+            recent_offset_next: 0,
+            recent_offset_count: 0,
         }
+    }
+
+    /// 스킨이 정하는 규칙(`#JUDGETIMER`, `#CUSTOMOFFSET` 값, 레인 길이)을 받는다. 곡 시작 전에 한 번 부른다.
+    pub fn set_skin(&mut self, skin: &PlaySkin) {
+        self.bomb_worst_kind = usize::try_from(skin.judge_timer).unwrap_or(0);
+        self.offsets = skin.offsets.clone();
+        self.lane_length_px = skin
+            .lanes
+            .iter()
+            .find_map(|lane| lane.note_area)
+            .map_or(0.0, |area| (area.y + area.h) as f32);
     }
 
     /// 키를 누르면 키빔 ON 타이머를 켜고 OFF 타이머를 끈다. 떼면 반대다.
@@ -165,9 +201,25 @@ impl SkinState {
         if judge.kind <= COMBO_WORST_KIND {
             self.timers_ns[TIMER_COMBO_1P] = Some(time_ns);
         }
-        if judge.kind <= BOMB_WORST_KIND && lane < LANE_COUNT {
+        if judge.kind <= self.bomb_worst_kind && lane < LANE_COUNT {
             self.timers_ns[TIMER_BOMB_1P_SCRATCH + lane] = Some(time_ns);
         }
+        // beatoraja `AbstractJudgeManager.updateMicro`처럼 POOR 이하는 타이밍 그래프에 넣지 않는다.
+        if judge.kind < POOR_KIND {
+            self.recent_offsets_ms[self.recent_offset_next] = -judge.offset_ns / NANOS_PER_MILLI;
+            self.recent_offset_next = (self.recent_offset_next + 1) % RECENT_OFFSET_COUNT;
+            self.recent_offset_count = (self.recent_offset_count + 1).min(RECENT_OFFSET_COUNT);
+        }
+    }
+
+    /// 최근 판정 어긋남(ms, FAST가 양수)을 오래된 것부터 `(나이 순번, 값)`으로 돌려준다. 순번 0이 가장 오래된 칸이고
+    /// `RECENT_OFFSET_COUNT - 1`이 가장 최근이다. 아직 채우지 않은 칸은 건너뛴다.
+    pub(crate) fn recent_offsets_ms(&self) -> impl Iterator<Item = (usize, i64)> + '_ {
+        (0..RECENT_OFFSET_COUNT).filter_map(move |age| {
+            let index = (self.recent_offset_next + age) % RECENT_OFFSET_COUNT;
+            let filled = age >= RECENT_OFFSET_COUNT - self.recent_offset_count;
+            filled.then(|| (age, self.recent_offsets_ms[index]))
+        })
     }
 
     /// CN을 누르고 있는 동안 켜진다. 켜진 채로 다시 켜도 시작 시각은 그대로다.
@@ -237,10 +289,31 @@ impl SkinState {
     }
 
     /// 레인 커버 op(270~272)의 상태. `start_held`는 START를 누르고 있는지다.
+    /// LIFT·레인 커버 오프셋(3·4)도 여기서 정한다.
     pub fn set_lane_cover(&mut self, start_held: bool, cover: LaneCover) {
         self.start_held = start_held;
         self.sudden_plus = cover.sudden_plus;
         self.lift_on = cover.lift_white > 0;
+        self.lift_px = self.lane_length_px * cover.lift_fraction() as f32;
+        self.lane_cover_px = self.lane_length_px * cover.sudden_fraction() as f32;
+    }
+
+    /// beatoraja `LaneRenderer`가 매 프레임 정하는 LIFT(판정선을 올린 높이)와 LANECOVER(덮개가 내려온 길이)는
+    /// 런타임 값이고, 나머지 번호는 스킨 사용자 값이다. HIDDEN+는 구현하지 않아 HIDDEN 덮개 오프셋은 0이다.
+    /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/play/LaneRenderer.java
+    fn play_offset(&self, id: i32) -> DstOffset {
+        match id {
+            OFFSET_LIFT => DstOffset {
+                up_px: self.lift_px,
+                ..DstOffset::default()
+            },
+            OFFSET_LANECOVER => DstOffset {
+                up_px: -self.lane_cover_px,
+                ..DstOffset::default()
+            },
+            OFFSET_HIDDEN_COVER => DstOffset::default(),
+            _ => DstOffset::from_skin(self.offsets.get(id)),
+        }
     }
 
     pub(crate) fn gauge(&self) -> (f64, GaugeScale) {
@@ -321,6 +394,10 @@ pub(crate) trait SkinClock {
     fn timer_ms(&self, timer: i32, now_ns: i64) -> Option<i64>;
     /// 그리는 중에 값이 바뀌는 op. 음수는 부정이다. 모르는 op는 거짓이다.
     fn op(&self, op: i32) -> bool;
+    /// 오프셋 번호 `id`의 값. 모르는 번호는 0이다.
+    fn offset(&self, _id: i32) -> DstOffset {
+        DstOffset::default()
+    }
 }
 
 impl SkinClock for SkinState {
@@ -330,5 +407,9 @@ impl SkinClock for SkinState {
 
     fn op(&self, op: i32) -> bool {
         self.play_op(op)
+    }
+
+    fn offset(&self, id: i32) -> DstOffset {
+        self.play_offset(id)
     }
 }

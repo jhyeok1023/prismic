@@ -75,6 +75,20 @@ pub struct ScreenSkin {
     pub options: BTreeMap<String, usize>,
     /// 커스텀 파일 제목 → 확장자를 뺀 파일 이름. `prismic_skin::SkinSettings::file_choices`와 같은 뜻이다.
     pub files: BTreeMap<String, String>,
+    /// 커스텀 오프셋 제목 → 값. `prismic_skin::SkinSettings::offsets`와 같은 뜻이다.
+    pub offsets: BTreeMap<String, OffsetValue>,
+}
+
+/// 스킨 오브젝트 위치에 더하는 값(`#CUSTOMOFFSET`). x·y·w·h는 스킨 px이고 y는 위쪽이 양수, r은 도, a는 0~255 알파다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OffsetValue {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub r: i32,
+    pub a: i32,
 }
 
 /// 화면별 테이블이 생기기 전 `[skin]`에 바로 두던 플레이 스킨 키도 읽는다. 새 키가 있으면 새 키가 이긴다.
@@ -97,6 +111,7 @@ impl From<RawSkinConfig> for SkinConfig {
             path: raw.play_skin,
             options: raw.option_choices,
             files: raw.file_choices,
+            offsets: BTreeMap::new(),
         });
         let theme = raw
             .theme
@@ -216,7 +231,7 @@ impl Default for AudioConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlayConfig {
     /// 곡 시작 BPM에서 노트가 레인 위쪽 끝에서 판정선까지 내려오는 시간(60fps 기준 0.1프레임 단위).
@@ -228,7 +243,24 @@ pub struct PlayConfig {
     pub sudden_white: u32,
     /// LIFT 높이(흰 숫자). 0이면 LIFT를 쓰지 않는다. 플레이 중에는 바꾸지 않는다.
     pub lift_white: u32,
+    /// 판정 오프셋(ms). 입력 시각에 더한다. 곡 선택 옵션 패널에서 바꾸면 곡이 끝날 때 다시 쓴다.
+    pub judge_offset_ms: i32,
+    /// 디스플레이 오프셋(ms). 노트를 그리는 시각에 더한다.
+    pub display_offset_ms: i32,
+    /// 참이면 노트 키음을 타임라인으로 재생하고 입력을 받지 않는다. 기록을 남기지 않는다.
+    pub autoplay: bool,
+    /// 거짓이면 BGA를 읽지도 그리지도 않는다. 곡 선택 옵션 패널에서 바꾸면 곡이 끝날 때 다시 쓴다.
+    pub bga: bool,
+    /// 곡 선택 옵션 패널을 여는 키(SDL 키 이름). 누르고 있는 동안 열린다.
+    pub panel_start_key: String,
+    pub panel_select_key: String,
 }
+
+/// 판정·디스플레이 오프셋 범위(ms).
+pub const OFFSET_MS_RANGE: std::ops::RangeInclusive<i32> = -99..=99;
+/// 레인 키(LShift, S, D, F, Space, J, K, L)와 겹치지 않는 키를 고른다.
+pub const DEFAULT_PANEL_START_KEY: &str = "Tab";
+pub const DEFAULT_PANEL_SELECT_KEY: &str = "Q";
 
 impl Default for PlayConfig {
     fn default() -> Self {
@@ -237,6 +269,12 @@ impl Default for PlayConfig {
             sudden_plus: false,
             sudden_white: 0,
             lift_white: 0,
+            judge_offset_ms: 0,
+            display_offset_ms: 0,
+            autoplay: false,
+            bga: true,
+            panel_start_key: DEFAULT_PANEL_START_KEY.to_owned(),
+            panel_select_key: DEFAULT_PANEL_SELECT_KEY.to_owned(),
         }
     }
 }
@@ -377,6 +415,24 @@ impl Config {
             );
             self.play.sudden_white = 0;
         }
+        for (name, offset_ms) in [
+            ("judge offset", &mut self.play.judge_offset_ms),
+            ("display offset", &mut self.play.display_offset_ms),
+        ] {
+            if !OFFSET_MS_RANGE.contains(offset_ms) {
+                log::warn!("{name} {offset_ms} ms is outside {OFFSET_MS_RANGE:?}; using 0");
+                *offset_ms = 0;
+            }
+        }
+        for (key, default) in [
+            (&mut self.play.panel_start_key, DEFAULT_PANEL_START_KEY),
+            (&mut self.play.panel_select_key, DEFAULT_PANEL_SELECT_KEY),
+        ] {
+            if key.trim().is_empty() {
+                log::warn!("empty option panel key; using {default}");
+                *key = default.to_owned();
+            }
+        }
     }
 }
 
@@ -467,6 +523,28 @@ mod tests {
         assert_eq!(config.video.window_size, DEFAULT_RESOLUTION);
         assert_eq!(config.audio.quantum_frames, DEFAULT_QUANTUM_FRAMES);
         assert_eq!(config.play.green_number, DEFAULT_GREEN_NUMBER);
+    }
+
+    #[test]
+    fn play_options_and_skin_offsets_are_read_and_checked() {
+        let config = parse(
+            "[play]\njudge_offset_ms = -12\ndisplay_offset_ms = 150\nbga = false\npanel_start_key = \" \"\n\
+             [skin.play.offsets]\n\"Notes offset\" = { h = 4 }\n",
+        )
+        .unwrap();
+        assert_eq!(config.play.judge_offset_ms, -12);
+        assert_eq!(config.play.display_offset_ms, 0);
+        assert!(!config.play.bga);
+        assert!(!config.play.autoplay);
+        assert_eq!(config.play.panel_start_key, DEFAULT_PANEL_START_KEY);
+        assert_eq!(config.play.panel_select_key, DEFAULT_PANEL_SELECT_KEY);
+        assert_eq!(
+            config.skin.play.offsets["Notes offset"],
+            OffsetValue {
+                h: 4,
+                ..OffsetValue::default()
+            }
+        );
     }
 
     #[test]

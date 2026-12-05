@@ -22,11 +22,14 @@ mod native {
     use prismic_config::AudioConfig;
     use prismic_gpu::{ImageRgba8, TextureSetId, TextureUploader};
     use prismic_input::{KeyboardInput, LaneEvent};
-    use prismic_judge::{GrooveGauge, Judge, JudgeEvent, Judgment, NotePart, ScoreBoard};
+    use prismic_judge::{
+        GrooveGauge, JUDGE_WINDOWS, Judge, JudgeEvent, Judgment, NotePart, ScoreBoard,
+    };
     use prismic_record::BestRecord;
     use prismic_render::{
         BgaState, GaugeScale, GreenNumber, LaneCover, NoteProgress, PlayObjects, RecentJudge,
-        ScrollMap, SkinRenderer, SkinState, SpriteList, SystemFont, lane_beats, step_hi_speed,
+        ScrollMap, SkinRenderer, SkinState, SpriteList, SystemFont, TIMING_WINDOW_COUNT,
+        lane_beats, step_hi_speed,
     };
     use prismic_skin::SkinImage;
     use prismic_text::{ATLAS_SIZE_PX, TextRenderer};
@@ -35,9 +38,9 @@ mod native {
     use crate::audio_output::{PlaybackStream, StreamOptions, monotonic_now_ns};
     use crate::bga_assets::{self, BgaImageRef};
     use crate::play_values::{PlayInfo, PlayView};
-    use crate::result::{PlayLog, PlayResult};
+    use crate::result::{NoteDistribution, NoteJudgment, PlayLog, PlayResult};
     use crate::select_skin::AtlasFont;
-    use crate::song_load::LoadedSong;
+    use crate::song_load::{LoadedSong, PlayOptions, ScrollSettings};
     use crate::texture_upload::{TEXTURE_UPLOAD_BYTES_PER_FRAME, UploadQueue};
     use crate::window::Gpu;
 
@@ -52,7 +55,6 @@ mod native {
         clear_percent: GrooveGauge::CLEAR_PERCENT,
         max_percent: GrooveGauge::MAX_PERCENT,
     };
-    const JUDGE_OFFSET_NS: i64 = crate::JUDGE_OFFSET_MS * NANOS_PER_MILLI;
     /// IIDX START 버튼. 하이스피드 변경에만 쓰므로 입력 스레드가 아니라 창 키 이벤트로 받는다.
     const START_KEY: Keycode = Keycode::Return;
     /// START 두 번 누름으로 SUD+를 켜고 끌 때 두 누름의 최대 간격. IIDX 자료가 없어 사용자가 정했다.
@@ -145,7 +147,10 @@ mod native {
         ending: Option<Ending>,
         /// 연출 중에 ESC를 다시 눌러 연출을 건너뛴다.
         skip_ending: bool,
-        /// 스킨 `#FADEOUT`·`#CLOSE`(ms). 스킨이 없으면 기다리지 않는다.
+        /// 곡과 판정이 모두 끝난 것을 처음 본 차트 시각. `#FINISHMARGIN`을 여기서부터 센다.
+        finished_ns: Option<i64>,
+        /// 스킨 `#FINISHMARGIN`·`#FADEOUT`·`#CLOSE`(ms). 스킨이 없으면 기다리지 않는다.
+        finish_margin_ms: i64,
         fade_out_ms: i64,
         close_ms: i64,
     }
@@ -157,11 +162,15 @@ mod native {
             loaded: LoadedSong,
             gpu: &mut Gpu<'_>,
             audio: &AudioConfig,
-            green_number: GreenNumber,
-            lane_cover: LaneCover,
+            scroll_settings: ScrollSettings,
             best: Option<BestRecord>,
+            options: PlayOptions,
             text: Option<&mut TextRenderer>,
         ) -> Result<Self, String> {
+            let ScrollSettings {
+                green_number,
+                lane_cover,
+            } = scroll_settings;
             let LoadedSong {
                 chart,
                 mut skin,
@@ -170,9 +179,11 @@ mod native {
                 bga,
                 keyboard,
             } = loaded;
+            let info = PlayInfo::new(&chart, best);
             gpu.ensure_sprite_capacity(crate::skin_budget::sprite_capacity(
                 skin.as_ref(),
                 crate::NOTE_SPRITE_CAPACITY,
+                info.chart_sizes(),
             ))
             .map_err(|error| error.to_string())?;
 
@@ -192,6 +203,11 @@ mod native {
                     bar_line_beats,
                 );
                 renderer.set_lift(lane_cover.lift_fraction());
+                renderer.set_change_line_beats(
+                    bpm_line_beats(&chart),
+                    stop_line_beats(&chart, &scroll),
+                );
+                renderer.set_timing_windows(timing_windows_ms());
                 renderer
             });
             let skin_images = skin
@@ -230,15 +246,16 @@ mod native {
                 bga_refs,
             };
             let atlas_image = pending_images.len();
-            let info = PlayInfo::new(&chart, best);
             if let (Some(renderer), Some(text)) = (&renderer, text) {
                 let score = ScoreBoard::default();
+                let distribution = NoteDistribution::default();
                 let view = PlayView {
                     info: &info,
                     score: &score,
                     scroll: &scroll,
                     green_number,
                     lane_cover,
+                    distribution: &distribution,
                     now_ns: 0,
                 };
                 renderer.prewarm_text(
@@ -292,12 +309,15 @@ mod native {
                 START_LEAD_NS.max(i64::from(skin.scene_times.play_start_ms) * NANOS_PER_MILLI)
             });
             let last_note_end_ns = info.song_length_ns();
-            let (fade_out_ms, close_ms) = skin.as_ref().map_or((0, 0), |skin| {
-                (
-                    i64::from(skin.scene_times.fade_out_ms.max(0)),
-                    i64::from(skin.scene_times.close_ms.max(0)),
-                )
-            });
+            let (finish_margin_ms, fade_out_ms, close_ms) =
+                skin.as_ref().map_or((0, 0, 0), |skin| {
+                    let times = &skin.scene_times;
+                    (
+                        i64::from(times.finish_margin_ms.max(0)),
+                        i64::from(times.fade_out_ms.max(0)),
+                        i64::from(times.close_ms.max(0)),
+                    )
+                });
             let bar_line_beats: Vec<f64> = chart
                 .bar_lines_ns
                 .iter()
@@ -311,11 +331,16 @@ mod native {
                 GAUGE_SCALE,
                 bar_line_beats,
             );
+            if let Some(skin) = &skin {
+                skin_state.set_skin(skin);
+            }
             skin_state.set_lane_cover(false, lane_cover);
+            let log = PlayLog::new(&chart);
             let scene = PlayScene {
                 control,
                 progress: vec![NoteProgress::Pending; chart.notes.len()],
-                log: PlayLog::new(&chart),
+                distribution: NoteDistribution::new(&chart, &log, last_note_end_ns),
+                log,
                 skin: renderer,
                 skin_state,
                 chart,
@@ -337,6 +362,9 @@ mod native {
                 last_start_press: None,
                 info,
                 atlas_image,
+                judge_offset_ns: i64::from(options.judge_offset_ms) * NANOS_PER_MILLI,
+                display_offset_ns: i64::from(options.display_offset_ms) * NANOS_PER_MILLI,
+                autoplay: options.autoplay,
             };
             Ok(Self {
                 set,
@@ -356,6 +384,8 @@ mod native {
                 aborted: false,
                 ending: None,
                 skip_ending: false,
+                finished_ns: None,
+                finish_margin_ms,
                 fade_out_ms,
                 close_ms,
             })
@@ -403,6 +433,7 @@ mod native {
                 mixer: pending.mixer,
                 play_events: pending.play_events,
                 shared: Arc::clone(&self.shared),
+                judge_offset_ns: self.scene.judge_offset_ns,
             };
             let chart = Arc::clone(&self.scene.chart);
             let handle = std::thread::Builder::new()
@@ -453,8 +484,14 @@ mod native {
                 if std::mem::take(&mut self.escape_pending) {
                     self.begin_ending_on_escape(judge_complete, now_ns);
                 } else if judge_complete && self.scene.control.is_finished() {
-                    self.ending = Some(Ending::FadeOut { started_ns: now_ns });
-                    self.scene.skin_state.start_fadeout(now_ns);
+                    // beatoraja `BMSPlayer`의 STATE_FINISHED처럼 곡이 끝난 뒤 스킨 `#FINISHMARGIN`만큼 기다렸다가
+                    // 페이드아웃을 켠다.
+                    // https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/play/BMSPlayer.java
+                    let finished_ns = *self.finished_ns.get_or_insert(now_ns);
+                    if now_ns - finished_ns >= self.finish_margin_ms * NANOS_PER_MILLI {
+                        self.ending = Some(Ending::FadeOut { started_ns: now_ns });
+                        self.scene.skin_state.start_fadeout(now_ns);
+                    }
                 }
             }
             let Some(ending) = self.ending else {
@@ -555,7 +592,7 @@ mod native {
                 counters.last_cycle_frames
             );
             gpu.destroy_texture_set(self.set);
-            if crate::AUTOPLAY || self.started_at.is_none() {
+            if self.scene.autoplay || self.started_at.is_none() {
                 return None;
             }
             print_score(
@@ -656,6 +693,7 @@ mod native {
         mixer: MixerInput,
         play_events: rtrb::Producer<PlayEvent>,
         shared: Arc<InputShared>,
+        judge_offset_ns: i64,
     }
 
     impl InputThread {
@@ -665,6 +703,7 @@ mod native {
                 mut mixer,
                 mut play_events,
                 shared,
+                judge_offset_ns,
             } = self;
             // Windows Raw Input은 받을 스레드에서 창을 만들어야 하므로 여기서 연다.
             let mut keyboard = match keyboard.listen() {
@@ -690,7 +729,8 @@ mod native {
                 }
             };
             while !shared.stop.load(Ordering::Acquire) {
-                let now_ns = judge_time_ns(&clock, monotonic_now_ns(), chart_zero_frame);
+                let now_ns =
+                    chart_time_ns(&clock, monotonic_now_ns(), chart_zero_frame) + judge_offset_ns;
                 let timeout = judge
                     .next_deadline_ns()
                     .map_or(MAX_INPUT_WAIT, |deadline_ns| {
@@ -703,6 +743,7 @@ mod native {
                         mixer,
                         &clock,
                         chart_zero_frame,
+                        judge_offset_ns,
                         lane_event,
                         &mut emit,
                     );
@@ -719,7 +760,7 @@ mod native {
                     clock = latest;
                 }
                 judge.advance(
-                    judge_time_ns(&clock, mono_now_ns, chart_zero_frame),
+                    chart_time_ns(&clock, mono_now_ns, chart_zero_frame) + judge_offset_ns,
                     &mut |event| emit(PlayEvent::Judge(event)),
                 );
                 if judge.is_complete() {
@@ -729,14 +770,39 @@ mod native {
         }
     }
 
+    /// BPM이 바뀌는 자리(beat). STOP이 끝난 뒤 같은 BPM으로 이어지는 구간은 빼고, beatoraja `LaneRenderer`처럼
+    /// 앞 구간과 BPM이 다를 때만 넣는다.
+    /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/play/LaneRenderer.java
+    fn bpm_line_beats(chart: &Chart) -> Vec<f64> {
+        chart
+            .timing
+            .windows(2)
+            .filter(|pair| pair[1].bpm != pair[0].bpm)
+            .map(|pair| pair[1].beat)
+            .collect()
+    }
+
+    fn stop_line_beats(chart: &Chart, scroll: &ScrollMap) -> Vec<f64> {
+        chart
+            .stops
+            .iter()
+            .map(|stop| scroll.beat_at(stop.time_ns))
+            .collect()
+    }
+
+    /// 타이밍 그래프의 판정 창 띠(ms, FAST가 양수). 판정에 쓰는 폭을 그대로 보여준다.
+    fn timing_windows_ms() -> [[i64; 2]; TIMING_WINDOW_COUNT] {
+        JUDGE_WINDOWS.map(|window| {
+            [
+                -window.late_ns / NANOS_PER_MILLI,
+                window.early_ns / NANOS_PER_MILLI,
+            ]
+        })
+    }
+
     /// 단조 시계(믹서 시계와 같은 축) 입력 시각을 믹서 시계로 차트 시각에 옮긴다.
     fn chart_time_ns(clock: &ClockSnapshot, mono_ns: i64, chart_zero_frame: u64) -> i64 {
         chart_ns_from_frame(clock.frame_at(mono_ns), chart_zero_frame)
-    }
-
-    /// `chart_time_ns`에 판정 오프셋을 더한다.
-    fn judge_time_ns(clock: &ClockSnapshot, mono_ns: i64, chart_zero_frame: u64) -> i64 {
-        chart_time_ns(clock, mono_ns, chart_zero_frame) + JUDGE_OFFSET_NS
     }
 
     fn handle_lane_event(
@@ -744,6 +810,7 @@ mod native {
         mixer: &mut MixerInput,
         clock: &ClockSnapshot,
         chart_zero_frame: u64,
+        judge_offset_ns: i64,
         lane_event: LaneEvent,
         emit: &mut impl FnMut(PlayEvent),
     ) {
@@ -753,7 +820,7 @@ mod native {
             pressed: lane_event.pressed,
             time_ns: chart_ns,
         });
-        let time_ns = chart_ns + JUDGE_OFFSET_NS;
+        let time_ns = chart_ns + judge_offset_ns;
         let mut emit_judge = |event| emit(PlayEvent::Judge(event));
         let keysound = if lane_event.pressed {
             judge.press(lane_event.lane, time_ns, &mut emit_judge)
@@ -784,6 +851,8 @@ mod native {
         progress: Vec<NoteProgress>,
         /// 결과 화면 그래프·통계용 기록.
         log: PlayLog,
+        /// 스킨 노트 분포 그래프. 판정할 때마다 칸만 옮긴다.
+        distribution: NoteDistribution,
         /// 오토플레이에서 아직 `Done`이 아닌 첫 노트.
         autoplay_cursor: usize,
         bga: Option<BgaPlayback>,
@@ -797,6 +866,9 @@ mod native {
         info: PlayInfo,
         /// 시스템 폰트 글자 아틀라스의 GPU 이미지 번호.
         atlas_image: usize,
+        judge_offset_ns: i64,
+        display_offset_ns: i64,
+        autoplay: bool,
     }
 
     /// 시스템 폰트가 없을 때(폰트를 찾지 못한 CLI 경로) 쓴다. 글자를 그리지 않는다.
@@ -939,7 +1011,7 @@ mod native {
                 _ => (note.time_ns, false),
             };
             // 판정 시각에는 판정 오프셋이 들어 있으므로 빼서 화면 시계(차트 시각)에 맞춘다.
-            let time_ns = note_time_ns + event.offset_ns - JUDGE_OFFSET_NS;
+            let time_ns = note_time_ns + event.offset_ns - self.judge_offset_ns;
             let lane = note.lane.index();
             self.skin_state.on_judge(
                 lane,
@@ -950,6 +1022,15 @@ mod native {
                 },
                 time_ns,
             );
+            if event.judgment != Judgment::EmptyPoor {
+                self.distribution.record(
+                    note_time_ns,
+                    NoteJudgment {
+                        judgment: event.judgment,
+                        offset_ns: event.offset_ns,
+                    },
+                );
+            }
             let progress = match (event.part, event.judgment) {
                 (_, Judgment::EmptyPoor) => return,
                 (NotePart::Head, Judgment::PGreat | Judgment::Great | Judgment::Good)
@@ -995,10 +1076,7 @@ mod native {
             let chart_zero_frame = self.chart_zero_frame?;
             let clock = self.control.clock()?;
             let heard_frame = clock.frame_at(monotonic_now_ns());
-            Some(
-                chart_ns_from_frame(heard_frame, chart_zero_frame)
-                    + crate::DISPLAY_OFFSET_MS * NANOS_PER_MILLI,
-            )
+            Some(chart_ns_from_frame(heard_frame, chart_zero_frame) + self.display_offset_ns)
         }
 
         fn draw(
@@ -1010,7 +1088,7 @@ mod native {
             let Some(now_ns) = self.display_now_ns() else {
                 return;
             };
-            if crate::AUTOPLAY {
+            if self.autoplay {
                 self.update_autoplay_progress(now_ns);
             }
             if let Some(bga) = &mut self.bga {
@@ -1025,6 +1103,7 @@ mod native {
                 scroll: &self.scroll,
                 green_number: self.green_number,
                 lane_cover: self.lane_cover,
+                distribution: &self.distribution,
                 now_ns,
             };
             self.skin_state.set_now_dj_level(view.now_dj_level());
@@ -1068,7 +1147,7 @@ mod unsupported {
     use sdl3::keyboard::Keycode;
 
     use crate::result::PlayResult;
-    use crate::song_load::LoadedSong;
+    use crate::song_load::{LoadedSong, PlayOptions, ScrollSettings};
     use crate::window::Gpu;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1085,9 +1164,9 @@ mod unsupported {
             _loaded: LoadedSong,
             _gpu: &mut Gpu<'_>,
             _audio: &AudioConfig,
-            _green_number: GreenNumber,
-            _lane_cover: LaneCover,
+            _scroll_settings: ScrollSettings,
             _best: Option<BestRecord>,
+            _options: PlayOptions,
             _text: Option<&mut TextRenderer>,
         ) -> Result<Self, String> {
             Err(String::from(

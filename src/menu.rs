@@ -6,13 +6,15 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
+use prismic_bms::Lane;
 use prismic_library::{ChartEntry, Difficulty, ScanResult, Song};
 use prismic_record::BestRecords;
 use prismic_render::{NoteColumn, SpriteBlend, SpriteInstance, SpriteList};
 use prismic_text::TextRenderer;
+use sdl3::keyboard::Keycode;
 
 use crate::result;
-use crate::select_skin::{self, SelectView};
+use crate::select_skin::{self, PlayTotals, SelectSettings, SelectView};
 use crate::song_folder::{self, Folder, FolderEntry, FolderKind};
 
 /// 스킨 없이 그리는 화면의 좌표계. 스킨이 있으면 스킨 해상도에 맞게 늘인다.
@@ -179,6 +181,8 @@ pub(crate) struct Select {
     held: Option<bool>,
     scroll: BarScroll,
     epoch: Instant,
+    /// 스킨 누적 플레이 횟수. 기록이 바뀔 때만 다시 센다.
+    play_totals: PlayTotals,
 }
 
 /// beatoraja `BarRenderer.input`의 키보드 곡 바 이동. 시각은 ms다.
@@ -254,6 +258,7 @@ impl Select {
             held: None,
             scroll: BarScroll::default(),
             epoch: Instant::now(),
+            play_totals: PlayTotals::default(),
         };
         select.refresh_records(best_records);
         select
@@ -313,7 +318,11 @@ impl Select {
             })
     }
 
-    pub(crate) fn view<'a>(&'a self, best_records: &'a BestRecords) -> SelectView<'a> {
+    pub(crate) fn view<'a>(
+        &'a self,
+        best_records: &'a BestRecords,
+        settings: SelectSettings,
+    ) -> SelectView<'a> {
         SelectView {
             songs: &self.songs,
             folders: &self.folders,
@@ -326,6 +335,11 @@ impl Select {
             best_records,
             note_columns: &self.note_columns,
             bar_scroll: self.scroll.remaining(self.now_ms()),
+            directory: self
+                .open
+                .map_or("", |open| self.folders[open].title.as_str()),
+            play_totals: self.play_totals,
+            settings,
         }
     }
 
@@ -430,6 +444,7 @@ impl Select {
 
     /// 기록이 바뀌었다. 폴더 램프 수를 다시 세고, 램프 폴더가 열려 있으면 곡 바를 다시 만든다.
     pub(crate) fn refresh_records(&mut self, best_records: &BestRecords) {
+        self.play_totals = PlayTotals::of(best_records);
         song_folder::refresh_lamp_counts(
             &mut self.folders,
             &self.songs,
@@ -725,6 +740,101 @@ fn difficulty_color(difficulty: Difficulty) -> [f32; 4] {
     }
 }
 
+/// 곡 선택 옵션 패널. beatoraja `MusicSelectInputProcessor`처럼 START만 누르고 있으면 1, SELECT만이면 2,
+/// 둘 다면 3번 패널이 열리고, 떼면 닫힌다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/select/MusicSelectInputProcessor.java
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct OptionPanel {
+    start_held: bool,
+    select_held: bool,
+}
+
+/// 옵션 패널 키. `[play] panel_start_key`, `panel_select_key`다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PanelKey {
+    Start,
+    Select,
+}
+
+/// 패널이 열린 동안 건반으로 바꾸는 값.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PanelAction {
+    /// 플레이 중 START+건반과 같은 하이스피드 변경(ADR 0012).
+    HiSpeed {
+        faster: bool,
+    },
+    ToggleBga,
+    JudgeOffset {
+        step_ms: i32,
+    },
+}
+
+const JUDGE_OFFSET_STEP_MS: i32 = 1;
+
+impl OptionPanel {
+    pub(crate) fn set_held(&mut self, key: PanelKey, held: bool) {
+        match key {
+            PanelKey::Start => self.start_held = held,
+            PanelKey::Select => self.select_held = held,
+        }
+    }
+
+    /// 0이면 닫혀 있다.
+    pub(crate) fn panel(self) -> usize {
+        match (self.start_held, self.select_held) {
+            (true, false) => 1,
+            (false, true) => 2,
+            (true, true) => 3,
+            (false, false) => 0,
+        }
+    }
+
+    /// 패널 1은 검은 건반이 HS +0.25, 흰 건반이 −0.25다. 패널 3은 1번 건반이 BGA 켬/끔, 3번·5번 건반이 판정 오프셋
+    /// −1ms·+1ms다(사용자 결정). 패널 2에 붙인 기능은 없다.
+    pub(crate) fn action(self, lane: Lane) -> Option<PanelAction> {
+        match (self.panel(), lane) {
+            (1, Lane::Key2 | Lane::Key4 | Lane::Key6) => {
+                Some(PanelAction::HiSpeed { faster: true })
+            }
+            (1, Lane::Key1 | Lane::Key3 | Lane::Key5 | Lane::Key7) => {
+                Some(PanelAction::HiSpeed { faster: false })
+            }
+            (3, Lane::Key1) => Some(PanelAction::ToggleBga),
+            (3, Lane::Key3) => Some(PanelAction::JudgeOffset {
+                step_ms: -JUDGE_OFFSET_STEP_MS,
+            }),
+            (3, Lane::Key5) => Some(PanelAction::JudgeOffset {
+                step_ms: JUDGE_OFFSET_STEP_MS,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// 곡 선택은 evdev·Raw Input을 열지 않으므로, 플레이 기본 키 배치(`DEFAULT_KEYBOARD_BINDINGS`)를 SDL 키로 읽는다.
+pub(crate) fn lane_of_key(key: Keycode) -> Option<Lane> {
+    prismic_input::DEFAULT_KEYBOARD_BINDINGS
+        .iter()
+        .find(|binding| sdl_keycode(binding.key) == key)
+        .map(|binding| binding.lane)
+}
+
+fn sdl_keycode(key: prismic_input::Key) -> Keycode {
+    use prismic_input::Key;
+    match key {
+        Key::LeftShift => Keycode::LShift,
+        Key::LeftCtrl => Keycode::LCtrl,
+        Key::Q => Keycode::Q,
+        Key::S => Keycode::S,
+        Key::D => Keycode::D,
+        Key::F => Keycode::F,
+        Key::Space => Keycode::Space,
+        Key::J => Keycode::J,
+        Key::K => Keycode::K,
+        Key::L => Keycode::L,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use prismic_library::ChartEntry;
@@ -956,5 +1066,47 @@ mod tests {
         assert_eq!(select.position(), (None, no_play, 0));
         let clear = folder_index(&select, "CLEAR");
         assert_eq!(select.folders[clear].lamp_counts[3], 2);
+    }
+
+    #[test]
+    fn option_panel_opens_by_held_keys_and_maps_lanes() {
+        let mut panel = OptionPanel::default();
+        assert_eq!(panel.panel(), 0);
+        assert_eq!(panel.action(Lane::Key2), None);
+        panel.set_held(PanelKey::Start, true);
+        assert_eq!(panel.panel(), 1);
+        assert_eq!(
+            panel.action(Lane::Key2),
+            Some(PanelAction::HiSpeed { faster: true })
+        );
+        assert_eq!(
+            panel.action(Lane::Key7),
+            Some(PanelAction::HiSpeed { faster: false })
+        );
+        assert_eq!(panel.action(Lane::Scratch), None);
+        panel.set_held(PanelKey::Select, true);
+        assert_eq!(panel.panel(), 3);
+        assert_eq!(panel.action(Lane::Key1), Some(PanelAction::ToggleBga));
+        assert_eq!(
+            panel.action(Lane::Key3),
+            Some(PanelAction::JudgeOffset { step_ms: -1 })
+        );
+        assert_eq!(
+            panel.action(Lane::Key5),
+            Some(PanelAction::JudgeOffset { step_ms: 1 })
+        );
+        panel.set_held(PanelKey::Start, false);
+        assert_eq!(panel.panel(), 2);
+        assert_eq!(panel.action(Lane::Key1), None);
+        panel.set_held(PanelKey::Select, false);
+        assert_eq!(panel.panel(), 0);
+    }
+
+    #[test]
+    fn select_lanes_follow_the_default_play_keys() {
+        assert_eq!(lane_of_key(Keycode::LShift), Some(Lane::Scratch));
+        assert_eq!(lane_of_key(Keycode::Space), Some(Lane::Key4));
+        assert_eq!(lane_of_key(Keycode::L), Some(Lane::Key7));
+        assert_eq!(lane_of_key(Keycode::Tab), None);
     }
 }

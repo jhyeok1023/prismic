@@ -12,17 +12,19 @@ use prismic_gpu::{ImageRgba8, TextureUploader};
 use prismic_library::{ChartEntry, Difficulty, Song};
 use prismic_record::{BestRecord, BestRecords, ClearLamp};
 use prismic_render::{
-    BarInfo, BarKind, BarLabels, BpmGraph, GaugeHistory, NoteColumn, SelectRenderer, SelectSource,
-    SelectState, SpriteList, StreamedImage, SystemFont,
+    BarInfo, BarKind, BarLabels, BpmGraph, GaugeHistory, GreenNumber, LaneCover, NoteColumn,
+    SelectRenderer, SelectSource, SelectState, SpriteList, StreamedImage, SystemFont,
 };
 use prismic_skin::{
-    BAR_LAMP_KIND_COUNT, BAR_LAMP_NO_PLAY, NoteChartKind, SceneTimes, SelectSkin, SkinError,
-    SkinImage, SkinSettings, SystemImage, SystemOps, load_decide_skin, load_result_skin,
-    load_select_skin,
+    BAR_LAMP_KIND_COUNT, BAR_LAMP_NO_PLAY, BAR_RANK_KIND_COUNT, NoteChartKind, SceneTimes,
+    SelectSkin, SkinError, SkinImage, SkinOffset, SkinSettings, SystemImage, SystemOps,
+    load_decide_skin, load_result_skin, load_select_skin,
 };
 use prismic_text::TextRenderer;
 
-use crate::result::{BASIS_POINTS_PER_PERCENT, dj_level, rate_basis_points};
+use crate::result::{
+    BASIS_POINTS_PER_PERCENT, dj_level, points_to_next_dj_level, rate_basis_points, signed,
+};
 use crate::song_folder::{Folder, FolderEntry};
 
 /// 곡마다 바뀌는 시스템 이미지를 이 크기로 늘여 올린다. BMS에서 흔한 원본 크기다.
@@ -95,6 +97,23 @@ mod property {
     pub const NUMBER_SONGGAUGE_TOTAL: i32 = 368;
     pub const NUMBER_SONGLENGTH_MINUTE: i32 = 1163;
     pub const NUMBER_SONGLENGTH_SECOND: i32 = 1164;
+    pub const NUMBER_TOTALPLAYCOUNT: i32 = 30;
+    pub const NUMBER_TOTALCLEARCOUNT: i32 = 31;
+    pub const NUMBER_TOTALFAILCOUNT: i32 = 32;
+    pub const NUMBER_MAXSCORE: i32 = 72;
+    pub const NUMBER_POINT: i32 = 100;
+    pub const NUMBER_DIFF_NEXTRANK: i32 = 154;
+    pub const NUMBER_FOLDER_TOTALSONGS: i32 = 300;
+    pub const NUMBER_MISS: i32 = 420;
+    pub const NUMBER_COMBOBREAK: i32 = 425;
+    pub const BUTTON_HSFIX: i32 = 55;
+    pub const BUTTON_BGA: i32 = 72;
+    pub const NUMBER_JUDGETIMING: i32 = 12;
+    pub const NUMBER_HISPEED: i32 = 310;
+    pub const NUMBER_HISPEED_AFTERDOT: i32 = 311;
+    pub const NUMBER_DURATION: i32 = 312;
+    pub const NUMBER_DURATION_GREEN: i32 = 313;
+    pub const STRING_DIRECTORY: i32 = 1000;
 
     pub const STRING_TITLE: i32 = 10;
     pub const STRING_SUBTITLE: i32 = 11;
@@ -196,6 +215,29 @@ pub(crate) fn load_result(
     )
 }
 
+/// 설정 파일의 화면 스킨 선택을 스킨 로더 설정으로 옮긴다.
+pub(crate) fn skin_settings(screen_skin: &ScreenSkin) -> SkinSettings {
+    SkinSettings {
+        option_choices: screen_skin.options.clone(),
+        file_choices: screen_skin.files.clone(),
+        offsets: screen_skin
+            .offsets
+            .iter()
+            .map(|(title, value)| {
+                let offset = SkinOffset {
+                    x: value.x,
+                    y: value.y,
+                    w: value.w,
+                    h: value.h,
+                    r: value.r,
+                    a: value.a,
+                };
+                (title.clone(), offset)
+            })
+            .collect(),
+    }
+}
+
 fn load(
     screen_skin: &ScreenSkin,
     skins_dir: &Path,
@@ -205,10 +247,7 @@ fn load(
 ) -> Option<LoadedScreen> {
     let relative = screen_skin.path.as_ref()?;
     let path = skins_dir.join(relative);
-    let settings = SkinSettings {
-        option_choices: screen_skin.options.clone(),
-        file_choices: screen_skin.files.clone(),
-    };
+    let settings = skin_settings(screen_skin);
     let skin = match load_skin(&path, skins_dir, &settings) {
         Ok(skin) => skin,
         Err(error) => {
@@ -358,6 +397,14 @@ impl SkinnedScreen {
         self.state.as_ref().is_some_and(SelectState::accepts_input)
     }
 
+    /// 열린 옵션 패널(0 = 닫힘, 1~3).
+    pub(crate) fn set_panel(&mut self, panel: usize) {
+        let now_ns = self.now_ns();
+        if let Some(state) = &mut self.state {
+            state.set_panel(panel, now_ns);
+        }
+    }
+
     pub(crate) fn on_selection_changed(&mut self, images: SystemImagePaths<'_>) {
         let now_ns = self.now_ns();
         if let Some(state) = &mut self.state {
@@ -492,6 +539,51 @@ pub(crate) struct SelectView<'a> {
     pub note_columns: &'a [NoteColumn],
     /// `SelectSource::bar_scroll`.
     pub bar_scroll: f32,
+    /// 열린 폴더 제목. 최상위면 빈 문자열이다.
+    pub directory: &'a str,
+    pub play_totals: PlayTotals,
+    pub settings: SelectSettings,
+}
+
+/// 곡 선택 화면이 보여 주는 플레이 설정. 옵션 패널로 바뀐다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SelectSettings {
+    pub green_number: GreenNumber,
+    pub lane_cover: LaneCover,
+    pub judge_offset_ms: i32,
+    pub bga: bool,
+}
+
+/// `BestRecord::ex_score_counts` 인덱스(`prismic_record::JUDGMENT_KIND_COUNT` 순서).
+const BAD_INDEX: usize = 3;
+const POOR_INDEX: usize = 4;
+const EMPTY_POOR_INDEX: usize = 5;
+/// beatoraja `PlayConfig`의 HS 고정 번호 1(FIX_HISPEED_STARTBPM). IIDX FHS는 곡 시작 BPM으로 녹색 숫자를 맞춘다(ADR 0012).
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/PlayConfig.java
+const HSFIX_START_BPM: i32 = 1;
+const BGA_ON: i32 = 0;
+const BGA_OFF: i32 = 2;
+/// 녹색 숫자 1 = 1/600초이므로 ms는 녹색 × 5 / 3이다(플레이 화면 `NUMBER_DURATION`과 같다).
+const DURATION_MS_PER_GREEN_NUMERATOR: u32 = 5;
+const DURATION_MS_PER_GREEN_DENOMINATOR: u32 = 3;
+const HI_SPEED_HUNDREDTHS: f64 = 100.0;
+
+/// 모든 차트 기록의 플레이·클리어 횟수 합. 기록이 바뀔 때만 다시 센다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PlayTotals {
+    pub plays: u32,
+    pub clears: u32,
+}
+
+impl PlayTotals {
+    pub(crate) fn of(best_records: &BestRecords) -> Self {
+        best_records
+            .values()
+            .fold(Self::default(), |totals, best| Self {
+                plays: totals.plays.saturating_add(best.play_count),
+                clears: totals.clears.saturating_add(best.clear_count),
+            })
+    }
 }
 
 impl SelectView<'_> {
@@ -516,6 +608,7 @@ impl SelectView<'_> {
             lamp: folder.lamp(),
             labels: BarLabels::default(),
             lamp_distribution: folder.lamp_counts,
+            rank_distribution: folder.rank_counts,
         }
     }
 
@@ -559,6 +652,7 @@ pub(crate) trait ScreenValues {
             lamp: BAR_LAMP_NO_PLAY,
             labels: BarLabels::default(),
             lamp_distribution: [0; BAR_LAMP_KIND_COUNT],
+            rank_distribution: [0; BAR_RANK_KIND_COUNT],
         }
     }
     fn selected_bar(&self) -> usize {
@@ -567,6 +661,10 @@ pub(crate) trait ScreenValues {
     /// `id`는 양수. 모르는 op는 거짓이다.
     fn op(&self, id: i32, presence: SystemPresence) -> bool;
     fn number(&self, id: i32) -> Option<i32>;
+    /// `SelectSource::button`.
+    fn button(&self, id: i32) -> Option<i32> {
+        self.number(id)
+    }
     fn text(&self, id: i32) -> &str;
     /// 0~1. beatoraja는 곡 선택 밖에서 선택한 곡의 점수 막대를 0으로 둔다.
     fn rate(&self, _id: i32) -> f32 {
@@ -614,6 +712,10 @@ impl SelectSource for SourceWithPresence<'_> {
 
     fn number(&self, id: i32) -> Option<i32> {
         self.values.number(id)
+    }
+
+    fn button(&self, id: i32) -> Option<i32> {
+        self.values.button(id)
     }
 
     fn text(&self, id: i32) -> &str {
@@ -698,6 +800,7 @@ impl ScreenValues for SelectView<'_> {
                 random: chart.details.has_random,
             }),
             lamp_distribution: [0; BAR_LAMP_KIND_COUNT],
+            rank_distribution: [0; BAR_RANK_KIND_COUNT],
         }
     }
 
@@ -746,8 +849,47 @@ impl ScreenValues for SelectView<'_> {
         }
     }
 
+    fn button(&self, id: i32) -> Option<i32> {
+        match id {
+            property::BUTTON_HSFIX => Some(HSFIX_START_BPM),
+            // beatoraja `Config.BGA_ON`(0), `BGA_OFF`(2). 오토플레이에서만 켜는 1(BGA_AUTO)은 없다.
+            // https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/Config.java
+            property::BUTTON_BGA => Some(if self.settings.bga { BGA_ON } else { BGA_OFF }),
+            _ => self.number(id),
+        }
+    }
+
     fn number(&self, id: i32) -> Option<i32> {
         use property::*;
+        let to_i32 = |value: u32| i32::try_from(value).ok();
+        // beatoraja `PlayerData`의 누적 횟수. 기록 DB에는 플레이마다 남기지 않으므로 차트 기록의 합으로 센다.
+        let settings = self.settings;
+        match id {
+            NUMBER_JUDGETIMING => return Some(settings.judge_offset_ms),
+            NUMBER_DURATION => {
+                return to_i32(
+                    settings.green_number.0 * DURATION_MS_PER_GREEN_NUMERATOR
+                        / DURATION_MS_PER_GREEN_DENOMINATOR,
+                );
+            }
+            NUMBER_DURATION_GREEN => return to_i32(settings.green_number.0),
+            NUMBER_TOTALPLAYCOUNT => return to_i32(self.play_totals.plays),
+            NUMBER_TOTALCLEARCOUNT => return to_i32(self.play_totals.clears),
+            NUMBER_TOTALFAILCOUNT => {
+                return to_i32(
+                    self.play_totals
+                        .plays
+                        .saturating_sub(self.play_totals.clears),
+                );
+            }
+            // beatoraja `FolderTotalClearCountProperty`(모든 램프의 합) = 폴더 안 차트 수.
+            NUMBER_FOLDER_TOTALSONGS => {
+                return self
+                    .selected_folder()
+                    .and_then(|folder| to_i32(folder.lamp_counts.iter().sum()));
+            }
+            _ => {}
+        }
         let chart = self.chart()?;
         let details = &chart.details;
         let best = self.best_of(chart);
@@ -758,7 +900,29 @@ impl ScreenValues for SelectView<'_> {
         let rate_basis_points =
             |best: &BestRecord| rate_basis_points(best.ex_score, best.note_count * 2);
         match id {
-            NUMBER_SCORE => best_value(|best| Some(best.ex_score)),
+            // IIDX에는 EX 점수만 있으므로 점수(100)도 EX 점수다(플레이 화면과 같다).
+            NUMBER_SCORE | NUMBER_POINT => best_value(|best| Some(best.ex_score)),
+            NUMBER_MAXSCORE => to_i32(details.note_count * 2),
+            // 플레이 화면과 같이 곡 시작 BPM 기준 HS다.
+            NUMBER_HISPEED | NUMBER_HISPEED_AFTERDOT if chart.initial_bpm > 0.0 => {
+                let hundredths = (settings
+                    .green_number
+                    .hi_speed(chart.initial_bpm, settings.lane_cover)
+                    * HI_SPEED_HUNDREDTHS) as i32;
+                Some(if id == NUMBER_HISPEED {
+                    hundredths / HI_SPEED_HUNDREDTHS as i32
+                } else {
+                    hundredths % HI_SPEED_HUNDREDTHS as i32
+                })
+            }
+            NUMBER_DIFF_NEXTRANK => best.and_then(|best| {
+                signed(points_to_next_dj_level(best.ex_score, best.note_count * 2))
+            }),
+            // beatoraja 판정 번호 5(MISS)는 空POOR이고, 콤보 끊김은 BAD+POOR다(`IntegerPropertyFactory`).
+            NUMBER_MISS => best_value(|best| Some(best.ex_score_counts[EMPTY_POOR_INDEX])),
+            NUMBER_COMBOBREAK => best_value(|best| {
+                Some(best.ex_score_counts[BAD_INDEX] + best.ex_score_counts[POOR_INDEX])
+            }),
             NUMBER_MAXCOMBO => best_value(|best| Some(best.max_combo)),
             NUMBER_MISSCOUNT => best_value(|best| best.miss_count),
             NUMBER_PLAYCOUNT => best_value(|best| Some(best.play_count)),
@@ -848,6 +1012,9 @@ impl ScreenValues for SelectView<'_> {
 
     fn text(&self, id: i32) -> &str {
         use property::*;
+        if id == STRING_DIRECTORY {
+            return self.directory;
+        }
         // beatoraja `StringPropertyFactory`: 폴더 바를 고르면 제목·전체 제목만 폴더 제목이다.
         if self.selected_folder().is_some() {
             return match id {
@@ -1088,6 +1255,14 @@ mod tests {
             best_records,
             note_columns: &[],
             bar_scroll: 0.0,
+            directory: "",
+            play_totals: PlayTotals::of(best_records),
+            settings: SelectSettings {
+                green_number: GreenNumber(300),
+                lane_cover: LaneCover::default(),
+                judge_offset_ms: -7,
+                bga: false,
+            },
         }
     }
 
@@ -1123,6 +1298,21 @@ mod tests {
         assert_eq!(played.number(NUMBER_PLAYCOUNT), Some(4));
         assert_eq!(played.number(NUMBER_PERFECT + 2), Some(2));
         assert_eq!(played.rate(RATE_EXSCORE), 0.75);
+        assert_eq!(played.number(NUMBER_POINT), Some(15));
+        assert_eq!(
+            played.number(NUMBER_DIFF_NEXTRANK),
+            signed(points_to_next_dj_level(15, 20))
+        );
+        assert_eq!(played.number(NUMBER_MISS), Some(3));
+        assert_eq!(played.number(NUMBER_COMBOBREAK), Some(0));
+        assert_eq!(played.number(NUMBER_TOTALPLAYCOUNT), Some(4));
+        assert_eq!(played.number(NUMBER_TOTALFAILCOUNT), Some(2));
+        assert_eq!(played.button(BUTTON_HSFIX), Some(HSFIX_START_BPM));
+        // 버튼 72는 BGA, 숫자 72는 최대 점수다.
+        assert_eq!(played.button(BUTTON_BGA), Some(BGA_OFF));
+        assert_eq!(played.number(NUMBER_JUDGETIMING), Some(-7));
+        assert_eq!(played.number(NUMBER_DURATION_GREEN), Some(300));
+        assert_eq!(played.number(NUMBER_DURATION), Some(500));
 
         let unplayed = view(&songs, &entries, 1, &best_records);
         assert!(unplayed.op(OPTION_SELECT_BAR_NOT_PLAYED, presence));
