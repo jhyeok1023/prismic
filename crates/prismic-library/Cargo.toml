@@ -6,3 +6,4 @@ edition = "2024"
 [dependencies]
 log = "0.4"
 prismic-bms = { path = "../prismic-bms" }
+prismic-judge = { path = "../prismic-judge" }

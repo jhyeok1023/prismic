@@ -113,6 +113,7 @@ fn entry(path: &str, title: &str, difficulty: Difficulty, level: u8) -> ChartEnt
         banner: None,
         preview: None,
         sha256: [0; 32],
+        details: ChartDetails::default(),
     }
 }
 
@@ -157,4 +158,67 @@ fn difficulty_labels_follow_bms_values() {
             "?"
         ]
     );
+}
+
+fn details(source: &str) -> ChartDetails {
+    let chart = prismic_bms::load_chart_with_seed(source.as_bytes(), 0).unwrap();
+    ChartDetails::of(&chart, false)
+}
+
+#[test]
+fn details_count_long_notes_twice_and_split_types() {
+    // 120BPM: 한 마디 2초. 건반 2개, 스크래치 1개, 건반 CN 1개(0초~1초), 지뢰 1개.
+    let details = details(
+        "#BPM 120\n#LNTYPE 1\n#WAV01 a.wav\n#00011:0101\n#00016:01\n#00052:0101\n#000D3:01\n",
+    );
+    assert_eq!(details.note_count, 5);
+    assert_eq!(
+        details.note_counts,
+        NoteCounts {
+            key: 2,
+            key_long: 2,
+            scratch: 1,
+            scratch_long: 0,
+            mine: 1,
+        }
+    );
+    assert!(details.has_long_notes);
+    assert!(details.has_mines);
+    assert!(!details.has_bpm_change);
+    assert_eq!(details.length_ns, 1_000_000_000);
+    assert_eq!(details.note_types_per_second.len(), 2);
+    let first = details.note_types_per_second[0];
+    assert_eq!(first[NOTE_TYPE_KEY], 1);
+    assert_eq!(first[NOTE_TYPE_SCRATCH], 1);
+    assert_eq!(first[NOTE_TYPE_KEY_LN_BODY], 1);
+    assert_eq!(first[NOTE_TYPE_MINE], 1);
+    let second = details.note_types_per_second[1];
+    assert_eq!(second[NOTE_TYPE_KEY], 1);
+    assert_eq!(second[NOTE_TYPE_KEY_LN_BODY], 0);
+    assert_eq!(second[NOTE_TYPE_KEY_LN_END], 1);
+}
+
+#[test]
+fn details_main_bpm_is_the_bpm_with_most_notes_and_stops_are_zero_speed() {
+    // 마디 0: 120BPM 노트 1개. 마디 1부터 240BPM 노트 4개. 마디 1 처음에 STOP.
+    let details = details(
+        "#BPM 120\n#STOP01 192\n#WAV01 a.wav\n#00011:01\n#00103:F0\n#00109:01\n#00111:01010101\n",
+    );
+    assert_eq!(details.min_bpm, 120.0);
+    assert_eq!(details.max_bpm, 240.0);
+    assert_eq!(details.main_bpm, 240.0);
+    assert!(details.has_bpm_change);
+    let speeds: Vec<f64> = details.speed_changes.iter().map(|c| c.bpm).collect();
+    assert_eq!(speeds, vec![120.0, 0.0, 240.0, 240.0]);
+    let times: Vec<i64> = details.speed_changes.iter().map(|c| c.time_ns).collect();
+    assert_eq!(times[1], 2_000_000_000);
+    assert_eq!(times[3], details.length_ns);
+}
+
+#[test]
+fn details_density_skips_sparse_seconds() {
+    // 120BPM, 한 마디 2초. 0초·1초에 4개씩, 2초에 1개. 노트 9개 / 3열 / 4 = 0이라 모든 열을 센다.
+    let details = details("#BPM 120\n#WAV01 a.wav\n#00011:0101010101010101\n#00111:01\n");
+    assert_eq!(details.note_types_per_second.len(), 3);
+    assert_eq!(details.density_average, 3.0);
 }

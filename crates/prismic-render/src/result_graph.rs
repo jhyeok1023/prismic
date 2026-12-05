@@ -1,7 +1,12 @@
-//! 결과 화면의 게이지 그래프, 노트 분포 그래프, 값으로 칸을 고르는 그림(`#SRC_BUTTON`), `#STRETCH`.
+//! 결과 화면의 게이지 그래프, 노트 분포 그래프, 곡 선택의 BPM 그래프, 값으로 칸을 고르는 그림(`#SRC_BUTTON`), `#STRETCH`.
 //! 그래프는 흰 1x1 이미지를 색으로 칠한 사각형으로 그린다.
 
-use prismic_skin::{GaugeChart, ImageIndex, NoteChart, NoteChartKind, StretchType};
+use prismic_bms::SpeedChange;
+use prismic_skin::{
+    BPM_CHART_COLOR_COUNT, BPM_CHART_COLOR_MAIN, BPM_CHART_COLOR_MAX, BPM_CHART_COLOR_MIN,
+    BPM_CHART_COLOR_OTHER, BPM_CHART_COLOR_STOP, BPM_CHART_COLOR_TRANSITION, BpmChart, GaugeChart,
+    ImageIndex, NoteChart, NoteChartKind, StretchType,
+};
 
 use crate::layout::{ImageSize, SpriteInstance, SpriteList};
 use crate::skin_draw::{Animated, Placement};
@@ -22,6 +27,16 @@ pub struct GaugeHistory<'a> {
     pub duration_ms: i64,
     pub border_percent: f32,
     pub max_percent: f32,
+}
+
+/// 곡 선택 BPM 그래프의 데이터. `changes`는 시각순이고 첫 항목이 시작 BPM이다.
+#[derive(Debug, Clone, Copy)]
+pub struct BpmGraph<'a> {
+    pub changes: &'a [SpeedChange],
+    pub main_bpm: f64,
+    pub min_bpm: f64,
+    pub max_bpm: f64,
+    pub length_ns: i64,
 }
 
 type Rgb = [f32; 3];
@@ -86,6 +101,10 @@ const NOTE_CHART_MAJOR_GRID_SECONDS: usize = 60;
 const NOTE_CHART_MINOR_GRID_GRAY: f32 = 0.125;
 const NOTE_CHART_MAJOR_GRID_GRAY: f32 = 0.25;
 const WHITE_UV: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+/// beatoraja `SkinBPMGraph`: 세로축은 main BPM 대비 1/8~8배의 log10이고, 가로축은 곡 길이 + 1초다.
+const BPM_GRAPH_MIN_RATIO: f64 = 1.0 / 8.0;
+const BPM_GRAPH_MAX_RATIO: f64 = 8.0;
+const BPM_GRAPH_TAIL_NS: i64 = 1_000_000_000;
 
 /// 흰 1x1로 단색 사각형을 칠한다. DST 색과 알파를 곱한다.
 struct Painter<'a> {
@@ -492,4 +511,118 @@ pub(crate) fn stretch_rect(
     let (x, w, u0, u1) = fit_axis(rect_px[0], w, image_w, uv[0], uv[2]);
     let (y, h, v0, v1) = fit_axis(rect_px[1], h, image_h, uv[1], uv[3]);
     ([x, y, w, h], [u0, v0, u1, v1])
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct BpmChartDraw {
+    animated: Animated,
+    delay_ms: i32,
+    line_width_px: f32,
+    colors: [Rgb; BPM_CHART_COLOR_COUNT],
+}
+
+impl BpmChartDraw {
+    pub(crate) fn new(chart: &BpmChart, sizes: &[ImageSize]) -> Option<Self> {
+        Some(Self {
+            animated: Animated::new(&chart.element, sizes)?,
+            delay_ms: chart.delay_ms,
+            line_width_px: chart.line_width_px.max(1) as f32,
+            colors: chart
+                .colors
+                .map(|[r, g, b]| [r, g, b].map(|channel| f32::from(channel) / 255.0)),
+        })
+    }
+
+    /// 그래프를 텍스처로 구워 두지 않고 매 프레임 구간마다 사각형을 바로 낸다. 할당이 없고 구간 수도 적다.
+    pub(crate) fn draw(
+        &self,
+        clock: &dyn SkinClock,
+        now_ns: i64,
+        graph: Option<BpmGraph<'_>>,
+        out: &mut SpriteList,
+    ) {
+        let Some(graph) = graph else {
+            return;
+        };
+        let Some(placement) = self.animated.place(clock, now_ns) else {
+            return;
+        };
+        let painter = Painter {
+            animated: &self.animated,
+            placement: &placement,
+        };
+        let [x, y, w, h] = placement.rect_px;
+        let bottom = y + h;
+        let reveal_w = w * reveal_rate(&self.animated, self.delay_ms, clock, now_ns);
+        bpm_graph_rects(
+            &graph,
+            [w, h],
+            self.line_width_px,
+            |[left, up, width, height], color| {
+                let width = width.min(reveal_w - left);
+                painter.fill(
+                    [x + left, bottom - up - height, width, height],
+                    self.colors[color],
+                    1.0,
+                    out,
+                );
+            },
+        );
+    }
+}
+
+/// beatoraja `SkinBPMGraph.updateTexture`의 사각형들. 좌표는 그래프 왼쪽 아래 원점, 위가 +y다.
+/// `emit`은 `[x, y, w, h]`와 `BPM_CHART_COLOR_*`를 받는다. 구간이 둘 미만이거나 main BPM이 없으면 그리지 않는다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinBPMGraph.java
+pub(crate) fn bpm_graph_rects(
+    graph: &BpmGraph<'_>,
+    [width, height]: [f32; 2],
+    line: f32,
+    mut emit: impl FnMut([f32; 4], usize),
+) {
+    let changes = graph.changes;
+    if changes.len() < 2 || graph.main_bpm <= 0.0 {
+        return;
+    }
+    let last_ns = changes[changes.len() - 1].time_ns.min(graph.length_ns) + BPM_GRAPH_TAIL_NS;
+    // beatoraja는 픽셀 정수로 계산한다.
+    let x_at = |time_ns: i64| (f64::from(width) * time_ns as f64 / last_ns as f64).floor() as f32;
+    let (min_log, max_log) = (BPM_GRAPH_MIN_RATIO.log10(), BPM_GRAPH_MAX_RATIO.log10());
+    let y_at = |bpm: f64| {
+        let ratio = (bpm / graph.main_bpm).clamp(BPM_GRAPH_MIN_RATIO, BPM_GRAPH_MAX_RATIO);
+        ((ratio.log10() - min_log) / (max_log - min_log) * f64::from(height - line)).floor() as f32
+    };
+    let color_of = |bpm: f64| {
+        if bpm == graph.main_bpm {
+            BPM_CHART_COLOR_MAIN
+        } else if bpm == graph.min_bpm {
+            BPM_CHART_COLOR_MIN
+        } else if bpm == graph.max_bpm {
+            BPM_CHART_COLOR_MAX
+        } else if bpm <= 0.0 {
+            BPM_CHART_COLOR_STOP
+        } else {
+            BPM_CHART_COLOR_OTHER
+        }
+    };
+    for pair in changes.windows(2) {
+        let [from, to] = [pair[0], pair[1]];
+        let x = x_at(to.time_ns);
+        let (from_y, to_y) = (y_at(from.bpm), y_at(to.bpm));
+        let rise = (to_y - from_y).abs() - line;
+        if rise > 0.0 {
+            emit(
+                [x, from_y.min(to_y) + line, line, rise],
+                BPM_CHART_COLOR_TRANSITION,
+            );
+        }
+        let left = x_at(from.time_ns);
+        emit([left, from_y, x - left + line, line], color_of(from.bpm));
+    }
+    let last = changes[changes.len() - 1];
+    let left = x_at(last.time_ns);
+    emit(
+        [left, y_at(last.bpm), width - left + line, line],
+        color_of(last.bpm),
+    );
 }

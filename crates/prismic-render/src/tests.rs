@@ -1093,6 +1093,7 @@ fn gauge_after_dot_shows_one_for_tiny_positive_values() {
 }
 
 mod select {
+    use crate::{BarLabels, BpmGraph};
     use prismic_skin::{
         BAR_BODY_SONG, BAR_TITLE_SONG, BarGraph, BarGraphDirection, BarSkin, BarSlot, Element,
         NumberAlign, NumberElement, NumberPadding, SelectObject, SelectSkin, TextAlign,
@@ -1135,7 +1136,7 @@ mod select {
         );
     }
 
-    struct Bars(Vec<(&'static str, Option<i32>)>, usize);
+    struct Bars(Vec<(&'static str, Option<i32>)>, usize, f32, BarLabels);
 
     impl SelectSource for Bars {
         fn bar_count(&self) -> usize {
@@ -1149,11 +1150,16 @@ mod select {
                 level: self.0[index].1,
                 difficulty: 3,
                 lamp: 0,
+                labels: self.3,
             }
         }
 
         fn selected_bar(&self) -> usize {
             self.1
+        }
+
+        fn bar_scroll(&self) -> f32 {
+            self.2
         }
 
         fn op(&self, id: i32) -> bool {
@@ -1190,6 +1196,7 @@ mod select {
                 level: None,
                 difficulty: 0,
                 lamp: 0,
+                labels: BarLabels::default(),
             }
         }
 
@@ -1378,7 +1385,12 @@ mod select {
         let skin = select_skin();
         let renderer = SelectRenderer::new(&skin, &[]);
         let state = SelectState::new(0, 0);
-        let source = Bars(vec![("A", Some(7)), ("B", None), ("C", Some(12))], 0);
+        let source = Bars(
+            vec![("A", Some(7)), ("B", None), ("C", Some(12))],
+            0,
+            0.0,
+            BarLabels::default(),
+        );
         let mut font = FakeFont::default();
         let mut sprites = SpriteList::with_capacity(64);
         renderer.draw(&state, &source, &mut font, ms(10), &mut sprites);
@@ -1408,6 +1420,144 @@ mod select {
             .map(|i| [i.dst_px[0], i.dst_px[1]])
             .collect();
         assert_eq!(levels, [[130.0, 1.0], [134.0, 1.0], [114.0, 21.0]]);
+    }
+
+    fn bar_bodies(source: &Bars, skin: &SelectSkin) -> Vec<[f32; 4]> {
+        let renderer = SelectRenderer::new(skin, &[]);
+        let state = SelectState::new(0, 0);
+        let mut sprites = SpriteList::with_capacity(64);
+        renderer.draw(
+            &state,
+            source,
+            &mut FakeFont::default(),
+            ms(10),
+            &mut sprites,
+        );
+        sprites.instances()[..3].iter().map(|i| i.dst_px).collect()
+    }
+
+    #[test]
+    fn scrolling_bars_start_from_the_neighbor_slot() {
+        let skin = select_skin();
+        let songs = vec![("A", None), ("B", None), ("C", None)];
+        // 다음 곡으로 막 옮겼다: 칸마다 다음 칸 자리에서 25% 남았다. 마지막 칸은 이웃이 없어 그대로다.
+        let forward = Bars(songs.clone(), 0, 0.25, BarLabels::default());
+        assert_eq!(
+            bar_bodies(&forward, &skin),
+            [
+                [95.0, 5.0, 50.0, 10.0],
+                [85.0, 25.0, 50.0, 10.0],
+                [100.0, 40.0, 50.0, 10.0]
+            ]
+        );
+        let backward = Bars(songs, 0, -0.5, BarLabels::default());
+        assert_eq!(
+            bar_bodies(&backward, &skin),
+            [
+                [100.0, 0.0, 50.0, 10.0],
+                [90.0, 10.0, 50.0, 10.0],
+                // 앞 칸은 가운데 칸이라 ON 자리(x 80)로 간다.
+                [90.0, 30.0, 50.0, 10.0]
+            ]
+        );
+    }
+
+    #[test]
+    fn labels_draw_charge_note_or_long_note_then_mine_then_random() {
+        let label = |x: i32| {
+            Some(Element {
+                source: source(0),
+                keyframes: vec![at(0, x, 0, 4, 4)],
+                draw_ops: Vec::new(),
+                ..Element::default()
+            })
+        };
+        let mut skin = select_skin();
+        skin.objects = vec![SelectObject::Bars];
+        skin.bar.levels = Default::default();
+        skin.bar.titles = Default::default();
+        skin.bar.labels[0] = label(1);
+        skin.bar.labels[1] = label(2);
+        skin.bar.labels[2] = label(3);
+        let all = BarLabels {
+            charge_note: true,
+            mine: true,
+            random: true,
+        };
+        let draw = |skin: &SelectSkin| {
+            let source = Bars(vec![("A", None)], 0, 0.0, all);
+            let renderer = SelectRenderer::new(skin, &[]);
+            let mut sprites = SpriteList::with_capacity(64);
+            renderer.draw(
+                &SelectState::new(0, 0),
+                &source,
+                &mut FakeFont::default(),
+                ms(10),
+                &mut sprites,
+            );
+            // 곡이 하나라 세 칸이 같은 곡이다. 가운데 칸(80, 20)의 라벨만 본다.
+            sprites
+                .instances()
+                .iter()
+                .filter(|i| i.dst_px[1] == 20.0 && i.dst_px[2] == 4.0)
+                .map(|i| i.dst_px[0])
+                .collect::<Vec<_>>()
+        };
+        // CN 라벨(3)이 없으면 LN 라벨(0)을 쓴다.
+        assert_eq!(draw(&skin), [81.0, 83.0, 82.0]);
+        skin.bar.labels[3] = label(4);
+        assert_eq!(draw(&skin), [84.0, 83.0, 82.0]);
+    }
+
+    #[test]
+    fn bpm_graph_follows_skin_bpm_graph_texture() {
+        use crate::result_graph::bpm_graph_rects;
+        use prismic_bms::SpeedChange;
+        use prismic_skin::{
+            BPM_CHART_COLOR_MAIN, BPM_CHART_COLOR_STOP, BPM_CHART_COLOR_TRANSITION,
+        };
+        const S: i64 = 1_000_000_000;
+        let changes = [
+            SpeedChange {
+                time_ns: 0,
+                bpm: 150.0,
+            },
+            SpeedChange {
+                time_ns: 4 * S,
+                bpm: 0.0,
+            },
+            SpeedChange {
+                time_ns: 5 * S,
+                bpm: 150.0,
+            },
+            SpeedChange {
+                time_ns: 9 * S,
+                bpm: 150.0,
+            },
+        ];
+        let graph = BpmGraph {
+            changes: &changes,
+            main_bpm: 150.0,
+            min_bpm: 150.0,
+            max_bpm: 150.0,
+            length_ns: 9 * S,
+        };
+        let mut rects = Vec::new();
+        bpm_graph_rects(&graph, [100.0, 62.0], 2.0, |rect, color| {
+            rects.push((rect, color))
+        });
+        // 가로 끝은 9초 + 1초 = 100px. main BPM은 가운데(60px의 절반), STOP은 1/8로 잘려 바닥이다.
+        assert_eq!(
+            rects,
+            [
+                ([40.0, 2.0, 2.0, 28.0], BPM_CHART_COLOR_TRANSITION),
+                ([0.0, 30.0, 42.0, 2.0], BPM_CHART_COLOR_MAIN),
+                ([50.0, 2.0, 2.0, 28.0], BPM_CHART_COLOR_TRANSITION),
+                ([40.0, 0.0, 12.0, 2.0], BPM_CHART_COLOR_STOP),
+                ([50.0, 30.0, 42.0, 2.0], BPM_CHART_COLOR_MAIN),
+                ([90.0, 30.0, 12.0, 2.0], BPM_CHART_COLOR_MAIN),
+            ]
+        );
     }
 }
 

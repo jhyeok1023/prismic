@@ -6,15 +6,16 @@
 
 use prismic_skin::{
     BAR_BODY_FOLDER, BAR_BODY_KIND_COUNT, BAR_BODY_SONG, BAR_LEVEL_KIND_COUNT, BAR_TITLE_FOLDER,
-    BAR_TITLE_NORMAL, BAR_TITLE_SONG, Element, GaugeChart, ImageIndex, Lr2Font, NoteChart,
-    NoteChartKind, NumberElement, SelectObject, SelectSkin, StretchType, Track,
+    BAR_TITLE_NORMAL, BAR_TITLE_SONG, BpmChart, Element, GaugeChart, ImageIndex, Lr2Font,
+    NoteChart, NoteChartKind, NumberElement, SelectObject, SelectSkin, StretchType, Track,
 };
 
 use crate::layout::{ImageSize, SpriteList, image_sizes};
 use crate::result_graph::{
-    GaugeChartDraw, GaugeHistory, ImageIndexDraw, NoteChartDraw, NoteColumn, StretchedImageDraw,
+    BpmChartDraw, BpmGraph, GaugeChartDraw, GaugeHistory, ImageIndexDraw, NoteChartDraw,
+    NoteColumn, StretchedImageDraw,
 };
-use crate::skin_draw::{Animated, Motion};
+use crate::skin_draw::{Animated, Motion, Placement, SliderDraw};
 use crate::skin_parts::{BarGraphDraw, NumberDraw, SystemFont, TextContext, TextDraw, motion_of};
 use crate::skin_state::SkinClock;
 
@@ -24,6 +25,11 @@ const TIMER_FADEOUT: usize = 2;
 const TIMER_SONGBAR_CHANGE: usize = 11;
 const TIMER_SLOT_COUNT: usize = 64;
 const NANOS_PER_MILLI: i64 = 1_000_000;
+/// `#SRC_BAR_LABEL` 번호. beatoraja `BarRenderer`는 CN이면 3을, 없으면 0(LN)을 그린다.
+const BAR_LABEL_LONG_NOTE: usize = 0;
+const BAR_LABEL_RANDOM: usize = 1;
+const BAR_LABEL_MINE: usize = 2;
+const BAR_LABEL_CHARGE_NOTE: usize = 3;
 
 /// 곡 선택 화면의 바 하나. 지금은 곡 바만 있다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +48,15 @@ pub struct BarInfo<'a> {
     pub difficulty: usize,
     /// LR2 클리어 램프 번호(`prismic_skin::BAR_LAMP_NO_PLAY` 등).
     pub lamp: usize,
+    pub labels: BarLabels,
+}
+
+/// 곡 바에 붙이는 라벨. 롱노트는 모두 CN이다(CLAUDE.md).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BarLabels {
+    pub charge_note: bool,
+    pub mine: bool,
+    pub random: bool,
 }
 
 /// 곡 선택 화면이 스킨에 보여 줄 값. 번호는 beatoraja `SkinProperty`의 OPTION_*, NUMBER_*, STRING_*다.
@@ -63,9 +78,18 @@ pub trait SelectSource {
     fn gauge_history(&self) -> Option<GaugeHistory<'_>> {
         None
     }
-    /// 노트 분포 그래프(결과 화면). 1초에 한 열이다. 비어 있으면 그리지 않는다.
+    /// 노트 분포 그래프. 1초에 한 열이다. 비어 있으면 그리지 않는다.
     fn note_distribution(&self, _kind: NoteChartKind) -> &[NoteColumn] {
         &[]
+    }
+    /// 곡 선택 BPM 그래프. `None`이면 그리지 않는다.
+    fn bpm_graph(&self) -> Option<BpmGraph<'_>> {
+        None
+    }
+    /// 바가 아직 움직이는 중이면 남은 비율. 양수면 다음 칸(+1) 쪽에서, 음수면 앞 칸(−1) 쪽에서 온다.
+    /// 절댓값은 1 이하이고 0이면 멈춰 있다.
+    fn bar_scroll(&self) -> f32 {
+        0.0
     }
 }
 
@@ -156,6 +180,8 @@ enum DrawObject {
     GaugeChart(GaugeChartDraw),
     NoteChart(NoteChartDraw),
     ImageIndex(ImageIndexDraw),
+    BpmChart(BpmChartDraw),
+    Slider(SliderDraw),
     Bars,
 }
 
@@ -202,6 +228,7 @@ struct BarDraw {
     titles: Vec<Option<TextDraw>>,
     levels: Vec<Option<NumberDraw>>,
     lamps: Vec<Option<Animated>>,
+    labels: Vec<Option<Animated>>,
 }
 
 impl BarDraw {
@@ -245,15 +272,66 @@ impl BarDraw {
                         .and_then(|l| NumberDraw::new(&map.number(l), sizes))
                 })
                 .collect(),
+            // 라이벌이 없으므로 beatoraja `BarRenderer.getPlayerLamp(rivalSelected = false)`처럼
+            // `#SRC_BAR_LAMP`를 먼저 쓰고 없을 때 `#SRC_BAR_MY_LAMP`를 쓴다.
             lamps: bar
                 .lamps
                 .iter()
-                .map(|lamp| {
+                .zip(&bar.player_lamps)
+                .map(|(lamp, player_lamp)| {
                     lamp.as_ref()
+                        .or(player_lamp.as_ref())
+                        .and_then(|l| Animated::new(&map.element(l), sizes))
+                })
+                .collect(),
+            labels: bar
+                .labels
+                .iter()
+                .map(|label| {
+                    label
+                        .as_ref()
                         .and_then(|l| Animated::new(&map.element(l), sizes))
                 })
                 .collect(),
         }
+    }
+
+    fn slot_bodies(&self, slot: usize) -> Option<&SlotBodies> {
+        let slot_draw = self.slots.get(slot)?;
+        if slot == self.center_slot {
+            slot_draw.on.as_ref()
+        } else {
+            slot_draw.off.as_ref()
+        }
+    }
+
+    /// 칸의 본문 자리. 바가 움직이는 중이면 beatoraja `BarRenderer.prepare`처럼 이웃 칸 쪽으로
+    /// 남은 비율만큼 옮긴다. 이웃 칸이 없거나 그려지지 않으면 옮기지 않는다.
+    fn place_slot(
+        &self,
+        slot: usize,
+        clock: &Clock<'_>,
+        now_ns: i64,
+        scroll: f32,
+    ) -> Option<(Placement, &SlotBodies)> {
+        let bodies = self.slot_bodies(slot)?;
+        let mut body = bodies.motion.place(clock, now_ns)?;
+        if scroll != 0.0 {
+            let neighbor = if scroll > 0.0 {
+                slot.checked_add(1)
+            } else {
+                slot.checked_sub(1)
+            };
+            if let Some(next) = neighbor
+                .and_then(|next| self.slot_bodies(next))
+                .and_then(|next| next.motion.place(clock, now_ns))
+            {
+                let remaining = scroll.abs().min(1.0);
+                body.rect_px[0] += (next.rect_px[0] - body.rect_px[0]) * remaining;
+                body.rect_px[1] += (next.rect_px[1] - body.rect_px[1]) * remaining;
+            }
+        }
+        Some((body, bodies))
     }
 
     /// 칸 `slot`에 놓일 바 번호. 선택한 바가 `center_slot`에 온다.
@@ -274,6 +352,31 @@ impl BarDraw {
         }
     }
 
+    /// beatoraja `BarRenderer`처럼 CN 라벨(없으면 LN 라벨), 지뢰, 랜덤 순서로 그린다.
+    fn draw_labels(
+        &self,
+        labels: BarLabels,
+        clock: &Clock<'_>,
+        now_ns: i64,
+        anchor: [f32; 2],
+        out: &mut SpriteList,
+    ) {
+        let label = |index: usize| self.labels.get(index).and_then(Option::as_ref);
+        if labels.charge_note
+            && let Some(part) = label(BAR_LABEL_CHARGE_NOTE).or(label(BAR_LABEL_LONG_NOTE))
+        {
+            draw_part(part, clock, now_ns, anchor, out);
+        }
+        for (shown, index) in [
+            (labels.mine, BAR_LABEL_MINE),
+            (labels.random, BAR_LABEL_RANDOM),
+        ] {
+            if shown && let Some(part) = label(index) {
+                draw_part(part, clock, now_ns, anchor, out);
+            }
+        }
+    }
+
     /// 모든 칸의 본문을 먼저 그리고 그 위에 부품을 그린다.
     fn draw(
         &self,
@@ -288,17 +391,16 @@ impl BarDraw {
             return;
         }
         let selected = clock.source.selected_bar();
-        for pass in [Pass::Body, Pass::Lamp, Pass::Title, Pass::Level] {
-            for (slot, slot_draw) in self.slots.iter().enumerate() {
-                let slot_bodies = if slot == self.center_slot {
-                    slot_draw.on.as_ref()
-                } else {
-                    slot_draw.off.as_ref()
-                };
-                let Some(slot_bodies) = slot_bodies else {
-                    continue;
-                };
-                let Some(body) = slot_bodies.motion.place(clock, now_ns) else {
+        let scroll = clock.source.bar_scroll();
+        for pass in [
+            Pass::Body,
+            Pass::Lamp,
+            Pass::Title,
+            Pass::Level,
+            Pass::Label,
+        ] {
+            for slot in 0..self.slots.len() {
+                let Some((body, slot_bodies)) = self.place_slot(slot, clock, now_ns, scroll) else {
                     continue;
                 };
                 let info = clock.source.bar(self.bar_index(slot, selected, count));
@@ -353,6 +455,7 @@ impl BarDraw {
                             level.draw(clock, now_ns, info.level, anchor, out);
                         }
                     }
+                    Pass::Label => self.draw_labels(info.labels, clock, now_ns, anchor, out),
                 }
             }
         }
@@ -365,6 +468,7 @@ enum Pass {
     Lamp,
     Title,
     Level,
+    Label,
 }
 
 fn draw_part(
@@ -487,6 +591,22 @@ impl SelectRenderer {
                     &sizes,
                 )
                 .map(DrawObject::ImageIndex),
+                SelectObject::BpmChart(chart) => BpmChartDraw::new(
+                    &BpmChart {
+                        element: map.element(&chart.element),
+                        ..chart.clone()
+                    },
+                    &sizes,
+                )
+                .map(DrawObject::BpmChart),
+                SelectObject::Slider(slider) => SliderDraw::new(
+                    &prismic_skin::Slider {
+                        element: map.element(&slider.element),
+                        ..slider.clone()
+                    },
+                    &sizes,
+                )
+                .map(DrawObject::Slider),
                 SelectObject::Bars => Some(DrawObject::Bars),
             })
             .collect();
@@ -523,6 +643,12 @@ impl SelectRenderer {
                 }
                 DrawObject::ImageIndex(index) => {
                     index.draw(&clock, now_ns, source.number(index.value_id()), out);
+                }
+                DrawObject::BpmChart(chart) => {
+                    chart.draw(&clock, now_ns, source.bpm_graph(), out);
+                }
+                DrawObject::Slider(slider) => {
+                    slider.draw(&clock, now_ns, source.rate(slider.value_id()), out);
                 }
                 DrawObject::Number(number) => {
                     number.draw(

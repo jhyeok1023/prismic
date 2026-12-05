@@ -345,7 +345,7 @@ fn random_branches_are_fixed_for_a_given_seed() {
 fn header_reads_metadata_without_notes() {
     let source = "#PLAYER 1\n#TITLE Song\n#ARTIST someone\n#PLAYLEVEL 10\n#DIFFICULTY 3\n\
                   #BPM 150\n#STAGEFILE s.png\n#WAV01 a.wav\n#00111:01\n";
-    let meta = chart_header(source.as_bytes(), 0).unwrap();
+    let meta = header_of(source.as_bytes(), 0).unwrap();
     assert_eq!(meta.title.as_deref(), Some("Song"));
     assert_eq!(meta.artist.as_deref(), Some("someone"));
     assert_eq!(meta.play_level, Some(10));
@@ -357,14 +357,14 @@ fn header_reads_metadata_without_notes() {
 #[test]
 fn header_reads_preview() {
     let source = "#PREVIEW preview.ogg\n#00111:01\n";
-    let meta = chart_header(source.as_bytes(), 0).unwrap();
+    let meta = header_of(source.as_bytes(), 0).unwrap();
     assert_eq!(meta.preview, Some(std::path::PathBuf::from("preview.ogg")));
 }
 
 #[test]
 fn empty_stagefile_and_banner_are_none() {
     let source = "#STAGEFILE \n#BANNER\n#00111:01\n";
-    let meta = chart_header(source.as_bytes(), 0).unwrap();
+    let meta = header_of(source.as_bytes(), 0).unwrap();
     assert_eq!(meta.stage_file, None);
     assert_eq!(meta.banner, None);
 }
@@ -372,15 +372,15 @@ fn empty_stagefile_and_banner_are_none() {
 #[test]
 fn header_applies_random_blocks() {
     let source = "#RANDOM 1\n#IF 1\n#TITLE inside\n#ENDIF\n#ENDRANDOM\n#00116:01\n";
-    let meta = chart_header(source.as_bytes(), 0).unwrap();
+    let meta = header_of(source.as_bytes(), 0).unwrap();
     assert_eq!(meta.title.as_deref(), Some("inside"));
     assert_eq!(meta.initial_bpm, 130.0);
 }
 
 #[test]
 fn header_accepts_only_single_play_charts() {
-    let header = |body: &str| chart_header(format!("#TITLE t\n{body}").as_bytes(), 0);
-    assert!(header("#00151:01\n").is_ok());
+    let header = |body: &str| header_of(format!("#TITLE t\n{body}").as_bytes(), 0);
+    assert!(header("#00151:0101\n").is_ok());
     assert!(header("#001D9:01\n").is_ok());
     assert!(matches!(
         header("#00101:01\n#00117:01\n"),
@@ -397,11 +397,32 @@ fn header_accepts_only_single_play_charts() {
 }
 
 #[test]
-fn header_and_full_load_share_the_file_sha256() {
+fn library_and_full_load_share_the_file_sha256() {
     let source = b"#TITLE t\n#00111:01\n";
-    let header = chart_header(source, 0).unwrap();
+    let header = header_of(source, 0).unwrap();
     let chart = load_chart_with_seed(source, 0).unwrap();
     assert_eq!(header.sha256, chart.meta.sha256);
     // `printf '#TITLE t\n#00111:01\n' | sha256sum`
     assert_eq!(header.sha256[..4], [0x0e, 0x85, 0xcd, 0xd8]);
+}
+
+fn header_of(bytes: &[u8], seed: u64) -> Result<ChartMeta, LoadError> {
+    library_chart(bytes, seed).map(|library| library.chart.meta)
+}
+
+#[test]
+fn library_chart_takes_title_and_notes_from_the_same_random_branch() {
+    let source = "#RANDOM 2\n#IF 1\n#TITLE one\n#00111:01\n#ENDIF\n\
+                  #IF 2\n#TITLE two\n#00112:01\n#ENDIF\n#ENDRANDOM\n";
+    for seed in 0..8 {
+        let library = library_chart(source.as_bytes(), seed).unwrap();
+        assert!(library.has_random);
+        let expected_lane = match library.chart.meta.title.as_deref() {
+            Some("one") => Lane::Key1,
+            Some("two") => Lane::Key2,
+            other => panic!("unexpected title {other:?}"),
+        };
+        assert_eq!(library.chart.notes[0].lane, expected_lane);
+    }
+    assert!(!library_chart(b"#00111:01\n", 0).unwrap().has_random);
 }

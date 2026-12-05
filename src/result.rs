@@ -4,16 +4,17 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{Datelike, Timelike};
-use prismic_bms::{Chart, Lane, NoteKind};
+use prismic_bms::{Chart, NoteKind};
 use prismic_judge::{GrooveGauge, JudgeEvent, Judgment, NotePart, ScoreBoard, judged_note_count};
-use prismic_library::Difficulty;
+use prismic_library::{
+    Difficulty, NOTE_TYPE_COUNT, NoteTypeColumn, note_types_per_second, song_length_ns,
+};
 use prismic_record::{
     BestRecord, ChartSha256, ClearLamp, JUDGMENT_KIND_COUNT, JudgmentCounts, PlayRecord,
 };
 use prismic_render::{GaugeHistory, NOTE_CHART_CATEGORY_COUNT, NoteColumn};
 use prismic_skin::{NoteChartKind, SystemOps};
 
-use crate::play_values::song_length_ns;
 use crate::select_skin::{ScreenValues, SystemImagePaths, SystemPresence, difficulty_number};
 use crate::skin_property as property;
 
@@ -139,17 +140,17 @@ struct NoteDistribution {
     early_late: Vec<NoteColumn>,
 }
 
-const NOTE_SCRATCH_LN_END: usize = 0;
-const NOTE_SCRATCH_LN_BODY: usize = 1;
-const NOTE_SCRATCH: usize = 2;
-const NOTE_KEY_LN_END: usize = 3;
-const NOTE_KEY_LN_BODY: usize = 4;
-const NOTE_KEY: usize = 5;
-const NOTE_MINE: usize = 6;
 /// 판정 분포의 판정하지 않은 노트(놓친 CN의 끝).
 const JUDGE_NONE: usize = 0;
 /// FAST/SLOW 분포에서 SLOW는 같은 판정의 FAST 칸 + 4다.
 const EARLY_LATE_SLOW_SHIFT: usize = 4;
+
+/// 노트 종류 분포 한 열을 그래프 열로 옮긴다. 분류 번호는 같고 남는 칸은 0이다.
+pub(crate) fn note_column(types: &NoteTypeColumn) -> NoteColumn {
+    let mut column = [0; NOTE_CHART_CATEGORY_COUNT];
+    column[..NOTE_TYPE_COUNT].copy_from_slice(types);
+    column
+}
 
 impl NoteDistribution {
     fn new(chart: &Chart, log: &PlayLog, song_length_ns: i64) -> Self {
@@ -163,36 +164,15 @@ impl NoteDistribution {
         let second = |time_ns: i64| {
             ((time_ns.max(0) / NANOS_PER_MILLI / MILLIS_PER_SECOND) as usize).min(column_count - 1)
         };
+        let note_types = note_types_per_second(chart, song_length_ns);
+        for (column, types) in distribution.notes.iter_mut().zip(&note_types) {
+            *column = note_column(types);
+        }
         for (index, note) in chart.notes.iter().enumerate() {
-            let scratch = note.lane == Lane::Scratch;
-            let start = second(note.time_ns);
-            match note.kind {
-                NoteKind::Normal => {
-                    let category = if scratch { NOTE_SCRATCH } else { NOTE_KEY };
-                    add(&mut distribution.notes[start][category], 1);
-                }
-                // CN 몸통은 시작부터 끝 초까지 칸마다 세고, 끝 초에서는 몸통 대신 끝으로 센다
-                // (CN 끝도 판정하므로 beatoraja의 `ignoreLNEnd`가 참인 경우와 같다).
-                NoteKind::Long { end_time_ns, .. } => {
-                    let (body, end) = if scratch {
-                        (NOTE_SCRATCH_LN_BODY, NOTE_SCRATCH_LN_END)
-                    } else {
-                        (NOTE_KEY_LN_BODY, NOTE_KEY_LN_END)
-                    };
-                    let end_second = second(end_time_ns);
-                    for column in &mut distribution.notes[start..=end_second.max(start)] {
-                        add(&mut column[body], 1);
-                    }
-                    let end_column = &mut distribution.notes[end_second];
-                    end_column[body] = end_column[body].saturating_sub(1);
-                    add(&mut end_column[end], 1);
-                }
-                NoteKind::Mine { .. } => {
-                    add(&mut distribution.notes[start][NOTE_MINE], 1);
-                    continue;
-                }
+            if matches!(note.kind, NoteKind::Mine { .. }) {
+                continue;
             }
-            distribution.add_judgment(start, log.judgment(index, NotePart::Head));
+            distribution.add_judgment(second(note.time_ns), log.judgment(index, NotePart::Head));
             if let NoteKind::Long { end_time_ns, .. } = note.kind {
                 distribution.add_judgment(second(end_time_ns), log.judgment(index, NotePart::Tail));
             }
@@ -749,6 +729,11 @@ impl ScreenValues for PlayResult {
 mod tests {
     use prismic_bms::{Lane, Note};
     use prismic_judge::{JudgeEvent, NotePart};
+    use prismic_library::{
+        NOTE_TYPE_KEY as NOTE_KEY, NOTE_TYPE_KEY_LN_BODY as NOTE_KEY_LN_BODY,
+        NOTE_TYPE_KEY_LN_END as NOTE_KEY_LN_END, NOTE_TYPE_MINE as NOTE_MINE,
+        NOTE_TYPE_SCRATCH as NOTE_SCRATCH,
+    };
 
     use super::*;
 

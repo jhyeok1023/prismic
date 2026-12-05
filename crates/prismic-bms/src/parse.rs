@@ -140,11 +140,9 @@ impl std::fmt::Display for OutOfScope {
     }
 }
 
-/// 헤더만 읽은 결과. 노트는 채널 종류만 본다.
+/// 노트 채널 종류만 본 결과.
 #[derive(Debug, Default)]
 pub(crate) struct RawHeader {
-    /// 메타데이터 필드만 채워져 있다.
-    pub(crate) chart: RawChart,
     pub(crate) has_1p_notes: bool,
     pub(crate) has_2p_notes: bool,
 }
@@ -190,12 +188,11 @@ pub(crate) fn parse(lines: &[Line<'_>]) -> RawChart {
     parser.chart
 }
 
-/// 곡 목록용. 노트 위치와 키음·BGA 정의는 만들지 않는다.
+/// 곡 목록용 7K SP 검사. 노트 위치와 키음·BGA 정의는 만들지 않는다.
 pub(crate) fn parse_header(lines: &[Line<'_>]) -> RawHeader {
     let mut parser = Parser::new(RawChart::default(), true);
     parser.feed(lines);
     RawHeader {
-        chart: parser.chart,
         has_1p_notes: parser.has_1p_notes,
         has_2p_notes: parser.has_2p_notes,
     }

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use crate::assembler::{
     ImageTable, SYSTEM_IMAGE_BASE, SkinVideo, SystemImages, Unsupported, append_fonts,
-    finalize_draw_ops, load_font, parse_bar_graph, parse_number, parse_text,
+    finalize_draw_ops, load_font, parse_bar_graph, parse_number, parse_slider, parse_text,
 };
 use crate::condition::OpTable;
 use crate::csv::Line;
@@ -16,7 +16,7 @@ use crate::header::SkinHeader;
 use crate::image::SkinImage;
 use crate::lr2font::Lr2Font;
 use crate::path::PathResolver;
-use crate::play::{NumberAlign, SceneTimes};
+use crate::play::{NumberAlign, SceneTimes, Slider};
 
 /// beatoraja `SkinBar`의 칸 수들.
 /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/select/SkinBar.java
@@ -168,6 +168,40 @@ pub struct NoteChart {
     pub no_gap_x: bool,
 }
 
+/// `#SRC_BPMCHART` BPM 변화 그래프. 해석은 beatoraja `LR2SelectSkinLoader`·`SkinBPMGraph`와 같다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinBPMGraph.java
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BpmChart {
+    /// `GaugeChart::element`와 같다.
+    pub element: Element,
+    /// `GaugeChart::delay_ms`와 같다.
+    pub delay_ms: i32,
+    pub line_width_px: i32,
+    /// 선 색(RGB). 순서는 `BPM_CHART_COLOR_*`다.
+    pub colors: [[u8; 3]; BPM_CHART_COLOR_COUNT],
+}
+
+/// `BpmChart::colors` 순서. `#SRC_BPMCHART` 5~10번 열 순서와 같다.
+pub const BPM_CHART_COLOR_MAIN: usize = 0;
+pub const BPM_CHART_COLOR_MIN: usize = 1;
+pub const BPM_CHART_COLOR_MAX: usize = 2;
+pub const BPM_CHART_COLOR_OTHER: usize = 3;
+pub const BPM_CHART_COLOR_STOP: usize = 4;
+pub const BPM_CHART_COLOR_TRANSITION: usize = 5;
+pub const BPM_CHART_COLOR_COUNT: usize = 6;
+/// 색 열이 비었거나 읽지 못할 때 쓰는 beatoraja `SkinBPMGraph`의 기본값.
+const BPM_CHART_DEFAULT_COLORS: [[u8; 3]; BPM_CHART_COLOR_COUNT] = [
+    [0x00, 0xff, 0x00],
+    [0x00, 0x00, 0xff],
+    [0xff, 0x00, 0x00],
+    [0xff, 0xff, 0x00],
+    [0xff, 0x00, 0xff],
+    [0x7f, 0x7f, 0x7f],
+];
+const BPM_CHART_DEFAULT_DELAY_MS: i32 = 0;
+const BPM_CHART_DEFAULT_LINE_WIDTH_PX: i32 = 2;
+const BPM_CHART_FIRST_COLOR_COLUMN: usize = 5;
+
 /// `#SRC_BUTTON`. 마우스 입력이 없으므로 값(`value_id`)에 맞는 칸을 고르는 그림으로만 쓴다.
 /// 해석은 beatoraja `LR2SkinCSVLoader`의 `#SRC_BUTTON`과 같다.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,6 +222,8 @@ pub enum SelectObject {
     GaugeChart(GaugeChart),
     NoteChart(NoteChart),
     ImageIndex(ImageIndex),
+    BpmChart(BpmChart),
+    Slider(Slider),
     /// 곡 바 레이어 자리. 첫 `#DST_BAR_BODY_*` 자리에 하나만 생긴다.
     Bars,
 }
@@ -212,6 +248,8 @@ pub struct BarSkin {
     pub levels: [Option<NumberElement>; BAR_LEVEL_KIND_COUNT],
     /// LR2 램프 번호별 그림.
     pub lamps: [Option<Element>; BAR_LAMP_KIND_COUNT],
+    /// `#SRC_BAR_MY_LAMP`. 라이벌이 없으므로 `lamps`가 없는 번호에만 쓴다.
+    pub player_lamps: [Option<Element>; BAR_LAMP_KIND_COUNT],
     pub labels: [Option<Element>; BAR_LABEL_KIND_COUNT],
 }
 
@@ -224,6 +262,7 @@ impl Default for BarSkin {
             titles: Default::default(),
             levels: Default::default(),
             lamps: Default::default(),
+            player_lamps: Default::default(),
             labels: Default::default(),
         }
     }
@@ -308,7 +347,16 @@ impl Assembler<'_> {
             // beatoraja는 `#FONT`를 읽지 않는다. `#LR2FONT`가 없는 글자는 시스템 폰트로 그린다.
             | "FONT"
             // 마우스로 고를 수 있는 칸 범위. 마우스 입력이 없어 쓰지 않는다.
-            | "BAR_AVAILABLE" => {}
+            | "BAR_AVAILABLE"
+            // 라이벌 램프. 라이벌 기능이 없어 그릴 일이 없다.
+            | "SRC_BAR_RIVAL_LAMP"
+            | "DST_BAR_RIVAL_LAMP"
+            // 단위 코스 바의 트로피와 폴더 바의 램프 분포(beatoraja `SkinDistributionGraph`).
+            // 코스·폴더 바가 없어 그릴 대상이 없다.
+            | "SRC_BAR_TROPHY"
+            | "DST_BAR_TROPHY"
+            | "SRC_BAR_GRAPH"
+            | "DST_BAR_GRAPH" => {}
             "STARTINPUT" => self.scene_times.start_input_ms = line.int(1),
             "FADEOUT" => self.scene_times.fade_out_ms = line.int(1),
             "SCENETIME" => self.scene_times.scene_ms = line.int(1),
@@ -319,11 +367,15 @@ impl Assembler<'_> {
             "SRC_TEXT" => self.add_text(line),
             "SRC_BARGRAPH" => self.add_bar_graph(line),
             "SRC_GAUGECHART_1P" => self.add_gauge_chart(line),
-            "SRC_NOTECHART_1P" => self.add_note_chart(line),
+            // 곡 선택 스킨은 `_1P` 없는 이름을 쓴다. 열 배치는 같다(beatoraja `LR2SelectSkinLoader`).
+            "SRC_NOTECHART_1P" | "SRC_NOTECHART" => self.add_note_chart(line),
+            "SRC_BPMCHART" => self.add_bpm_chart(line),
+            "SRC_SLIDER" => self.add_slider(line),
             "SRC_BUTTON" => self.add_image_index(line),
             "STRETCH" => self.stretch = StretchType::from_lr2(line.int(1)),
             "DST_IMAGE" | "DST_NUMBER" | "DST_TEXT" | "DST_BARGRAPH" | "DST_GAUGECHART_1P"
-            | "DST_NOTECHART_1P" | "DST_BUTTON" => self.add_keyframe(line),
+            | "DST_NOTECHART_1P" | "DST_NOTECHART" | "DST_BPMCHART" | "DST_SLIDER"
+            | "DST_BUTTON" => self.add_keyframe(line),
             "BAR_CENTER" => {
                 self.bar.center_slot = usize::try_from(line.int(1))
                     .ok()
@@ -353,6 +405,8 @@ impl Assembler<'_> {
             }
             "SRC_BAR_LAMP" => self.set_bar_part(line, BarPart::Lamp),
             "DST_BAR_LAMP" => self.add_bar_part_keyframe(line, BarPart::Lamp),
+            "SRC_BAR_MY_LAMP" => self.set_bar_part(line, BarPart::PlayerLamp),
+            "DST_BAR_MY_LAMP" => self.add_bar_part_keyframe(line, BarPart::PlayerLamp),
             "SRC_BAR_LABEL" => self.set_bar_part(line, BarPart::Label),
             "DST_BAR_LABEL" => self.add_bar_part_keyframe(line, BarPart::Label),
             other => {
@@ -474,6 +528,38 @@ impl Assembler<'_> {
         }));
     }
 
+    /// 열 순서: `#SRC_BPMCHART, field_w, field_h, delay, line_width, main, min, max, other, stop, transition`.
+    /// 그래프 크기는 `chart_element`처럼 첫 DST 키프레임 자리에 넣는다.
+    fn add_bpm_chart(&mut self, line: &Line) {
+        let element = Element {
+            source: self.system_images.white_source(),
+            keyframes: vec![Destination {
+                w: line.int(1),
+                h: line.int(2),
+                ..parse_destination(line)
+            }],
+            ..Element::default()
+        };
+        let positive_or = |value: i32, default: i32| if value > 0 { value } else { default };
+        let colors = std::array::from_fn(|index| {
+            parse_hex_color(line.text(BPM_CHART_FIRST_COLOR_COLUMN + index))
+                .unwrap_or(BPM_CHART_DEFAULT_COLORS[index])
+        });
+        self.push_object(SelectObject::BpmChart(BpmChart {
+            element,
+            delay_ms: positive_or(line.int(3), BPM_CHART_DEFAULT_DELAY_MS),
+            line_width_px: positive_or(line.int(4), BPM_CHART_DEFAULT_LINE_WIDTH_PX),
+            colors,
+        }));
+    }
+
+    fn add_slider(&mut self, line: &Line) {
+        match self.source(line) {
+            Some(source) => self.push_object(SelectObject::Slider(parse_slider(line, source))),
+            None => self.current = None,
+        }
+    }
+
     /// 15번 열(값 수)이 양수면 칸들을 값 수만큼 묶는다. 아니면 칸 하나가 값 하나다.
     fn add_image_index(&mut self, line: &Line) {
         let Some(mut source) = self.source(line) else {
@@ -516,8 +602,13 @@ impl Assembler<'_> {
             | ("DST_BUTTON", SelectObject::ImageIndex(ImageIndex { element, .. })) => {
                 &mut element.keyframes
             }
+            ("DST_SLIDER", SelectObject::Slider(Slider { element, .. })) => &mut element.keyframes,
             ("DST_GAUGECHART_1P", SelectObject::GaugeChart(GaugeChart { element, .. }))
-            | ("DST_NOTECHART_1P", SelectObject::NoteChart(NoteChart { element, .. })) => {
+            | (
+                "DST_NOTECHART_1P" | "DST_NOTECHART",
+                SelectObject::NoteChart(NoteChart { element, .. }),
+            )
+            | ("DST_BPMCHART", SelectObject::BpmChart(BpmChart { element, .. })) => {
                 element
                     .keyframes
                     .push(chart_destination(keyframe, &element.keyframes[0]));
@@ -598,6 +689,7 @@ impl Assembler<'_> {
     fn bar_parts(&mut self, part: BarPart) -> &mut [Option<Element>] {
         match part {
             BarPart::Lamp => &mut self.bar.lamps,
+            BarPart::PlayerLamp => &mut self.bar.player_lamps,
             BarPart::Label => &mut self.bar.labels,
         }
     }
@@ -680,6 +772,14 @@ impl Assembler<'_> {
                     index.element = finalize_element(index.element, ops)?;
                     Some(SelectObject::ImageIndex(index))
                 }
+                SelectObject::BpmChart(mut chart) => {
+                    chart.element = finalize_chart(chart.element, ops)?;
+                    Some(SelectObject::BpmChart(chart))
+                }
+                SelectObject::Slider(mut slider) => {
+                    slider.element = finalize_element(slider.element, ops)?;
+                    Some(SelectObject::Slider(slider))
+                }
                 SelectObject::Bars => Some(SelectObject::Bars),
             })
             .collect();
@@ -694,7 +794,12 @@ impl Assembler<'_> {
         for level in &mut bar.levels {
             *level = level.take().and_then(|number| finalize_number(number, ops));
         }
-        for part in bar.lamps.iter_mut().chain(bar.labels.iter_mut()) {
+        for part in bar
+            .lamps
+            .iter_mut()
+            .chain(bar.player_lamps.iter_mut())
+            .chain(bar.labels.iter_mut())
+        {
             *part = part
                 .take()
                 .and_then(|element| finalize_element(element, ops));
@@ -727,14 +832,32 @@ fn chart_destination(keyframe: Destination, size: &Destination) -> Destination {
 #[derive(Clone, Copy)]
 enum BarPart {
     Lamp,
+    PlayerLamp,
     Label,
 }
 
 impl BarPart {
     fn count(self) -> usize {
         match self {
-            Self::Lamp => BAR_LAMP_KIND_COUNT,
+            Self::Lamp | Self::PlayerLamp => BAR_LAMP_KIND_COUNT,
             Self::Label => BAR_LABEL_KIND_COUNT,
         }
     }
 }
+
+/// beatoraja `SkinBPMGraph.normalizeColorString`처럼 16진수가 아닌 글자를 버리고 앞 6자리를 RGB로 읽는다.
+fn parse_hex_color(text: &str) -> Option<[u8; 3]> {
+    let digits: String = text
+        .chars()
+        .filter(char::is_ascii_hexdigit)
+        .take(HEX_COLOR_DIGITS)
+        .collect();
+    if digits.len() < HEX_COLOR_DIGITS {
+        return None;
+    }
+    let value = u32::from_str_radix(&digits, 16).ok()?;
+    let [_, r, g, b] = value.to_be_bytes();
+    Some([r, g, b])
+}
+
+const HEX_COLOR_DIGITS: usize = 6;

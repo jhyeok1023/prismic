@@ -11,9 +11,11 @@ mod skin_state;
 
 pub use bga::{BgaSource, BgaState, BgaTexture};
 pub use layout::{DrawBatch, NoteLayout, NoteProgress, SpriteBlend, SpriteInstance, SpriteList};
-pub use result_graph::{GaugeHistory, NOTE_CHART_CATEGORY_COUNT, NoteColumn};
+pub use result_graph::{BpmGraph, GaugeHistory, NOTE_CHART_CATEGORY_COUNT, NoteColumn};
 pub use scroll::{GreenNumber, LaneCover, ScrollMap, WHITE_NUMBER_FULL, lane_beats, step_hi_speed};
-pub use select_draw::{BarInfo, BarKind, SelectRenderer, SelectSource, SelectState, StreamedImage};
+pub use select_draw::{
+    BarInfo, BarKind, BarLabels, SelectRenderer, SelectSource, SelectState, StreamedImage,
+};
 pub use skin_draw::{PlayObjects, PlaySource, SkinRenderer};
 pub use skin_parts::SystemFont;
 pub use skin_state::{GaugeScale, RecentJudge, SkinState, gauge_after_dot};

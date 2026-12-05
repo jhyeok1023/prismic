@@ -1,6 +1,6 @@
 use crate::assembler::{
     ImageTable, SYSTEM_IMAGE_BASE, SystemImageMap, SystemImages, Unsupported, append_fonts,
-    finalize_draw_ops, load_font, parse_bar_graph, parse_number, parse_text,
+    finalize_draw_ops, load_font, parse_bar_graph, parse_number, parse_slider, parse_text,
 };
 use crate::condition::OpTable;
 use crate::csv::Line;
@@ -106,7 +106,7 @@ pub struct Slider {
     pub element: Element,
     pub direction: SliderDirection,
     pub range_px: i32,
-    /// 값 번호(beatoraja `RateType`: 4 = 레인 커버, 6 = 곡 진행 등).
+    /// 값 번호(beatoraja `RateType`: 1 = 곡 선택 목록 위치, 4 = 레인 커버, 6 = 곡 진행 등).
     pub value_id: i32,
 }
 
@@ -446,21 +446,7 @@ impl Assembler<'_> {
             self.current_object = None;
             return;
         };
-        let direction = match line.int(11) {
-            1 => SliderDirection::Right,
-            2 => SliderDirection::Down,
-            3 => SliderDirection::Left,
-            _ => SliderDirection::Up,
-        };
-        self.push_object(SkinObject::Slider(Slider {
-            element: Element {
-                source,
-                ..Element::default()
-            },
-            direction,
-            range_px: line.int(12),
-            value_id: line.int(13),
-        }));
+        self.push_object(SkinObject::Slider(parse_slider(line, source)));
     }
 
     /// 열 순서: `#SRC_HIDDEN, (NULL), gr, x, y, w, h, div_x, div_y, cycle, timer, disapear_line, link_lift`.

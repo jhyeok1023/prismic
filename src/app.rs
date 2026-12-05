@@ -304,8 +304,25 @@ impl Menu {
         }
     }
 
+    /// 고른 곡·차트가 `before`에서 바뀌었으면 스킨 타이머·곡별 이미지·미리듣기를 바꾼다.
+    fn on_selection_moved(&mut self, before: (usize, usize)) {
+        let State::Select(select) = &self.state else {
+            return;
+        };
+        if select.position() == before {
+            return;
+        }
+        if let Some(skinned) = self.select_screen.ready() {
+            skinned.on_selection_changed(SystemImagePaths::of_chart(select.chart_entry()));
+        }
+        self.play_preview();
+    }
+
     /// 플레이·결과에서 돌아올 때 곡 선택 화면을 다시 시작한다.
     fn restart_select(&mut self) {
+        if let State::Select(select) = &mut self.state {
+            select.release_song_keys();
+        }
         if let (State::Select(select), Some(skinned)) = (&self.state, self.select_screen.ready()) {
             skinned.start(SystemImagePaths::of_chart(select.chart_entry()));
         }
@@ -845,6 +862,7 @@ impl window::App for App {
                     self.failed = true;
                     return false;
                 }
+                self.tick_select();
             }
             Phase::Loading(loading) if loading.cancel_requested => self.leave_loading(loading, gpu),
             Phase::Loading(mut loading) => match self.update_loading(&mut loading, gpu) {
@@ -979,8 +997,19 @@ impl window::App for App {
     }
 
     fn on_key_up(&mut self, key: Keycode) {
-        if let Phase::Playing(play) = &mut self.phase {
-            play.on_key_up(key);
+        match &mut self.phase {
+            Phase::Playing(play) => play.on_key_up(key),
+            Phase::Menu => {
+                if let Some(Menu {
+                    state: State::Select(select),
+                    ..
+                }) = &mut self.menu
+                    && let Some(forward) = song_key_direction(key)
+                {
+                    select.release_song_key(forward);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1034,23 +1063,42 @@ impl App {
         }
         let before = select.position();
         match key {
-            Keycode::Up => select.move_song(false),
-            Keycode::Down => select.move_song(true),
+            Keycode::Up | Keycode::Down => {
+                select.press_song_key(key == Keycode::Down);
+                select.tick();
+            }
             Keycode::Left => select.move_chart(false),
             Keycode::Right => select.move_chart(true),
             Keycode::Return => {
+                select.release_song_keys();
                 self.start_song();
                 return;
             }
             _ => {}
         }
-        if select.position() == before {
+        menu.on_selection_moved(before);
+    }
+
+    /// 곡 이동 키를 누르고 있으면 곡을 계속 옮긴다.
+    fn tick_select(&mut self) {
+        let Some(menu) = &mut self.menu else {
             return;
-        }
-        if let Some(skinned) = menu.select_screen.ready() {
-            skinned.on_selection_changed(SystemImagePaths::of_chart(select.chart_entry()));
-        }
-        menu.play_preview();
+        };
+        let State::Select(select) = &mut menu.state else {
+            return;
+        };
+        let before = select.position();
+        select.tick();
+        menu.on_selection_moved(before);
+    }
+}
+
+/// 곡 이동 키면 방향(참 = 다음 곡).
+fn song_key_direction(key: Keycode) -> Option<bool> {
+    match key {
+        Keycode::Up => Some(false),
+        Keycode::Down => Some(true),
+        _ => None,
     }
 }
 

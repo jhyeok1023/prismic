@@ -103,6 +103,13 @@ pub struct TimingSegment {
     pub bpm: f64,
 }
 
+/// 스크롤 속도가 바뀌는 시각. 곡 선택 BPM 그래프에 쓴다. STOP 동안은 `bpm`이 0이다.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpeedChange {
+    pub time_ns: i64,
+    pub bpm: f64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StopEvent {
     pub time_ns: i64,

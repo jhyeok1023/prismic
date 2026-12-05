@@ -12,8 +12,8 @@ use prismic_gpu::{ImageRgba8, TextureUploader};
 use prismic_library::{ChartEntry, Difficulty, Song};
 use prismic_record::{BestRecord, BestRecords, ClearLamp};
 use prismic_render::{
-    BarInfo, BarKind, GaugeHistory, NoteColumn, SelectRenderer, SelectSource, SelectState,
-    SpriteList, StreamedImage, SystemFont,
+    BarInfo, BarKind, BarLabels, BpmGraph, GaugeHistory, NoteColumn, SelectRenderer, SelectSource,
+    SelectState, SpriteList, StreamedImage, SystemFont,
 };
 use prismic_skin::{
     BAR_LAMP_NO_PLAY, NoteChartKind, SceneTimes, SelectSkin, SkinError, SkinImage, SkinSettings,
@@ -26,6 +26,12 @@ use crate::result::{BASIS_POINTS_PER_PERCENT, dj_level, rate_basis_points};
 /// 곡마다 바뀌는 시스템 이미지를 이 크기로 늘여 올린다. BMS에서 흔한 원본 크기다.
 const STAGE_FILE_SIZE_PX: [u32; 2] = [640, 480];
 const BANNER_SIZE_PX: [u32; 2] = [300, 80];
+const NANOS_PER_SECOND: i64 = 1_000_000_000;
+const SECONDS_PER_MINUTE: i64 = 60;
+const MINUTES_PER_HOUR: i64 = 60;
+const NANOS_PER_MINUTE: i64 = SECONDS_PER_MINUTE * NANOS_PER_SECOND;
+const HUNDREDTHS: f64 = 100.0;
+const HUNDREDTHS_I32: i32 = 100;
 
 /// beatoraja `SkinProperty`의 번호들.
 /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinProperty.java
@@ -44,8 +50,10 @@ mod property {
     pub const OPTION_DIFFICULTY0: i32 = 150;
     pub const OPTION_DIFFICULTY5: i32 = 155;
     pub const OPTION_7KEYSONG: i32 = 160;
-    /// BPM 변화를 아직 스캔하지 않아 첫 BPM만 안다. BPM 변화 없음으로 보여준다.
+    pub const OPTION_NO_LN: i32 = 172;
+    pub const OPTION_LN: i32 = 173;
     pub const OPTION_NO_BPMCHANGE: i32 = 176;
+    pub const OPTION_BPMCHANGE: i32 = 177;
     pub const OPTION_NO_STAGEFILE: i32 = 190;
     pub const OPTION_STAGEFILE: i32 = 191;
     pub const OPTION_NO_BANNER: i32 = 192;
@@ -57,6 +65,7 @@ mod property {
     pub const OPTION_NO_REPLAYDATA4: i32 = 1202;
 
     pub const NUMBER_SCORE: i32 = 71;
+    pub const NUMBER_TOTALNOTES: i32 = 74;
     pub const NUMBER_MAXCOMBO: i32 = 75;
     pub const NUMBER_MISSCOUNT: i32 = 76;
     pub const NUMBER_PLAYCOUNT: i32 = 77;
@@ -69,9 +78,21 @@ mod property {
     pub const NUMBER_SCORE_RATE_AFTERDOT: i32 = 103;
     /// 110~114 = PGREAT, GREAT, GOOD, BAD, POOR.
     pub const NUMBER_PERFECT: i32 = 110;
+    /// 고른 바 번호 ÷ 바 수(`#SRC_SLIDER` 종류 1).
+    pub const RATE_MUSICSELECT_POSITION: i32 = 1;
     /// 선택한 곡의 최고 EX 점수 ÷ 최대 EX 점수(`#SRC_BARGRAPH` 종류 47).
     pub const RATE_EXSCORE: i32 = 147;
     pub const NUMBER_POOR: i32 = 114;
+    /// 350~353 = 건반 일반, 건반 LN, 스크래치 일반, 스크래치 LN 노트 수.
+    pub const NUMBER_TOTALNOTE_NORMAL: i32 = 350;
+    pub const NUMBER_TOTALNOTE_LN: i32 = 351;
+    pub const NUMBER_TOTALNOTE_SCRATCH: i32 = 352;
+    pub const NUMBER_TOTALNOTE_SCRATCH_LN: i32 = 353;
+    pub const NUMBER_DENSITY_AVERAGE: i32 = 364;
+    pub const NUMBER_DENSITY_AVERAGE_AFTERDOT: i32 = 365;
+    pub const NUMBER_SONGGAUGE_TOTAL: i32 = 368;
+    pub const NUMBER_SONGLENGTH_MINUTE: i32 = 1163;
+    pub const NUMBER_SONGLENGTH_SECOND: i32 = 1164;
 
     pub const STRING_TITLE: i32 = 10;
     pub const STRING_SUBTITLE: i32 = 11;
@@ -460,6 +481,10 @@ pub(crate) struct SelectView<'a> {
     pub full_title: &'a str,
     pub full_artist: &'a str,
     pub best_records: &'a BestRecords,
+    /// 고른 차트의 노트 종류 분포. 고른 차트가 바뀔 때만 다시 채운다.
+    pub note_columns: &'a [NoteColumn],
+    /// `SelectSource::bar_scroll`.
+    pub bar_scroll: f32,
 }
 
 impl SelectView<'_> {
@@ -505,6 +530,7 @@ pub(crate) trait ScreenValues {
             level: None,
             difficulty: 0,
             lamp: BAR_LAMP_NO_PLAY,
+            labels: BarLabels::default(),
         }
     }
     fn selected_bar(&self) -> usize {
@@ -522,9 +548,17 @@ pub(crate) trait ScreenValues {
     fn gauge_history(&self) -> Option<GaugeHistory<'_>> {
         None
     }
-    /// 결과 화면 노트 분포 그래프. 다른 화면은 비어 있다.
+    /// 노트 분포 그래프(곡 선택은 노트 종류만, 결과는 세 종류 모두). 다른 화면은 비어 있다.
     fn note_distribution(&self, _kind: NoteChartKind) -> &[NoteColumn] {
         &[]
+    }
+    /// 곡 선택 BPM 그래프. 다른 화면은 없다.
+    fn bpm_graph(&self) -> Option<BpmGraph<'_>> {
+        None
+    }
+    /// 곡 선택 바 움직임(`SelectSource::bar_scroll`). 다른 화면은 0이다.
+    fn bar_scroll(&self) -> f32 {
+        0.0
     }
 }
 
@@ -568,6 +602,14 @@ impl SelectSource for SourceWithPresence<'_> {
 
     fn note_distribution(&self, kind: NoteChartKind) -> &[NoteColumn] {
         self.values.note_distribution(kind)
+    }
+
+    fn bpm_graph(&self) -> Option<BpmGraph<'_>> {
+        self.values.bpm_graph()
+    }
+
+    fn bar_scroll(&self) -> f32 {
+        self.values.bar_scroll()
     }
 }
 
@@ -616,6 +658,11 @@ impl ScreenValues for SelectView<'_> {
                     .and_then(|chart| self.best_of(chart))
                     .map_or(ClearLamp::NoPlay, |best| best.lamp),
             ),
+            labels: chart.map_or(BarLabels::default(), |chart| BarLabels {
+                charge_note: chart.details.has_long_notes,
+                mine: chart.details.has_mines,
+                random: chart.details.has_random,
+            }),
         }
     }
 
@@ -646,7 +693,11 @@ impl ScreenValues for SelectView<'_> {
             OPTION_DIFFICULTY0..=OPTION_DIFFICULTY5 => {
                 chart.is_some() && id - OPTION_DIFFICULTY0 == difficulty
             }
-            OPTION_7KEYSONG | OPTION_NO_BPMCHANGE => chart.is_some(),
+            OPTION_7KEYSONG => chart.is_some(),
+            OPTION_NO_LN => chart.is_some_and(|chart| !chart.details.has_long_notes),
+            OPTION_LN => chart.is_some_and(|chart| chart.details.has_long_notes),
+            OPTION_NO_BPMCHANGE => chart.is_some_and(|chart| !chart.details.has_bpm_change),
+            OPTION_BPMCHANGE => chart.is_some_and(|chart| chart.details.has_bpm_change),
             OPTION_NO_STAGEFILE => !presence.stage_file,
             OPTION_STAGEFILE => presence.stage_file,
             OPTION_NO_BANNER => !presence.banner,
@@ -663,6 +714,7 @@ impl ScreenValues for SelectView<'_> {
     fn number(&self, id: i32) -> Option<i32> {
         use property::*;
         let chart = self.chart()?;
+        let details = &chart.details;
         let best = self.best_of(chart);
         let best_value = |value: fn(&BestRecord) -> Option<u32>| {
             best.and_then(value)
@@ -690,8 +742,25 @@ impl ScreenValues for SelectView<'_> {
                 i32::try_from(count).ok()
             }
             NUMBER_PLAYLEVEL => chart.play_level.map(i32::from),
-            NUMBER_MAXBPM | NUMBER_MINBPM | NUMBER_MAINBPM => {
-                Some(chart.initial_bpm.round() as i32)
+            NUMBER_MAXBPM => Some(details.max_bpm.round() as i32),
+            NUMBER_MINBPM => Some(details.min_bpm.round() as i32),
+            NUMBER_MAINBPM => Some(details.main_bpm.round() as i32),
+            NUMBER_TOTALNOTES => i32::try_from(details.note_count).ok(),
+            NUMBER_TOTALNOTE_NORMAL => i32::try_from(details.note_counts.key).ok(),
+            NUMBER_TOTALNOTE_LN => i32::try_from(details.note_counts.key_long).ok(),
+            NUMBER_TOTALNOTE_SCRATCH => i32::try_from(details.note_counts.scratch).ok(),
+            NUMBER_TOTALNOTE_SCRATCH_LN => i32::try_from(details.note_counts.scratch_long).ok(),
+            // beatoraja `IntegerPropertyFactory`: 정수부와 소수 둘째 자리까지를 버림으로 나눈다.
+            NUMBER_DENSITY_AVERAGE => Some(details.density_average as i32),
+            NUMBER_DENSITY_AVERAGE_AFTERDOT => {
+                Some((details.density_average * HUNDREDTHS) as i32 % HUNDREDTHS_I32)
+            }
+            NUMBER_SONGGAUGE_TOTAL => Some(details.total as i32),
+            NUMBER_SONGLENGTH_MINUTE => {
+                Some((details.length_ns / NANOS_PER_MINUTE % MINUTES_PER_HOUR) as i32)
+            }
+            NUMBER_SONGLENGTH_SECOND => {
+                Some((details.length_ns / NANOS_PER_SECOND % SECONDS_PER_MINUTE) as i32)
             }
             _ => None,
         }
@@ -701,6 +770,14 @@ impl ScreenValues for SelectView<'_> {
     /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/property/FloatPropertyFactory.java
     fn rate(&self, id: i32) -> f32 {
         use property::*;
+        // beatoraja `BarManager.getSelectedPosition`.
+        if id == RATE_MUSICSELECT_POSITION {
+            return if self.songs.is_empty() {
+                0.0
+            } else {
+                self.song as f32 / self.songs.len() as f32
+            };
+        }
         let Some(best) = self.chart().and_then(|chart| self.best_of(chart)) else {
             return 0.0;
         };
@@ -709,6 +786,28 @@ impl ScreenValues for SelectView<'_> {
             RATE_EXSCORE if max_ex_score > 0 => best.ex_score as f32 / max_ex_score as f32,
             _ => 0.0,
         }
+    }
+
+    fn note_distribution(&self, kind: NoteChartKind) -> &[NoteColumn] {
+        match kind {
+            NoteChartKind::Notes => self.note_columns,
+            NoteChartKind::Judge | NoteChartKind::EarlyLate => &[],
+        }
+    }
+
+    fn bpm_graph(&self) -> Option<BpmGraph<'_>> {
+        let details = &self.chart()?.details;
+        Some(BpmGraph {
+            changes: &details.speed_changes,
+            main_bpm: details.main_bpm,
+            min_bpm: details.min_bpm,
+            max_bpm: details.max_bpm,
+            length_ns: details.length_ns,
+        })
+    }
+
+    fn bar_scroll(&self) -> f32 {
+        self.bar_scroll
     }
 
     fn text(&self, id: i32) -> &str {
@@ -888,6 +987,8 @@ impl Drop for SystemImageLoader {
 
 #[cfg(test)]
 mod tests {
+    use prismic_library::ChartDetails;
+
     use super::*;
 
     const PLAYED: [u8; 32] = [1; 32];
@@ -912,6 +1013,7 @@ mod tests {
                 banner: None,
                 preview: None,
                 sha256,
+                details: ChartDetails::default(),
             }],
         }
     }
@@ -925,6 +1027,8 @@ mod tests {
             full_title: "",
             full_artist: "",
             best_records,
+            note_columns: &[],
+            bar_scroll: 0.0,
         }
     }
 
@@ -966,5 +1070,50 @@ mod tests {
         assert_eq!(unplayed.number(NUMBER_SCORE), None);
         assert_eq!(unplayed.number(NUMBER_PERFECT), Some(0));
         assert_eq!(unplayed.rate(RATE_EXSCORE), 0.0);
+        assert_eq!(unplayed.rate(RATE_MUSICSELECT_POSITION), 0.5);
+    }
+
+    #[test]
+    fn selected_chart_shows_its_details() {
+        use property::*;
+        let mut songs = [song(UNPLAYED)];
+        songs[0].charts[0].details = ChartDetails {
+            note_count: 1234,
+            note_counts: prismic_library::NoteCounts {
+                key: 1000,
+                key_long: 200,
+                scratch: 30,
+                scratch_long: 4,
+                mine: 9,
+            },
+            min_bpm: 99.6,
+            max_bpm: 200.0,
+            main_bpm: 150.0,
+            length_ns: 125_900_000_000,
+            has_long_notes: true,
+            has_mines: true,
+            has_random: false,
+            has_bpm_change: true,
+            total: 300.7,
+            density_average: 9.876,
+            ..ChartDetails::default()
+        };
+        let best_records = BestRecords::new();
+        let view = view(&songs, 0, &best_records);
+        let presence = SystemPresence::default();
+        assert_eq!(view.number(NUMBER_TOTALNOTES), Some(1234));
+        assert_eq!(view.number(NUMBER_TOTALNOTE_SCRATCH_LN), Some(4));
+        assert_eq!(view.number(NUMBER_MINBPM), Some(100));
+        assert_eq!(view.number(NUMBER_MAXBPM), Some(200));
+        assert_eq!(view.number(NUMBER_MAINBPM), Some(150));
+        assert_eq!(view.number(NUMBER_SONGLENGTH_MINUTE), Some(2));
+        assert_eq!(view.number(NUMBER_SONGLENGTH_SECOND), Some(5));
+        assert_eq!(view.number(NUMBER_DENSITY_AVERAGE), Some(9));
+        assert_eq!(view.number(NUMBER_DENSITY_AVERAGE_AFTERDOT), Some(87));
+        assert_eq!(view.number(NUMBER_SONGGAUGE_TOTAL), Some(300));
+        assert!(view.op(OPTION_LN, presence) && !view.op(OPTION_NO_LN, presence));
+        assert!(view.op(OPTION_BPMCHANGE, presence) && !view.op(OPTION_NO_BPMCHANGE, presence));
+        let labels = view.bar(0).labels;
+        assert!(labels.charge_note && labels.mine && !labels.random);
     }
 }

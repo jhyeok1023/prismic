@@ -3083,6 +3083,7 @@ version = "0.1.0"
 dependencies = [
  "log",
  "prismic-bms",
+ "prismic-judge",
 ]
 
 [[package]]

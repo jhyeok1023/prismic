@@ -34,6 +34,14 @@ pub fn judged_note_count(chart: &Chart) -> u32 {
         .sum()
 }
 
+/// 게이지 회복량을 정하는 TOTAL. `#TOTAL`이 없으면 IIDX 식으로 노트 수에서 계산한다.
+pub fn chart_total(chart: &Chart) -> f64 {
+    chart
+        .meta
+        .total
+        .unwrap_or_else(|| default_total(judged_note_count(chart)))
+}
+
 /// IIDX NORMAL 그루브 게이지. 회복량은 `#TOTAL`로 정한다: PGREAT 하나가 `TOTAL ÷ 노트 수`(%)를 올린다.
 /// 노트 수는 `judged_note_count`다.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,10 +53,7 @@ pub struct GrooveGauge {
 impl GrooveGauge {
     pub fn new(chart: &Chart) -> Self {
         let note_count = judged_note_count(chart);
-        let total = chart
-            .meta
-            .total
-            .unwrap_or_else(|| default_total(note_count));
+        let total = chart_total(chart);
         let gain_percent = if note_count == 0 {
             0.0
         } else {

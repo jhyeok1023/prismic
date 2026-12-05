@@ -2,8 +2,9 @@
 //! 값의 정의는 beatoraja `IntegerPropertyFactory`·`RateType`을 따른다.
 //! https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/property/IntegerPropertyFactory.java
 
-use prismic_bms::{Chart, NoteKind};
+use prismic_bms::Chart;
 use prismic_judge::{Judgment, ScoreBoard, judged_note_count};
+use prismic_library::{bpm_range, song_length_ns};
 use prismic_record::BestRecord;
 use prismic_render::{GreenNumber, LaneCover, PlaySource, ScrollMap};
 
@@ -48,19 +49,6 @@ pub(crate) struct PlayInfo {
     best: Option<BestRecord>,
 }
 
-/// 곡 길이. 마지막 노트(CN은 끝)의 차트 시각이고, 노트가 없으면 0이다.
-pub(crate) fn song_length_ns(chart: &Chart) -> i64 {
-    chart
-        .notes
-        .iter()
-        .map(|note| match note.kind {
-            NoteKind::Long { end_time_ns, .. } => end_time_ns,
-            NoteKind::Normal | NoteKind::Mine { .. } => note.time_ns,
-        })
-        .max()
-        .unwrap_or(0)
-}
-
 impl PlayInfo {
     pub(crate) fn new(chart: &Chart, best: Option<BestRecord>) -> Self {
         let meta = &chart.meta;
@@ -69,13 +57,7 @@ impl PlayInfo {
         let subtitle = text(&meta.subtitle);
         let artist = text(&meta.artist);
         let sub_artist = text(&meta.sub_artist);
-        let bpms = chart
-            .timing
-            .iter()
-            .map(|segment| segment.bpm)
-            .filter(|bpm| *bpm > 0.0);
-        let min_bpm = bpms.clone().fold(f64::INFINITY, f64::min);
-        let max_bpm = bpms.fold(0.0, f64::max);
+        let (min_bpm, max_bpm) = bpm_range(chart);
         let song_length_ns = song_length_ns(chart);
         Self {
             full_title: join_nonempty(&title, &subtitle),
@@ -86,16 +68,8 @@ impl PlayInfo {
             artist,
             sub_artist,
             play_level: meta.play_level,
-            min_bpm: if min_bpm.is_finite() {
-                min_bpm
-            } else {
-                meta.initial_bpm
-            },
-            max_bpm: if max_bpm > 0.0 {
-                max_bpm
-            } else {
-                meta.initial_bpm
-            },
+            min_bpm,
+            max_bpm,
             initial_bpm: meta.initial_bpm,
             note_count: judged_note_count(chart),
             song_length_ns,
@@ -339,7 +313,7 @@ fn ratio(value: u32, total: u32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use prismic_bms::{Lane, Note};
+    use prismic_bms::{Lane, Note, NoteKind};
     use prismic_judge::{JudgeEvent, NotePart};
     use prismic_record::ClearLamp;
 

@@ -5,9 +5,20 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use prismic_bms::{ChartMeta, load_chart_header};
+pub use prismic_bms::SpeedChange;
+use prismic_bms::{LibraryChart, load_library_chart};
+
+mod details;
+
+pub use details::{
+    ChartDetails, NOTE_TYPE_COUNT, NOTE_TYPE_KEY, NOTE_TYPE_KEY_LN_BODY, NOTE_TYPE_KEY_LN_END,
+    NOTE_TYPE_MINE, NOTE_TYPE_SCRATCH, NOTE_TYPE_SCRATCH_LN_BODY, NOTE_TYPE_SCRATCH_LN_END,
+    NoteCounts, NoteTypeColumn, bpm_range, note_types_per_second, song_length_ns,
+};
 
 const CHART_EXTENSIONS: [&str; 3] = ["bms", "bme", "bml"];
+/// 목록용 로드의 `#RANDOM` 시드. 고정해서 `#RANDOM` 차트도 실행할 때마다 같은 분기를 보여준다.
+const LIBRARY_RANDOM_SEED: u64 = 0;
 
 /// 차트 하나의 목록 표시용 정보.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +41,7 @@ pub struct ChartEntry {
     pub preview: Option<PathBuf>,
     /// 차트 파일의 SHA-256. 플레이 기록의 키다.
     pub sha256: [u8; 32],
+    pub details: ChartDetails,
 }
 
 /// `#DIFFICULTY` 1~5. 범위 밖이거나 없으면 `Unknown`이다.
@@ -129,7 +141,8 @@ fn is_chart_file(path: &Path) -> bool {
         })
 }
 
-/// 차트 헤더를 하나씩 읽어 목록 정보를 모은다. 읽기 전에 `on_progress`를 부른다.
+/// 차트를 하나씩 전부 읽어 목록 정보를 모은다. 읽기 전에 `on_progress`를 부른다.
+/// `#RANDOM` 차트는 고정 시드로 뽑은 분기 하나의 정보다.
 pub fn scan(paths: &[PathBuf], mut on_progress: impl FnMut(ScanProgress<'_>)) -> ScanResult {
     let mut result = ScanResult::default();
     for (index, path) in paths.iter().enumerate() {
@@ -138,8 +151,8 @@ pub fn scan(paths: &[PathBuf], mut on_progress: impl FnMut(ScanProgress<'_>)) ->
             total: paths.len(),
             path,
         });
-        match load_chart_header(path) {
-            Ok(meta) => result.charts.push(entry_of(path, meta)),
+        match load_library_chart(path, LIBRARY_RANDOM_SEED) {
+            Ok(chart) => result.charts.push(entry_of(path, chart)),
             Err(error) => {
                 log::debug!("{}: {error}", path.display());
                 result.skipped += 1;
@@ -149,7 +162,9 @@ pub fn scan(paths: &[PathBuf], mut on_progress: impl FnMut(ScanProgress<'_>)) ->
     result
 }
 
-fn entry_of(path: &Path, meta: ChartMeta) -> ChartEntry {
+fn entry_of(path: &Path, library: LibraryChart) -> ChartEntry {
+    let details = ChartDetails::of(&library.chart, library.has_random);
+    let meta = library.chart.meta;
     let title = meta
         .title
         .filter(|title| !title.trim().is_empty())
@@ -172,6 +187,7 @@ fn entry_of(path: &Path, meta: ChartMeta) -> ChartEntry {
         banner: meta.banner,
         preview: meta.preview,
         sha256: meta.sha256,
+        details,
     }
 }
 

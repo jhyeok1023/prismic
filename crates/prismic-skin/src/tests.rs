@@ -978,3 +978,64 @@ fn result_skin_reads_numbers_and_rejects_other_types() {
         })
     ));
 }
+
+#[test]
+fn select_note_and_bpm_charts_use_the_chart_size_and_the_dst_y_as_the_bottom_edge() {
+    let skin = TempSkin::new();
+    // LITONE5 select.lr2skin과 같은 줄.
+    let text = format!(
+        "{SELECT_HEADER}#SRC_NOTECHART,0,111,0,0,0,0,0,0,0,0,848,202,0,0,300,1,0,1,,,\n\
+         #DST_NOTECHART,0,0,67,1031,0,0,0,0,255,255,255,1,0,0,0,150,0,2,921,0,\n\
+         #SRC_BPMCHART,848,202,300,2,00ff00,0000ff,ff0000,#ffff00,,7f7f7f,,,,,,,,,,,\n\
+         #DST_BPMCHART,0,0,67,1031,0,0,0,0,255,255,255,1,0,0,0,150,0,2,921,0,\n"
+    );
+    let select = load_select(&skin, &text);
+    let [SelectObject::NoteChart(notes), SelectObject::BpmChart(bpm)] = select.objects.as_slice()
+    else {
+        panic!("unexpected objects {:?}", select.objects);
+    };
+    assert_eq!((notes.kind, notes.delay_ms), (NoteChartKind::Notes, 300));
+    assert!(notes.background_off && notes.no_gap);
+    let frame = notes.element.keyframes[0];
+    assert_eq!((frame.x, frame.y, frame.w, frame.h), (67, 829, 848, 202));
+
+    assert_eq!((bpm.delay_ms, bpm.line_width_px), (300, 2));
+    assert_eq!(bpm.colors[BPM_CHART_COLOR_OTHER], [0xff, 0xff, 0]);
+    // 빈 칸은 beatoraja 기본 색이다.
+    assert_eq!(bpm.colors[BPM_CHART_COLOR_STOP], [0xff, 0, 0xff]);
+    assert_eq!(bpm.colors[BPM_CHART_COLOR_TRANSITION], [0x7f, 0x7f, 0x7f]);
+    let frame = bpm.element.keyframes[0];
+    assert_eq!((frame.x, frame.y, frame.w, frame.h), (67, 829, 848, 202));
+    assert_eq!(bpm.element.source.image, notes.element.source.image);
+}
+
+#[test]
+fn select_slider_and_player_lamps_are_read_and_rival_parts_are_ignored() {
+    let skin = TempSkin::new();
+    skin.write_cim("parts.cim", 200, 200);
+    let text = format!(
+        "{SELECT_HEADER}#IMAGE,.\\LR2files\\Theme\\T\\parts.cim\n\
+         #SRC_SLIDER,0,0,0,0,56,95,1,1,0,0,2,430,1\n\
+         #DST_SLIDER,0,0,1842,281,56,95,2,255,255,255,255\n\
+         #SRC_BAR_MY_LAMP,1,0,0,0,48,46,1,1,0,0\n\
+         #DST_BAR_MY_LAMP,1,0,-7,-7,48,46,0,255,255,255,255\n\
+         #SRC_BAR_RIVAL_LAMP,1,0,0,46,48,46,1,1,0,0\n\
+         #DST_BAR_RIVAL_LAMP,1,0,-7,21,48,46,0,255,255,255,255\n\
+         #SRC_BAR_TROPHY,0,0,0,0,40,40,1,1,0,0\n\
+         #SRC_BAR_GRAPH,0,0,0,0,11,60,11,6,192,0\n"
+    );
+    let select = load_select(&skin, &text);
+    let [SelectObject::Slider(slider)] = select.objects.as_slice() else {
+        panic!("unexpected objects {:?}", select.objects);
+    };
+    assert_eq!(
+        (slider.direction, slider.range_px, slider.value_id),
+        (SliderDirection::Down, 430, 1)
+    );
+    assert_eq!(slider.element.keyframes[0].x, 1842);
+    assert!(select.bar.lamps[1].is_none());
+    assert_eq!(
+        select.bar.player_lamps[1].as_ref().unwrap().keyframes[0].y,
+        -7
+    );
+}

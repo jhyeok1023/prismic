@@ -631,7 +631,7 @@ impl GaugeDraw {
 }
 
 #[derive(Debug, Clone)]
-struct SliderDraw {
+pub(crate) struct SliderDraw {
     animated: Animated,
     direction: SliderDirection,
     range_px: f32,
@@ -639,7 +639,7 @@ struct SliderDraw {
 }
 
 impl SliderDraw {
-    fn new(slider: &Slider, sizes: &[ImageSize]) -> Option<Self> {
+    pub(crate) fn new(slider: &Slider, sizes: &[ImageSize]) -> Option<Self> {
         Some(Self {
             animated: Animated::new(&slider.element, sizes)?,
             direction: slider.direction,
@@ -648,8 +648,12 @@ impl SliderDraw {
         })
     }
 
+    pub(crate) fn value_id(&self) -> i32 {
+        self.value_id
+    }
+
     /// beatoraja `SkinSlider.draw`와 같다. beatoraja는 아래에서 잰 좌표라 위·아래 부호가 반대다.
-    fn draw(&self, clock: &dyn SkinClock, now_ns: i64, rate: f32, out: &mut SpriteList) {
+    pub(crate) fn draw(&self, clock: &dyn SkinClock, now_ns: i64, rate: f32, out: &mut SpriteList) {
         let Some(placement) = self.animated.place(clock, now_ns) else {
             return;
         };

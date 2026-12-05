@@ -4,12 +4,14 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use prismic_library::{ChartEntry, Difficulty, ScanResult, Song};
 use prismic_record::BestRecords;
-use prismic_render::{SpriteBlend, SpriteInstance, SpriteList};
+use prismic_render::{NoteColumn, SpriteBlend, SpriteInstance, SpriteList};
 use prismic_text::TextRenderer;
 
+use crate::result;
 use crate::select_skin::{self, SelectView};
 
 /// 스킨 없이 그리는 화면의 좌표계. 스킨이 있으면 스킨 해상도에 맞게 늘인다.
@@ -42,6 +44,12 @@ const TEXT_DIM: [f32; 4] = [0.4, 0.4, 0.4, 1.0];
 const SELECTION_BAR: [f32; 4] = [1.0, 1.0, 1.0, 0.15];
 /// 고르지 않은 난이도는 이 비율로 어둡게 그린다.
 const UNSELECTED_DIFFICULTY_ALPHA: f32 = 0.35;
+
+/// 곡 바를 누르고 있을 때: 처음 한 칸 움직인 뒤 LOW 동안 기다리고, 그 뒤로는 HIGH마다 한 칸씩 움직인다.
+/// 움직일 때마다 바가 그 시간 동안 이웃 칸에서 미끄러져 온다. beatoraja `Config` 기본값이다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/Config.java
+const SCROLL_DURATION_LOW_MS: i64 = 300;
+const SCROLL_DURATION_HIGH_MS: i64 = 50;
 
 /// 글자 화면(부팅, 스킨 없는 곡 선택, 스킨 없는 로딩)을 그리는 자리.
 #[derive(Clone, Copy)]
@@ -148,6 +156,62 @@ pub(crate) struct Select {
     /// 스킨의 제목+부제, 아티스트+서브 아티스트. 고른 차트가 바뀔 때만 다시 만든다.
     full_title: String,
     full_artist: String,
+    /// 고른 차트의 노트 종류 분포. 고른 차트가 바뀔 때만 다시 채운다.
+    note_columns: Vec<NoteColumn>,
+    /// 누르고 있는 곡 이동 키. 참이면 다음 곡 쪽(아래)이다.
+    held: Option<bool>,
+    scroll: BarScroll,
+    epoch: Instant,
+}
+
+/// beatoraja `BarRenderer.input`의 키보드 곡 바 이동. 시각은 ms다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/select/BarRenderer.java
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct BarScroll {
+    /// 지금 움직임이 끝나는 시각. 움직이지 않으면 `None`.
+    end_ms: Option<i64>,
+    /// 지금 움직임의 길이. 양수면 다음 곡 쪽이다.
+    step_ms: i64,
+    /// 키를 눌러 시작한 움직임이 이어지는 중이다.
+    key_input: bool,
+}
+
+impl BarScroll {
+    /// 한 프레임 진행한다. 움직일 칸 수(+1 = 다음 곡, −1 = 앞 곡, 0)를 돌려준다.
+    pub(crate) fn update(&mut self, now_ms: i64, held_forward: Option<bool>) -> i32 {
+        let mut moves = 0;
+        match held_forward {
+            Some(forward) => {
+                let direction = if forward { 1 } else { -1 };
+                if self.end_ms.is_none() {
+                    self.key_input = true;
+                    moves = direction;
+                    self.end_ms = Some(now_ms + SCROLL_DURATION_LOW_MS);
+                    self.step_ms = direction as i64 * SCROLL_DURATION_LOW_MS;
+                }
+                if self.key_input && self.end_ms.is_some_and(|end_ms| now_ms > end_ms) {
+                    moves = direction;
+                    self.end_ms = Some(now_ms + SCROLL_DURATION_HIGH_MS);
+                    self.step_ms = direction as i64 * SCROLL_DURATION_HIGH_MS;
+                }
+            }
+            None => self.key_input = false,
+        }
+        if !self.key_input && self.end_ms.is_some_and(|end_ms| now_ms > end_ms) {
+            self.end_ms = None;
+        }
+        moves
+    }
+
+    /// `SelectSource::bar_scroll`: 남은 비율에 방향 부호를 붙인 값.
+    pub(crate) fn remaining(&self, now_ms: i64) -> f32 {
+        match self.end_ms {
+            Some(end_ms) if end_ms > now_ms && self.step_ms != 0 => {
+                (end_ms - now_ms) as f32 / self.step_ms as f32
+            }
+            _ => 0.0,
+        }
+    }
 }
 
 impl Select {
@@ -159,6 +223,10 @@ impl Select {
             preferred: Difficulty::Hyper,
             full_title: String::new(),
             full_artist: String::new(),
+            note_columns: Vec::new(),
+            held: None,
+            scroll: BarScroll::default(),
+            epoch: Instant::now(),
         };
         select.pick_preferred_chart();
         select
@@ -198,6 +266,38 @@ impl Select {
             full_title: &self.full_title,
             full_artist: &self.full_artist,
             best_records,
+            note_columns: &self.note_columns,
+            bar_scroll: self.scroll.remaining(self.now_ms()),
+        }
+    }
+
+    fn now_ms(&self) -> i64 {
+        i64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(i64::MAX)
+    }
+
+    /// 곡 이동 키를 눌렀다. 누르고 있는 동안의 이동은 `tick`이 하므로 OS 키 반복은 아무것도 바꾸지 않는다.
+    pub(crate) fn press_song_key(&mut self, forward: bool) {
+        self.held = Some(forward);
+    }
+
+    /// 곡 이동 키를 뗐다.
+    pub(crate) fn release_song_key(&mut self, forward: bool) {
+        if self.held == Some(forward) {
+            self.held = None;
+        }
+    }
+
+    /// 곡 이동 키를 모두 뗀 것으로 본다(장면을 떠날 때).
+    pub(crate) fn release_song_keys(&mut self) {
+        self.held = None;
+        self.scroll = BarScroll::default();
+    }
+
+    /// 누르고 있는 키로 곡을 옮긴다. 매 프레임과 키를 누른 직후에 부른다.
+    pub(crate) fn tick(&mut self) {
+        let moves = self.scroll.update(self.now_ms(), self.held);
+        if moves != 0 {
+            self.move_song(moves > 0);
         }
     }
 
@@ -225,15 +325,25 @@ impl Select {
         };
         self.chart = next;
         self.preferred = song.charts[next].difficulty;
-        self.refresh_full_names();
+        self.refresh_selected_chart();
     }
 
-    fn refresh_full_names(&mut self) {
+    fn refresh_selected_chart(&mut self) {
         let chart = self
             .songs
             .get(self.song)
             .and_then(|song| song.charts.get(self.chart));
         select_skin::write_full_names(chart, &mut self.full_title, &mut self.full_artist);
+        self.note_columns.clear();
+        if let Some(chart) = chart {
+            self.note_columns.extend(
+                chart
+                    .details
+                    .note_types_per_second
+                    .iter()
+                    .map(result::note_column),
+            );
+        }
     }
 
     /// 기억한 난이도와 가장 가까운 차트를 고른다. 같으면 낮은 쪽이다.
@@ -242,7 +352,7 @@ impl Select {
             return;
         };
         self.chart = select_skin::preferred_chart(song, self.preferred);
-        self.refresh_full_names();
+        self.refresh_selected_chart();
     }
 }
 
@@ -470,9 +580,32 @@ mod tests {
                     banner: None,
                     preview: None,
                     sha256: [0; 32],
+                    details: Default::default(),
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn held_song_key_moves_once_then_repeats_after_the_low_duration() {
+        let mut scroll = BarScroll::default();
+        let held = Some(true);
+        assert_eq!(scroll.update(0, held), 1);
+        assert_eq!(scroll.remaining(0), 1.0);
+        assert_eq!(scroll.remaining(150), 0.5);
+        assert_eq!(scroll.update(300, held), 0);
+        assert_eq!(scroll.update(301, held), 1);
+        assert_eq!(scroll.remaining(326), 0.5);
+        assert_eq!(scroll.update(351, held), 0);
+        assert_eq!(scroll.update(352, held), 1);
+        // 떼면 지금 움직임만 마치고 멈춘다.
+        assert_eq!(scroll.update(360, None), 0);
+        assert!(scroll.remaining(360) > 0.0);
+        assert_eq!(scroll.update(500, None), 0);
+        assert_eq!(scroll.remaining(500), 0.0);
+        // 앞 곡 쪽은 음수다.
+        assert_eq!(scroll.update(600, Some(false)), -1);
+        assert_eq!(scroll.remaining(750), -0.5);
     }
 
     #[test]

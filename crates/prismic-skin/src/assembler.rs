@@ -9,7 +9,7 @@ use crate::element::{Destination, Element, Source, parse_source};
 use crate::image::{SkinImage, load_image};
 use crate::lr2font::{LoadedFont, Lr2Font, load_lr2_font};
 use crate::path::PathResolver;
-use crate::play::NumberAlign;
+use crate::play::{NumberAlign, Slider, SliderDirection};
 use crate::select::{
     BarGraph, BarGraphDirection, NumberElement, NumberPadding, SystemImage, SystemImageSlot,
     TextAlign, TextElement, Track,
@@ -398,6 +398,25 @@ pub(crate) fn parse_text(line: &Line, text_id: i32) -> TextElement {
             _ => TextAlign::Left,
         },
         track: Track::default(),
+    }
+}
+
+/// 열 순서: `#SRC_SLIDER, (NULL), gr, x, y, w, h, div_x, div_y, cycle, timer, muki, range, type`.
+pub(crate) fn parse_slider(line: &Line, source: Source) -> Slider {
+    let direction = match line.int(11) {
+        1 => SliderDirection::Right,
+        2 => SliderDirection::Down,
+        3 => SliderDirection::Left,
+        _ => SliderDirection::Up,
+    };
+    Slider {
+        element: Element {
+            source,
+            ..Element::default()
+        },
+        direction,
+        range_px: line.int(12),
+        value_id: line.int(13),
     }
 }
 
