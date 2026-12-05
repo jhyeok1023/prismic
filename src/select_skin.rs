@@ -10,6 +10,7 @@ use prismic_bga::{BgaImage, FrameUpdate, VideoFrames};
 use prismic_config::ScreenSkin;
 use prismic_gpu::{ImageRgba8, TextureUploader};
 use prismic_library::{ChartEntry, Difficulty, Song};
+use prismic_record::{BestRecord, BestRecords, ClearLamp};
 use prismic_render::{
     BarInfo, BarKind, SelectRenderer, SelectSource, SelectState, SpriteList, StreamedImage,
     SystemFont,
@@ -19,6 +20,8 @@ use prismic_skin::{
     SystemOps, load_decide_skin, load_result_skin, load_select_skin,
 };
 use prismic_text::TextRenderer;
+
+use crate::result::{BASIS_POINTS_PER_PERCENT, dj_level, rate_basis_points};
 
 /// 곡마다 바뀌는 시스템 이미지를 이 크기로 늘여 올린다. BMS에서 흔한 원본 크기다.
 const STAGE_FILE_SIZE_PX: [u32; 2] = [640, 480];
@@ -31,6 +34,12 @@ mod property {
     pub const OPTION_SONGBAR: i32 = 2;
     pub const OPTION_PLAYABLEBAR: i32 = 5;
     pub const OPTION_SELECT_BAR_NOT_PLAYED: i32 = 100;
+    pub const OPTION_SELECT_BAR_FAILED: i32 = 101;
+    pub const OPTION_SELECT_BAR_NORMAL_CLEARED: i32 = 103;
+    pub const OPTION_SELECT_BAR_FULL_COMBO_CLEARED: i32 = 105;
+    /// 200~207 = 고른 차트 최고 점수의 AAA~F.
+    pub const OPTION_1P_AAA: i32 = 200;
+    pub const OPTION_1P_F: i32 = 207;
     /// 150 = 난이도 없음(0 또는 범위 밖), 151~155 = BEGINNER~INSANE.
     pub const OPTION_DIFFICULTY0: i32 = 150;
     pub const OPTION_DIFFICULTY5: i32 = 155;
@@ -47,10 +56,20 @@ mod property {
     pub const OPTION_NO_REPLAYDATA3: i32 = 1199;
     pub const OPTION_NO_REPLAYDATA4: i32 = 1202;
 
+    pub const NUMBER_SCORE: i32 = 71;
+    pub const NUMBER_MAXCOMBO: i32 = 75;
+    pub const NUMBER_MISSCOUNT: i32 = 76;
+    pub const NUMBER_PLAYCOUNT: i32 = 77;
+    pub const NUMBER_CLEARCOUNT: i32 = 78;
     pub const NUMBER_MAXBPM: i32 = 90;
     pub const NUMBER_MINBPM: i32 = 91;
     pub const NUMBER_MAINBPM: i32 = 92;
     pub const NUMBER_PLAYLEVEL: i32 = 96;
+    pub const NUMBER_SCORE_RATE: i32 = 102;
+    pub const NUMBER_SCORE_RATE_AFTERDOT: i32 = 103;
+    /// 110~114 = PGREAT, GREAT, GOOD, BAD, POOR.
+    pub const NUMBER_PERFECT: i32 = 110;
+    pub const NUMBER_POOR: i32 = 114;
 
     pub const STRING_TITLE: i32 = 10;
     pub const STRING_SUBTITLE: i32 = 11;
@@ -408,11 +427,36 @@ pub(crate) struct SelectView<'a> {
     /// 제목과 부제를 이은 것. 매 프레임 만들지 않도록 곡을 고를 때 만든다.
     pub full_title: &'a str,
     pub full_artist: &'a str,
+    pub best_records: &'a BestRecords,
 }
 
 impl SelectView<'_> {
     fn chart(&self) -> Option<&ChartEntry> {
         self.songs.get(self.song)?.charts.get(self.chart)
+    }
+
+    fn best_of(&self, chart: &ChartEntry) -> Option<&BestRecord> {
+        self.best_records.get(&chart.sha256)
+    }
+
+    fn selected_best(&self) -> Option<&BestRecord> {
+        self.best_of(self.chart()?)
+    }
+
+    fn selected_lamp(&self) -> ClearLamp {
+        self.selected_best()
+            .map_or(ClearLamp::NoPlay, |best| best.lamp)
+    }
+}
+
+/// `#SRC_BAR_LAMP` 번호. beatoraja `LR2SelectSkinLoader.lampg`가 LR2 번호 3을 NORMAL, 6을 FULL COMBO에 쓴다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2SelectSkinLoader.java
+fn bar_lamp(lamp: ClearLamp) -> usize {
+    match lamp {
+        ClearLamp::NoPlay => BAR_LAMP_NO_PLAY,
+        ClearLamp::Failed => 1,
+        ClearLamp::Clear => 3,
+        ClearLamp::FullCombo => 6,
     }
 }
 
@@ -511,7 +555,11 @@ impl ScreenValues for SelectView<'_> {
             title: &song.title,
             level: chart.and_then(|chart| chart.play_level).map(i32::from),
             difficulty: chart.map_or(0, |chart| difficulty_number(chart.difficulty)),
-            lamp: BAR_LAMP_NO_PLAY,
+            lamp: bar_lamp(
+                chart
+                    .and_then(|chart| self.best_of(chart))
+                    .map_or(ClearLamp::NoPlay, |best| best.lamp),
+            ),
         }
     }
 
@@ -524,7 +572,20 @@ impl ScreenValues for SelectView<'_> {
         let chart = self.chart();
         let difficulty = chart.map_or(0, |chart| difficulty_number(chart.difficulty)) as i32;
         match id {
-            OPTION_SONGBAR | OPTION_PLAYABLEBAR | OPTION_SELECT_BAR_NOT_PLAYED => chart.is_some(),
+            OPTION_SONGBAR | OPTION_PLAYABLEBAR => chart.is_some(),
+            OPTION_SELECT_BAR_NOT_PLAYED => {
+                chart.is_some() && self.selected_lamp() == ClearLamp::NoPlay
+            }
+            OPTION_SELECT_BAR_FAILED => self.selected_lamp() == ClearLamp::Failed,
+            OPTION_SELECT_BAR_NORMAL_CLEARED => self.selected_lamp() == ClearLamp::Clear,
+            OPTION_SELECT_BAR_FULL_COMBO_CLEARED => self.selected_lamp() == ClearLamp::FullCombo,
+            // beatoraja는 기록이 없으면 노트 수를 0으로 보고 어느 랭크 op도 켜지 않는다(`ScoreDataProperty.update`).
+            OPTION_1P_AAA..=OPTION_1P_F => self
+                .selected_best()
+                .filter(|best| best.note_count > 0)
+                .is_some_and(|best| {
+                    id - OPTION_1P_AAA == dj_level(best.ex_score, best.note_count * 2)
+                }),
             OPTION_FOLDERBAR => false,
             OPTION_DIFFICULTY0..=OPTION_DIFFICULTY5 => {
                 chart.is_some() && id - OPTION_DIFFICULTY0 == difficulty
@@ -546,7 +607,32 @@ impl ScreenValues for SelectView<'_> {
     fn number(&self, id: i32) -> Option<i32> {
         use property::*;
         let chart = self.chart()?;
+        let best = self.best_of(chart);
+        let best_value = |value: fn(&BestRecord) -> Option<u32>| {
+            best.and_then(value)
+                .and_then(|value| i32::try_from(value).ok())
+        };
+        let rate_basis_points =
+            |best: &BestRecord| rate_basis_points(best.ex_score, best.note_count * 2);
         match id {
+            NUMBER_SCORE => best_value(|best| Some(best.ex_score)),
+            NUMBER_MAXCOMBO => best_value(|best| Some(best.max_combo)),
+            NUMBER_MISSCOUNT => best_value(|best| best.miss_count),
+            NUMBER_PLAYCOUNT => best_value(|best| Some(best.play_count)),
+            NUMBER_CLEARCOUNT => best_value(|best| Some(best.clear_count)),
+            NUMBER_SCORE_RATE => {
+                best.map(|best| (rate_basis_points(best) / BASIS_POINTS_PER_PERCENT) as i32)
+            }
+            NUMBER_SCORE_RATE_AFTERDOT => {
+                best.map(|best| (rate_basis_points(best) % BASIS_POINTS_PER_PERCENT) as i32)
+            }
+            // beatoraja는 기록이 없어도 판정 수를 0으로 그린다(`MainState.getJudgeCount`).
+            NUMBER_PERFECT..=NUMBER_POOR => {
+                let count = best.map_or(0, |best| {
+                    best.ex_score_counts[(id - NUMBER_PERFECT) as usize]
+                });
+                i32::try_from(count).ok()
+            }
             NUMBER_PLAYLEVEL => chart.play_level.map(i32::from),
             NUMBER_MAXBPM | NUMBER_MINBPM | NUMBER_MAINBPM => {
                 Some(chart.initial_bpm.round() as i32)
@@ -726,5 +812,85 @@ impl Drop for SystemImageLoader {
         {
             log::error!("select image thread panicked");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PLAYED: [u8; 32] = [1; 32];
+    const UNPLAYED: [u8; 32] = [2; 32];
+
+    fn song(sha256: [u8; 32]) -> Song {
+        Song {
+            folder: PathBuf::new(),
+            title: String::new(),
+            artist: None,
+            charts: vec![ChartEntry {
+                path: PathBuf::new(),
+                title: String::new(),
+                subtitle: None,
+                artist: None,
+                sub_artist: None,
+                genre: None,
+                play_level: None,
+                difficulty: Difficulty::Hyper,
+                initial_bpm: 120.0,
+                stage_file: None,
+                banner: None,
+                sha256,
+            }],
+        }
+    }
+
+    fn view<'a>(songs: &'a [Song], song: usize, best_records: &'a BestRecords) -> SelectView<'a> {
+        SelectView {
+            songs,
+            song,
+            chart: 0,
+            preferred: Difficulty::Hyper,
+            full_title: "",
+            full_artist: "",
+            best_records,
+        }
+    }
+
+    #[test]
+    fn selected_chart_shows_its_best_record() {
+        use property::*;
+        let songs = [song(PLAYED), song(UNPLAYED)];
+        let best_records = BestRecords::from([(
+            PLAYED,
+            BestRecord {
+                lamp: ClearLamp::FullCombo,
+                ex_score: 15,
+                ex_score_counts: [7, 1, 2, 0, 0, 3],
+                max_combo: 10,
+                note_count: 10,
+                miss_count: Some(3),
+                play_count: 4,
+                clear_count: 2,
+            },
+        )]);
+        let presence = SystemPresence::default();
+
+        let played = view(&songs, 0, &best_records);
+        assert_eq!(played.bar(0).lamp, 6);
+        assert_eq!(played.bar(1).lamp, BAR_LAMP_NO_PLAY);
+        assert!(played.op(OPTION_SELECT_BAR_FULL_COMBO_CLEARED, presence));
+        assert!(!played.op(OPTION_SELECT_BAR_NOT_PLAYED, presence));
+        assert!(played.op(OPTION_1P_AAA + 2, presence));
+        assert_eq!(played.number(NUMBER_SCORE), Some(15));
+        assert_eq!(played.number(NUMBER_SCORE_RATE), Some(75));
+        assert_eq!(played.number(NUMBER_MISSCOUNT), Some(3));
+        assert_eq!(played.number(NUMBER_PLAYCOUNT), Some(4));
+        assert_eq!(played.number(NUMBER_PERFECT + 2), Some(2));
+
+        let unplayed = view(&songs, 1, &best_records);
+        assert!(unplayed.op(OPTION_SELECT_BAR_NOT_PLAYED, presence));
+        assert!(!(OPTION_1P_AAA..=OPTION_1P_F).any(|id| unplayed.op(id, presence)));
+        assert_eq!(unplayed.number(NUMBER_SCORE), None);
+        assert_eq!(unplayed.number(NUMBER_PERFECT), Some(0));
     }
 }

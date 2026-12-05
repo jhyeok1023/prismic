@@ -1,10 +1,14 @@
 //! 플레이 결과. 결과 화면 스킨에 보여줄 값을 만든다.
 
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use prismic_bms::{Chart, NoteKind};
 use prismic_judge::{GrooveGauge, Judgment, ScoreBoard, judged_note_count};
 use prismic_library::Difficulty;
+use prismic_record::{
+    BestRecord, ChartSha256, ClearLamp, JUDGMENT_KIND_COUNT, JudgmentCounts, PlayRecord,
+};
 use prismic_skin::SystemOps;
 
 use crate::select_skin::{ScreenValues, SystemImagePaths, SystemPresence, difficulty_number};
@@ -27,6 +31,17 @@ mod property {
     pub const OPTION_RESULT_AAA_1P: i32 = 300;
     pub const OPTION_RESULT_F_1P: i32 = 307;
     /// 340~347 = 지금까지 친 노트 기준 AAA~F. 결과 화면에서는 이번 점수와 같다.
+    /// 320~327 = 이전 최고 점수의 AAA~F.
+    pub const OPTION_BEST_AAA_1P: i32 = 320;
+    pub const OPTION_BEST_F_1P: i32 = 327;
+    pub const OPTION_UPDATE_SCORE: i32 = 330;
+    pub const OPTION_UPDATE_MAXCOMBO: i32 = 331;
+    pub const OPTION_UPDATE_MISSCOUNT: i32 = 332;
+    pub const OPTION_UPDATE_SCORERANK: i32 = 335;
+    pub const OPTION_DRAW_SCORE: i32 = 1330;
+    pub const OPTION_DRAW_MAXCOMBO: i32 = 1331;
+    pub const OPTION_DRAW_MISSCOUNT: i32 = 1332;
+    pub const OPTION_DRAW_SCORERANK: i32 = 1335;
     pub const OPTION_NOW_AAA_1P: i32 = 340;
     pub const OPTION_NOW_F_1P: i32 = 347;
     pub const OPTION_NO_REPLAYDATA2: i32 = 1196;
@@ -42,6 +57,17 @@ mod property {
     pub const NUMBER_SCORE_RATE: i32 = 102;
     pub const NUMBER_SCORE_RATE_AFTERDOT: i32 = 103;
     pub const NUMBER_TOTALNOTES2: i32 = 106;
+    pub const NUMBER_HIGHSCORE: i32 = 150;
+    pub const NUMBER_DIFF_HIGHSCORE: i32 = 152;
+    pub const NUMBER_DIFF_NEXTRANK: i32 = 154;
+    pub const NUMBER_HIGHSCORE2: i32 = 170;
+    pub const NUMBER_DIFF_HIGHSCORE2: i32 = 172;
+    pub const NUMBER_TARGET_MAXCOMBO: i32 = 173;
+    pub const NUMBER_DIFF_MAXCOMBO: i32 = 175;
+    pub const NUMBER_TARGET_MISSCOUNT: i32 = 176;
+    pub const NUMBER_DIFF_MISSCOUNT: i32 = 178;
+    pub const NUMBER_BEST_RATE: i32 = 183;
+    pub const NUMBER_BEST_RATE_AFTERDOT: i32 = 184;
     pub const NUMBER_GROOVEGAUGE: i32 = 107;
     /// 110~114 = PGREAT, GREAT, GOOD, BAD, POOR.
     pub const NUMBER_PERFECT: i32 = 110;
@@ -91,7 +117,7 @@ const SKIN_JUDGMENT_ORDER: [Judgment; Judgment::COUNT] = [
 /// DJ LEVEL 단계 수. 0 = AAA … 7 = F.
 const DJ_LEVEL_COUNT: i32 = 8;
 const RATE_BASIS_POINTS: u64 = 10_000;
-const BASIS_POINTS_PER_PERCENT: u64 = 100;
+pub(crate) const BASIS_POINTS_PER_PERCENT: u64 = 100;
 const GAUGE_TENTHS_PER_PERCENT: f64 = 10.0;
 
 /// 곡 하나의 플레이 결과.
@@ -114,6 +140,13 @@ pub(crate) struct PlayResult {
     difficulty: Difficulty,
     stage_file: Option<PathBuf>,
     banner: Option<PathBuf>,
+    chart_sha256: ChartSha256,
+    random_seed: u64,
+    aborted: bool,
+    lamp: ClearLamp,
+    played_at_unix_ms: i64,
+    /// 이 플레이를 더하기 전의 최고 기록. 기록이 없으면 `None`이다.
+    previous_best: Option<BestRecord>,
 }
 
 impl PlayResult {
@@ -130,11 +163,19 @@ impl PlayResult {
         let subtitle = text(&meta.subtitle);
         let artist = text(&meta.artist);
         let sub_artist = text(&meta.sub_artist);
+        let gauge_cleared = gauge.is_clear();
+        let mut counts = [0; JUDGMENT_KIND_COUNT];
+        for judgment in SKIN_JUDGMENT_ORDER {
+            counts[judgment.index()] = score.count(judgment);
+        }
+        let played_at_unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as i64);
         Self {
             score: *score,
             note_count: judged_note_count(chart),
             gauge_percent: gauge.value_percent(),
-            clear: !aborted && gauge.is_clear(),
+            clear: !aborted && gauge_cleared,
             has_long_notes: chart
                 .notes
                 .iter()
@@ -150,7 +191,65 @@ impl PlayResult {
             difficulty: Difficulty::from_bms(meta.difficulty),
             stage_file: meta.stage_file.clone(),
             banner: meta.banner.clone(),
+            chart_sha256: meta.sha256,
+            random_seed: chart.random_seed,
+            aborted,
+            lamp: ClearLamp::of_play(aborted, gauge_cleared, &counts),
+            played_at_unix_ms,
+            previous_best: None,
         }
+    }
+
+    pub(crate) fn chart_sha256(&self) -> &ChartSha256 {
+        &self.chart_sha256
+    }
+
+    pub(crate) fn set_previous_best(&mut self, previous_best: Option<BestRecord>) {
+        self.previous_best = previous_best;
+    }
+
+    pub(crate) fn record(&self) -> PlayRecord {
+        let mut judgments = JudgmentCounts::default();
+        for judgment in SKIN_JUDGMENT_ORDER {
+            let index = judgment.index();
+            judgments.total[index] = self.score.count(judgment);
+            judgments.early[index] = self.score.early_count(judgment);
+            judgments.late[index] = self.score.late_count(judgment);
+        }
+        PlayRecord {
+            chart_sha256: self.chart_sha256,
+            played_at_unix_ms: self.played_at_unix_ms,
+            random_seed: self.random_seed,
+            lamp: self.lamp,
+            aborted: self.aborted,
+            ex_score: self.score.ex_score(),
+            max_combo: self.score.max_combo(),
+            miss_count: self.miss_count(),
+            note_count: self.note_count,
+            judgments,
+            gauge_percent: self.gauge_percent,
+        }
+    }
+
+    /// beatoraja `ScoreData.minbp`처럼 BAD, POOR, 空POOR를 더한다.
+    /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/ScoreData.java
+    fn miss_count(&self) -> u32 {
+        self.score.count(Judgment::Bad)
+            + self.score.count(Judgment::Poor)
+            + self.score.count(Judgment::EmptyPoor)
+    }
+
+    /// 기록이 없으면 beatoraja `MusicResult`의 빈 `ScoreData`처럼 0점, 0콤보로 본다.
+    fn previous_ex_score(&self) -> u32 {
+        self.previous_best.map_or(0, |best| best.ex_score)
+    }
+
+    fn previous_max_combo(&self) -> u32 {
+        self.previous_best.map_or(0, |best| best.max_combo)
+    }
+
+    fn previous_miss_count(&self) -> Option<u32> {
+        self.previous_best.and_then(|best| best.miss_count)
     }
 
     pub(crate) fn is_clear(&self) -> bool {
@@ -192,13 +291,8 @@ impl PlayResult {
             .sum()
     }
 
-    /// 점수율(EX 점수 ÷ 최대 EX 점수)의 1/10000 단위, 버림.
     fn rate_basis_points(&self) -> u64 {
-        let max = u64::from(self.max_ex_score());
-        if max == 0 {
-            return 0;
-        }
-        u64::from(self.score.ex_score()) * RATE_BASIS_POINTS / max
+        rate_basis_points(self.score.ex_score(), self.max_ex_score())
     }
 
     /// beatoraja는 0보다 크고 0.1 미만이면 소수점 아래를 1로 보여준다(0.0%로 보이지 않게).
@@ -214,12 +308,38 @@ impl PlayResult {
     }
 }
 
+fn signed(value: i64) -> Option<i32> {
+    i32::try_from(value).ok()
+}
+
 fn join_nonempty(first: &str, second: &str) -> String {
     match (first.is_empty(), second.is_empty()) {
         (_, true) => first.to_owned(),
         (true, false) => second.to_owned(),
         (false, false) => format!("{first} {second}"),
     }
+}
+
+/// 점수율(EX 점수 ÷ 최대 EX 점수)의 1/10000 단위, 버림.
+pub(crate) fn rate_basis_points(ex_score: u32, max_ex_score: u32) -> u64 {
+    let max = u64::from(max_ex_score);
+    if max == 0 {
+        return 0;
+    }
+    u64::from(ex_score) * RATE_BASIS_POINTS / max
+}
+
+/// 다음 DJ LEVEL까지 남은 EX 점수. AAA면 최대 EX 점수까지 남은 점수다(beatoraja `ScoreDataProperty.nextrank`).
+/// beatoraja는 1/9 단위 경계를 모두 보지만 IIDX에는 1/9 경계(F→E 사이)가 없으므로 DJ LEVEL 경계만 본다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/ScoreDataProperty.java
+fn points_to_next_dj_level(ex_score: u32, max_ex_score: u32) -> i64 {
+    let level = dj_level(ex_score, max_ex_score);
+    let max = i64::from(max_ex_score);
+    if level == 0 {
+        return max - i64::from(ex_score);
+    }
+    let next_ninths = i64::from(9 - level);
+    (max * next_ninths + 8) / 9 - i64::from(ex_score)
 }
 
 /// IIDX DJ LEVEL: 0 = AAA … 7 = F. AAA는 최대 EX 점수의 8/9 이상, AA는 7/9 이상 … E는 2/9 이상, 그 아래는 F다.
@@ -232,7 +352,7 @@ pub(crate) fn dj_level(ex_score: u32, max_ex_score: u32) -> i32 {
         .unwrap_or(DJ_LEVEL_COUNT - 1)
 }
 
-/// 이전 기록이 없으므로 기록 비교(갱신, 이전 랭크, 타깃)는 모르는 op·숫자로 두어 그리지 않는다.
+/// 이전 기록은 이 플레이를 더하기 전의 최고 기록이다. 타깃(라이벌) 점수는 없으므로 그 op·숫자는 그리지 않는다.
 impl ScreenValues for PlayResult {
     fn op(&self, id: i32, presence: SystemPresence) -> bool {
         use property::*;
@@ -250,6 +370,23 @@ impl ScreenValues for PlayResult {
             OPTION_STAGEFILE => presence.stage_file,
             OPTION_RESULT_AAA_1P..=OPTION_RESULT_F_1P => id - OPTION_RESULT_AAA_1P == rank,
             OPTION_NOW_AAA_1P..=OPTION_NOW_F_1P => id - OPTION_NOW_AAA_1P == rank,
+            OPTION_BEST_AAA_1P..=OPTION_BEST_F_1P => {
+                id - OPTION_BEST_AAA_1P == dj_level(self.previous_ex_score(), self.max_ex_score())
+            }
+            // 분모가 같으므로 점수율 비교(beatoraja `update_scorerank`)는 EX 점수 비교와 같다.
+            OPTION_UPDATE_SCORE | OPTION_UPDATE_SCORERANK => {
+                self.score.ex_score() > self.previous_ex_score()
+            }
+            OPTION_DRAW_SCORE | OPTION_DRAW_SCORERANK => {
+                self.score.ex_score() == self.previous_ex_score()
+            }
+            OPTION_UPDATE_MAXCOMBO => self.score.max_combo() > self.previous_max_combo(),
+            OPTION_DRAW_MAXCOMBO => self.score.max_combo() == self.previous_max_combo(),
+            // beatoraja는 기록이 없으면 이전 미스 카운트를 `Integer.MAX_VALUE`로 둔다.
+            OPTION_UPDATE_MISSCOUNT => self
+                .previous_miss_count()
+                .is_none_or(|previous| self.miss_count() < previous),
+            OPTION_DRAW_MISSCOUNT => self.previous_miss_count() == Some(self.miss_count()),
             OPTION_NO_REPLAYDATA
             | OPTION_NO_REPLAYDATA2
             | OPTION_NO_REPLAYDATA3
@@ -265,19 +402,44 @@ impl ScreenValues for PlayResult {
         let value = match id {
             NUMBER_SCORE => self.score.ex_score(),
             NUMBER_MAXCOMBO => self.score.max_combo(),
-            // beatoraja `ScoreData.minbp`처럼 BAD, POOR, 空POOR를 더한다.
-            // https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/ScoreData.java
-            NUMBER_MISSCOUNT => {
-                self.score.count(Judgment::Bad)
-                    + self.score.count(Judgment::Poor)
-                    + self.score.count(Judgment::EmptyPoor)
-            }
+            NUMBER_MISSCOUNT => self.miss_count(),
             NUMBER_PLAYLEVEL => u32::from(self.play_level?),
             NUMBER_SCORE_RATE => (self.rate_basis_points() / BASIS_POINTS_PER_PERCENT) as u32,
             NUMBER_SCORE_RATE_AFTERDOT => {
                 (self.rate_basis_points() % BASIS_POINTS_PER_PERCENT) as u32
             }
             NUMBER_TOTALNOTES2 => self.note_count,
+            NUMBER_HIGHSCORE | NUMBER_HIGHSCORE2 => self.previous_ex_score(),
+            NUMBER_DIFF_HIGHSCORE | NUMBER_DIFF_HIGHSCORE2 => {
+                return signed(
+                    i64::from(self.score.ex_score()) - i64::from(self.previous_ex_score()),
+                );
+            }
+            NUMBER_DIFF_NEXTRANK => {
+                return signed(points_to_next_dj_level(
+                    self.score.ex_score(),
+                    self.max_ex_score(),
+                ));
+            }
+            // beatoraja는 이전 콤보가 0이면 이전 콤보와 차이를 그리지 않는다(`createTargetMaxComboProperty`).
+            NUMBER_TARGET_MAXCOMBO => Some(self.previous_max_combo()).filter(|&combo| combo > 0)?,
+            NUMBER_DIFF_MAXCOMBO => {
+                let previous = Some(self.previous_max_combo()).filter(|&combo| combo > 0)?;
+                return signed(i64::from(self.score.max_combo()) - i64::from(previous));
+            }
+            NUMBER_TARGET_MISSCOUNT => self.previous_miss_count()?,
+            NUMBER_DIFF_MISSCOUNT => {
+                let previous = self.previous_miss_count()?;
+                return signed(i64::from(self.miss_count()) - i64::from(previous));
+            }
+            NUMBER_BEST_RATE => {
+                (rate_basis_points(self.previous_ex_score(), self.max_ex_score())
+                    / BASIS_POINTS_PER_PERCENT) as u32
+            }
+            NUMBER_BEST_RATE_AFTERDOT => {
+                (rate_basis_points(self.previous_ex_score(), self.max_ex_score())
+                    % BASIS_POINTS_PER_PERCENT) as u32
+            }
             NUMBER_GROOVEGAUGE => return Some(self.gauge_percent as i32),
             NUMBER_GROOVEGAUGE_AFTERDOT => return Some(self.gauge_after_dot()),
             NUMBER_PERFECT..=NUMBER_POOR => {
@@ -381,7 +543,8 @@ mod tests {
         assert_eq!(result.number(property::NUMBER_TOTALEARLY), Some(1));
         assert_eq!(result.number(property::NUMBER_TOTALLATE), Some(2));
         assert_eq!(result.number(property::NUMBER_PLAYLEVEL), Some(12));
-        assert_eq!(result.number(170), None);
+        assert_eq!(result.number(property::NUMBER_HIGHSCORE2), Some(0));
+        assert_eq!(result.number(property::NUMBER_TARGET_MISSCOUNT), None);
         assert_eq!(result.text(property::STRING_FULLTITLE), "Song [A]");
 
         let presence = SystemPresence::default();
@@ -411,5 +574,67 @@ mod tests {
         assert!(finished.op(property::OPTION_RESULT_CLEAR, presence));
         let aborted = PlayResult::new(&chart, &ScoreBoard::default(), &gauge, true);
         assert!(aborted.op(property::OPTION_RESULT_FAIL, presence));
+    }
+
+    #[test]
+    fn previous_best_drives_update_ops_and_differences() {
+        let chart = chart_with_notes(&[NoteKind::Normal; 9]);
+        let mut score = ScoreBoard::default();
+        for _ in 0..8 {
+            apply(&mut score, Judgment::PGreat, 0);
+        }
+        apply(&mut score, Judgment::Bad, 10);
+        let gauge = GrooveGauge::new(&chart);
+        let mut result = PlayResult::new(&chart, &score, &gauge, false);
+        let presence = SystemPresence::default();
+        assert!(result.op(property::OPTION_UPDATE_MISSCOUNT, presence));
+        assert!(result.op(property::OPTION_BEST_F_1P, presence));
+
+        result.set_previous_best(Some(BestRecord {
+            lamp: ClearLamp::Clear,
+            ex_score: 16,
+            ex_score_counts: [8, 0, 0, 1, 0, 0],
+            max_combo: 9,
+            note_count: 9,
+            miss_count: Some(0),
+            play_count: 3,
+            clear_count: 1,
+        }));
+        assert!(result.op(property::OPTION_DRAW_SCORE, presence));
+        assert!(!result.op(property::OPTION_UPDATE_SCORE, presence));
+        assert!(!result.op(property::OPTION_UPDATE_MAXCOMBO, presence));
+        assert!(!result.op(property::OPTION_UPDATE_MISSCOUNT, presence));
+        assert!(result.op(property::OPTION_BEST_AAA_1P, presence));
+        assert_eq!(result.number(property::NUMBER_HIGHSCORE), Some(16));
+        assert_eq!(result.number(property::NUMBER_DIFF_HIGHSCORE), Some(0));
+        assert_eq!(result.number(property::NUMBER_DIFF_MAXCOMBO), Some(-1));
+        assert_eq!(result.number(property::NUMBER_DIFF_MISSCOUNT), Some(1));
+        assert_eq!(result.number(property::NUMBER_BEST_RATE), Some(88));
+        assert_eq!(result.number(property::NUMBER_BEST_RATE_AFTERDOT), Some(88));
+    }
+
+    #[test]
+    fn next_dj_level_uses_iidx_boundaries() {
+        assert_eq!(points_to_next_dj_level(0, 1800), 400);
+        assert_eq!(points_to_next_dj_level(400, 1800), 200);
+        assert_eq!(points_to_next_dj_level(1599, 1800), 1);
+        assert_eq!(points_to_next_dj_level(1600, 1800), 200);
+        assert_eq!(points_to_next_dj_level(0, 10), 3);
+    }
+
+    #[test]
+    fn record_keeps_the_chart_key_and_full_combo_lamp() {
+        let chart = chart_with_notes(&[NoteKind::Normal, NoteKind::Normal]);
+        let mut score = ScoreBoard::default();
+        apply(&mut score, Judgment::PGreat, 0);
+        apply(&mut score, Judgment::Good, 0);
+        apply(&mut score, Judgment::EmptyPoor, 0);
+        let gauge = GrooveGauge::new(&chart);
+        let record = PlayResult::new(&chart, &score, &gauge, false).record();
+        assert_eq!(record.chart_sha256, chart.meta.sha256);
+        assert_eq!(record.random_seed, chart.random_seed);
+        assert_eq!(record.lamp, ClearLamp::FullCombo);
+        assert_eq!(record.miss_count, 1);
+        assert_eq!(record.judgments.total, [1, 0, 1, 0, 0, 1]);
     }
 }

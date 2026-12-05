@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/prismic-audio", "crates/prismic-bga", "crates/prismic-bms", "crates/prismic-config", "crates/prismic-gpu", "crates/prismic-input", "crates/prismic-judge", "crates/prismic-launcher", "crates/prismic-library", "crates/prismic-pipewire", "crates/prismic-render", "crates/prismic-skin", "crates/prismic-text"]
+members = ["crates/prismic-audio", "crates/prismic-bga", "crates/prismic-bms", "crates/prismic-config", "crates/prismic-gpu", "crates/prismic-input", "crates/prismic-judge", "crates/prismic-launcher", "crates/prismic-library", "crates/prismic-pipewire", "crates/prismic-record", "crates/prismic-render", "crates/prismic-skin", "crates/prismic-text"]
 
 [package]
 name = "prismic"
@@ -13,6 +13,7 @@ prismic-bms = { path = "crates/prismic-bms" }
 prismic-config = { path = "crates/prismic-config" }
 prismic-gpu = { path = "crates/prismic-gpu" }
 prismic-library = { path = "crates/prismic-library" }
+prismic-record = { path = "crates/prismic-record" }
 prismic-render = { path = "crates/prismic-render" }
 prismic-skin = { path = "crates/prismic-skin" }
 prismic-text = { path = "crates/prismic-text" }

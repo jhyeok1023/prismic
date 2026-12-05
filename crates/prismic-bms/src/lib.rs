@@ -12,6 +12,8 @@ mod timing;
 
 use std::path::Path;
 
+use sha2::Digest;
+
 pub use chart::{
     BgaEvent, BgaImageId, BgaLayer, BgmEvent, Chart, ChartMeta, InvisibleNote, KeysoundId, Lane,
     Note, NoteKind, StopEvent, TimingSegment,
@@ -60,7 +62,9 @@ pub fn load_chart_with_seed(bytes: &[u8], seed: u64) -> Result<Chart, LoadError>
     let lines = lex::lex(&source);
     let active_lines = control::evaluate(lines, &mut rng::SplitMix64::new(seed));
     let raw = parse::parse(&active_lines);
-    convert::convert(&raw, seed)
+    let mut chart = convert::convert(&raw, seed)?;
+    chart.meta.sha256 = sha256_of(bytes);
+    Ok(chart)
 }
 
 /// 곡 목록용으로 헤더만 읽는다. 노트 시각과 키음·BGA 정의는 만들지 않아 `load_chart`보다 훨씬 빠르다.
@@ -96,7 +100,13 @@ fn chart_header(bytes: &[u8], seed: u64) -> Result<ChartMeta, LoadError> {
         return Err(LoadError::NoPlayableNotes);
     }
     let initial_bpm = header.chart.bpm.unwrap_or(convert::DEFAULT_BPM);
-    Ok(convert::meta_of(&header.chart, initial_bpm))
+    let mut meta = convert::meta_of(&header.chart, initial_bpm);
+    meta.sha256 = sha256_of(bytes);
+    Ok(meta)
+}
+
+fn sha256_of(bytes: &[u8]) -> [u8; 32] {
+    sha2::Sha256::digest(bytes).into()
 }
 
 /// 파일을 읽어 `load_chart`로 로드하고, 키음·BGA·STAGEFILE·BANNER 경로를 차트 파일이 있는 폴더 기준으로 합친다.

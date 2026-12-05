@@ -125,6 +125,8 @@ pub struct ChartMeta {
     pub initial_bpm: f64,
     pub stage_file: Option<PathBuf>,
     pub banner: Option<PathBuf>,
+    /// 차트 파일 바이트 전체의 SHA-256. 플레이 기록의 차트 키다.
+    pub sha256: [u8; 32],
 }
 
 /// 로드가 끝난 7K SP 차트. 모든 이벤트 목록은 시각순이다.

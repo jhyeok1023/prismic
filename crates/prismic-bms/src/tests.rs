@@ -388,3 +388,13 @@ fn header_accepts_only_single_play_charts() {
         Err(LoadError::NotSinglePlay)
     ));
 }
+
+#[test]
+fn header_and_full_load_share_the_file_sha256() {
+    let source = b"#TITLE t\n#00111:01\n";
+    let header = chart_header(source, 0).unwrap();
+    let chart = load_chart_with_seed(source, 0).unwrap();
+    assert_eq!(header.sha256, chart.meta.sha256);
+    // `printf '#TITLE t\n#00111:01\n' | sha256sum`
+    assert_eq!(header.sha256[..4], [0x0e, 0x85, 0xcd, 0xd8]);
+}

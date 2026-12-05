@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use prismic_config::{AudioConfig, Config, ScreenSkin};
 use prismic_gpu::{GpuError, ImageRgba8, TextureSetId, TextureUploader};
+use prismic_record::{BestRecord, BestRecords, RecordStore};
 use prismic_render::{GreenNumber, SpriteList};
 use prismic_text::{ATLAS_SIZE_PX, TextRenderer};
 use sdl3::keyboard::Keycode;
@@ -269,6 +270,7 @@ impl Menu {
 
     fn draw_select(
         &mut self,
+        best_records: &BestRecords,
         text: &mut TextRenderer,
         sprites: &mut SpriteList,
         uploader: &mut TextureUploader<'_>,
@@ -283,7 +285,7 @@ impl Menu {
         match (&*state, select_screen.ready()) {
             (State::Boot(boot), _) => menu::draw_boot(text, line, *ui, boot, sprites),
             (State::Select(select), Some(skinned)) if !select.songs.is_empty() => {
-                skinned.draw(&select.view(), text, sprites, uploader);
+                skinned.draw(&select.view(best_records), text, sprites, uploader);
             }
             (State::Select(select), _) => {
                 menu::draw_select(text, line, *ui, select, sprites);
@@ -445,6 +447,10 @@ pub(crate) struct App {
     text: Option<TextRenderer>,
     menu: Option<Menu>,
     result_screens: ResultScreens,
+    /// 기록 DB 경로를 알 수 없으면 `None`이고 기록을 저장하지 않는다.
+    records: Option<RecordStore>,
+    /// 차트별 최고 기록. 기록 스레드가 다 읽기 전에는 비어 있고, 플레이가 끝날 때마다 바로 갱신한다.
+    best_records: BestRecords,
     phase: Phase,
     failed: bool,
 }
@@ -484,6 +490,8 @@ impl App {
             play_skin: config.skin.play.clone(),
             text: Some(text),
             menu: Some(menu),
+            records: start_records(),
+            best_records: BestRecords::new(),
             phase: Phase::Menu,
             failed: false,
         };
@@ -521,6 +529,8 @@ impl App {
             text,
             menu: None,
             result_screens,
+            records: start_records(),
+            best_records: BestRecords::new(),
             phase: Phase::Loading(Box::new(Loading::new(song, false, String::new()))),
             failed: false,
         }
@@ -611,7 +621,8 @@ impl App {
             self.result_screens.clear.is_settled(),
             self.result_screens.failed.is_settled(),
         ];
-        if !ready_for_select(boot.is_scanned(), &skins_settled) {
+        let records_loading = self.records.as_ref().is_some_and(RecordStore::is_loading);
+        if !ready_for_select(boot.is_scanned() && !records_loading, &skins_settled) {
             return Ok(());
         }
         let Some(result) = boot.take_result() else {
@@ -680,7 +691,10 @@ impl App {
     }
 
     /// 플레이가 끝났다. 결과가 있고 결과 화면을 쓸 수 있으면 결과 화면으로, 아니면 곡 선택(CLI는 종료)으로 간다.
-    fn show_result(&mut self, result: Option<PlayResult>) {
+    fn show_result(&mut self, mut result: Option<PlayResult>) {
+        if let Some(result) = &mut result {
+            self.save_record(result);
+        }
         match result {
             Some(result)
                 if !matches!(
@@ -694,6 +708,20 @@ impl App {
                 }));
             }
             _ => self.return_to_menu(),
+        }
+    }
+
+    /// 이전 최고 기록을 결과에 넘기고, 이 플레이를 저장하고 메모리의 최고 기록을 갱신한다.
+    /// 기록을 다 읽기 전에 끝난 플레이(CLI 경로)는 이전 기록이 없는 것으로 본다.
+    fn save_record(&mut self, result: &mut PlayResult) {
+        let sha256 = *result.chart_sha256();
+        let previous = self.best_records.get(&sha256).copied();
+        result.set_previous_best(previous);
+        let record = result.record();
+        self.best_records
+            .insert(sha256, BestRecord::merged(previous.as_ref(), &record));
+        if let Some(records) = &self.records {
+            records.save(record);
         }
     }
 
@@ -732,6 +760,16 @@ fn save_green_number(green_number: GreenNumber) -> Result<(), Box<dyn std::error
     Ok(())
 }
 
+fn start_records() -> Option<RecordStore> {
+    match prismic_config::records_path() {
+        Ok(path) => Some(RecordStore::spawn(path)),
+        Err(error) => {
+            log::error!("record database path: {error}; play records are not saved");
+            None
+        }
+    }
+}
+
 fn load_text() -> Result<TextRenderer, String> {
     let font = prismic_text::find_cjk_font()
         .ok_or("no system font with Japanese and Korean glyphs was found")?;
@@ -743,6 +781,10 @@ fn load_text() -> Result<TextRenderer, String> {
 
 impl window::App for App {
     fn update(&mut self, gpu: &mut Gpu<'_>) -> bool {
+        if let Some(loaded) = self.records.as_mut().and_then(RecordStore::poll_loaded) {
+            println!("records: {} charts", loaded.len());
+            self.best_records = loaded;
+        }
         // 플레이 중에는 다른 장면 텍스처를 올리지 않는다. 업로드가 플레이 프레임을 끊지 않게 하려는 것이다.
         if !matches!(self.phase, Phase::Playing(_)) {
             let mut uploaded = Ok(());
@@ -865,7 +907,7 @@ impl window::App for App {
                 let (Some(menu), Some(text)) = (&mut self.menu, &mut self.text) else {
                     return;
                 };
-                menu.draw_select(text, sprites, uploader);
+                menu.draw_select(&self.best_records, text, sprites, uploader);
                 upload_atlas(text, uploader);
             }
             Phase::Loading(loading) => {
@@ -881,7 +923,7 @@ impl window::App for App {
                 } = menu;
                 match (decide.ready(), &*state, loading.decide) {
                     (Some(screen), State::Select(select), true) => {
-                        screen.draw(&select.view(), text, sprites, uploader);
+                        screen.draw(&select.view(&self.best_records), text, sprites, uploader);
                     }
                     _ => menu::draw_loading(text, line, *ui, &loading.title, sprites),
                 }

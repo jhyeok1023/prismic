@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 pub const CONFIG_FILE_NAME: &str = "config.toml";
 /// 스킨 속 `LR2files\Theme` 경로가 가리키는 폴더. 실행 파일 옆에 있다.
 pub const SKINS_DIR_NAME: &str = "Skins";
+pub const RECORDS_FILE_NAME: &str = "records.db";
 
 /// 창 모드에서 고를 수 있는 크기(픽셀).
 pub const STANDARD_RESOLUTIONS: &[Resolution] = &[
@@ -280,6 +281,15 @@ pub fn config_path() -> io::Result<PathBuf> {
 /// 실행 파일 경로를 알 수 없으면 에러를 돌려준다.
 pub fn skins_dir() -> io::Result<PathBuf> {
     Ok(exe_dir()?.join(SKINS_DIR_NAME))
+}
+
+/// 실행 파일 옆 플레이 기록 DB(`records.db`).
+///
+/// # Errors
+///
+/// 실행 파일 경로를 알 수 없으면 에러를 돌려준다.
+pub fn records_path() -> io::Result<PathBuf> {
+    Ok(exe_dir()?.join(RECORDS_FILE_NAME))
 }
 
 /// 파일이 없으면 기본값을 돌려준다. 빠진 항목은 기본값으로 채우고, 범위 밖 값은 경고하고 기본값으로 바꾼다.

@@ -6,6 +6,7 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 
 use prismic_library::{ChartEntry, Difficulty, ScanResult, Song};
+use prismic_record::BestRecords;
 use prismic_render::{SpriteBlend, SpriteInstance, SpriteList};
 use prismic_text::TextRenderer;
 
@@ -172,7 +173,7 @@ impl Select {
         self.songs.get(self.song)?.charts.get(self.chart)
     }
 
-    pub(crate) fn view(&self) -> SelectView<'_> {
+    pub(crate) fn view<'a>(&'a self, best_records: &'a BestRecords) -> SelectView<'a> {
         SelectView {
             songs: &self.songs,
             song: self.song,
@@ -180,6 +181,7 @@ impl Select {
             preferred: self.preferred,
             full_title: &self.full_title,
             full_artist: &self.full_artist,
+            best_records,
         }
     }
 
@@ -450,6 +452,7 @@ mod tests {
                     initial_bpm: 120.0,
                     stage_file: None,
                     banner: None,
+                    sha256: [0; 32],
                 })
                 .collect(),
         }
