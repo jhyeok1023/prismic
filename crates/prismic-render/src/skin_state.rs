@@ -1,6 +1,6 @@
 use prismic_skin::{
     JUDGMENT_KIND_COUNT, LANE_COUNT, OFFSET_HIDDEN_COVER, OFFSET_LANECOVER, OFFSET_LIFT,
-    OffsetTable, PlaySkin, ops,
+    OFFSET_SCRATCHANGLE_1P, OffsetTable, PlaySkin, ops,
 };
 
 use crate::scroll::LaneCover;
@@ -42,6 +42,14 @@ const POOR_KIND: usize = 4;
 const COMBO_WORST_KIND: usize = GOOD_KIND;
 
 const NANOS_PER_MILLI: i64 = 1_000_000;
+
+/// 턴테이블 회전 속도(도/ms, 음수가 1P 기본 방향). beatoraja는 매 갱신 `scratch`(0~2159, 각도 = `scratch / 6`)에서
+/// 지난 ms를 빼고, `scratchKeyAssign[0][0]`(기본 LShift)을 누르면 2배를 더 빼고 `[0][1]`(기본 LCtrl)이면 2배를 더한다.
+/// prismic 스크래치는 키 하나라 LShift 쪽(같은 방향으로 3배)만 쓴다. IIDX 회전 속도 자료가 없어 beatoraja를 따른다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/play/KeyInputProccessor.java (input)
+const SCRATCH_IDLE_DEG_PER_MS: f64 = -1.0 / 6.0;
+const SCRATCH_HELD_DEG_PER_MS: f64 = -3.0 / 6.0;
+const FULL_TURN_DEG: f64 = 360.0;
 
 // 숫자 값 번호. beatoraja `SkinProperty`의 NUMBER_* 상수와 같다.
 const NUMBER_GROOVEGAUGE: i32 = 107;
@@ -117,6 +125,9 @@ pub struct SkinState {
     recent_offsets_ms: [i64; RECENT_OFFSET_COUNT],
     recent_offset_next: usize,
     recent_offset_count: usize,
+    scratch_angle_deg: f64,
+    /// 직전 `update`의 `now_ns`. 턴테이블 각도를 그 사이 시간만큼 돌린다.
+    last_update_ns: Option<i64>,
 }
 
 impl SkinState {
@@ -156,6 +167,8 @@ impl SkinState {
             recent_offsets_ms: [0; RECENT_OFFSET_COUNT],
             recent_offset_next: 0,
             recent_offset_count: 0,
+            scratch_angle_deg: 0.0,
+            last_update_ns: None,
         }
     }
 
@@ -262,6 +275,7 @@ impl SkinState {
     /// 매 프레임 그리기 전에 부른다. 시각에 따라 켜지는 타이머를 갱신한다.
     /// `current_beat`는 `now_ns`의 스크롤 위치다.
     pub fn update(&mut self, now_ns: i64, current_beat: f64) {
+        self.turn_scratch(now_ns);
         if now_ns >= self.last_note_end_ns && self.timers_ns[TIMER_END_OF_NOTE_1P].is_none() {
             self.timers_ns[TIMER_END_OF_NOTE_1P] = Some(self.last_note_end_ns);
         }
@@ -284,6 +298,20 @@ impl SkinState {
         });
     }
 
+    fn turn_scratch(&mut self, now_ns: i64) {
+        if let Some(last_ns) = self.last_update_ns {
+            let elapsed_ms = (now_ns - last_ns).max(0) as f64 / NANOS_PER_MILLI as f64;
+            let deg_per_ms = if self.timers_ns[TIMER_KEY_ON_1P_SCRATCH].is_some() {
+                SCRATCH_HELD_DEG_PER_MS
+            } else {
+                SCRATCH_IDLE_DEG_PER_MS
+            };
+            self.scratch_angle_deg =
+                (self.scratch_angle_deg + deg_per_ms * elapsed_ms).rem_euclid(FULL_TURN_DEG);
+        }
+        self.last_update_ns = Some(now_ns);
+    }
+
     pub(crate) fn recent_judge(&self) -> Option<RecentJudge> {
         self.recent_judge
     }
@@ -300,9 +328,15 @@ impl SkinState {
 
     /// beatoraja `LaneRenderer`가 매 프레임 정하는 LIFT(판정선을 올린 높이)와 LANECOVER(덮개가 내려온 길이)는
     /// 런타임 값이고, 나머지 번호는 스킨 사용자 값이다. HIDDEN+는 구현하지 않아 HIDDEN 덮개 오프셋은 0이다.
+    /// 턴테이블 회전각은 beatoraja `KeyInputProccessor`처럼 r만 덮어쓰고 나머지 축은 사용자 값을 둔다.
+    /// beatoraja는 각도를 정수 도로 자르지만 부드럽게 돌도록 자르지 않는다.
     /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/play/LaneRenderer.java
     fn play_offset(&self, id: i32) -> DstOffset {
         match id {
+            OFFSET_SCRATCHANGLE_1P => DstOffset {
+                angle_deg: self.scratch_angle_deg as f32,
+                ..DstOffset::from_skin(self.offsets.get(id))
+            },
             OFFSET_LIFT => DstOffset {
                 up_px: self.lift_px,
                 ..DstOffset::default()

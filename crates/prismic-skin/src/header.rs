@@ -122,8 +122,9 @@ pub const OFFSET_AXIS_COUNT: usize = 6;
 /// beatoraja `SkinProperty.OFFSET_MAX`. 이보다 큰 오프셋 번호는 무시한다.
 /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinProperty.java
 pub const OFFSET_ID_MAX: i32 = 199;
-/// 플레이 중에 값이 바뀌는 오프셋(beatoraja `SkinProperty.OFFSET_*`). LIFT 높이, 레인 커버가 내려온 길이,
-/// HIDDEN+ 덮개 높이다.
+/// 플레이 중에 값이 바뀌는 오프셋(beatoraja `SkinProperty.OFFSET_*`). 턴테이블 회전각, LIFT 높이,
+/// 레인 커버가 내려온 길이, HIDDEN+ 덮개 높이다.
+pub const OFFSET_SCRATCHANGLE_1P: i32 = 1;
 pub const OFFSET_LIFT: i32 = 3;
 pub const OFFSET_LANECOVER: i32 = 4;
 pub const OFFSET_HIDDEN_COVER: i32 = 5;

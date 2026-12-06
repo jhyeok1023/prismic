@@ -2547,6 +2547,37 @@ fn custom_offsets_move_up_and_grow_around_the_center() {
     assert_eq!(drawn[0].dst_px, [53.0, 89.0, 24.0, 12.0]);
 }
 
+fn turntable_angle_deg(state: &SkinState) -> f32 {
+    let skin = image_skin(Element {
+        source: source(0),
+        keyframes: vec![keyframe(0, 0)],
+        offset_ids: vec![prismic_skin::OFFSET_SCRATCHANGLE_1P],
+        ..Element::default()
+    });
+    let mut renderer = SkinRenderer::new(&skin, 1.0, Vec::new());
+    let drawn = draw_with_values(&mut renderer, state, &NumberValues(None), &mut NoFont);
+    drawn[0].rotation[0].to_degrees()
+}
+
+#[test]
+fn turntable_turns_every_update_and_faster_while_scratch_is_held() {
+    const SCRATCH_LANE: usize = 0;
+    let mut state = skin_state();
+    state.update(ms(-1000), 0.0);
+    assert_eq!(turntable_angle_deg(&state), 0.0);
+
+    state.update(ms(-400), 0.0);
+    assert!((turntable_angle_deg(&state) - 260.0).abs() < 1e-3);
+
+    state.on_key(SCRATCH_LANE, true, ms(-400));
+    state.update(ms(200), 0.0);
+    assert!((turntable_angle_deg(&state) - 320.0).abs() < 1e-3);
+
+    state.on_key(SCRATCH_LANE, false, ms(200));
+    state.update(ms(800), 0.0);
+    assert!((turntable_angle_deg(&state) - 220.0).abs() < 1e-3);
+}
+
 #[test]
 fn bpm_and_stop_lines_scroll_like_bar_lines() {
     let line = |x| Element {

@@ -21,8 +21,8 @@ pub use assembler::SkinVideo;
 pub use element::{Destination, Element, Source, StretchType};
 pub use header::{
     CustomFile, CustomOffset, CustomOption, OFFSET_AXIS_COUNT, OFFSET_HIDDEN_COVER, OFFSET_ID_MAX,
-    OFFSET_JUDGE_1P, OFFSET_LANECOVER, OFFSET_LIFT, OFFSET_NOTES_1P, OffsetTable, SkinHeader,
-    SkinOffset, SkinResolution,
+    OFFSET_JUDGE_1P, OFFSET_LANECOVER, OFFSET_LIFT, OFFSET_NOTES_1P, OFFSET_SCRATCHANGLE_1P,
+    OffsetTable, SkinHeader, SkinOffset, SkinResolution,
 };
 pub use image::{SkinImage, SkinImageCache};
 pub use lr2font::{Glyph, Lr2Font};
