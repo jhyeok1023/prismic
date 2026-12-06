@@ -150,8 +150,8 @@ fn load(request: &SongRequest) -> Result<LoadedSong, String> {
         .iter()
         .map(|sound| std::mem::size_of_val(&*sound.samples))
         .sum();
-    println!(
-        "keysounds: {} (failed {}), {:.1} MiB, {:.2} s",
+    log::info!(
+        "song load: keysounds {} (failed {}), {:.1} MiB, {:.2} s",
         keysounds.bank.sounds().len(),
         keysounds.failures.len(),
         sample_bytes as f64 / crate::BYTES_PER_MIB,
@@ -201,14 +201,17 @@ fn print_chart_summary(chart: &Chart) {
     let long_count = count(|kind| matches!(kind, NoteKind::Long { .. }));
     let mine_count = count(|kind| matches!(kind, NoteKind::Mine { .. }));
     let last_note_ns = chart.notes.last().map_or(0, |note| note.time_ns);
-    println!("title: {}", chart.meta.title.as_deref().unwrap_or("(none)"));
-    println!("BPM: {}", chart.meta.initial_bpm);
-    println!(
-        "notes: {} (long {long_count}, mine {mine_count})",
+    log::info!(
+        "chart: title {}",
+        chart.meta.title.as_deref().unwrap_or("(none)")
+    );
+    log::info!("chart: bpm {}", chart.meta.initial_bpm);
+    log::info!(
+        "chart: notes {} (long {long_count}, mine {mine_count})",
         chart.notes.len()
     );
-    println!(
-        "last note: {}.{:09} s",
+    log::info!(
+        "chart: last note {}.{:09} s",
         last_note_ns / NANOS_PER_SECOND,
         last_note_ns % NANOS_PER_SECOND
     );
@@ -345,7 +348,7 @@ fn fill_system_images(skin: &mut PlaySkin, chart: &Chart) {
 fn print_skin_summary(skin: &PlaySkin, load_sec: f64) {
     let decoded: Vec<_> = skin.images.iter().flatten().collect();
     let decoded_bytes: usize = decoded.iter().map(|image| image.rgba.len()).sum();
-    println!(
+    log::info!(
         "skin: {} ({}x{}), {} objects, {}/{} images decoded ({:.1} MiB), {load_sec:.2} s",
         skin.header.title,
         skin.header.resolution.width_px,
@@ -358,7 +361,7 @@ fn print_skin_summary(skin: &PlaySkin, load_sec: f64) {
     for (lane, sprites) in skin.lanes.iter().enumerate() {
         let defined =
             |source: Option<prismic_skin::Source>| if source.is_some() { "o" } else { "-" };
-        println!(
+        log::info!(
             "  lane {lane}: note {} mine {} ln {}{}{}{} hcn {}{}{}{}{} area {:?}",
             defined(sprites.note),
             defined(sprites.mine),
@@ -379,7 +382,7 @@ fn print_skin_summary(skin: &PlaySkin, load_sec: f64) {
     let count = |matches: fn(&SkinObject) -> bool| {
         skin.objects.iter().filter(|object| matches(object)).count()
     };
-    println!(
+    log::info!(
         "  bar line {}, judge line {}, groove gauge {}, now judge {}, images {}",
         if skin.bar_line.is_some() { 1 } else { 0 },
         count(|object| matches!(object, SkinObject::JudgeLine(_))),

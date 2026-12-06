@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+// release의 Windows 빌드는 콘솔 창을 띄우지 않는다. 진단은 `Logs/`의 로그 파일이 맡는다.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod i18n;
 mod skins;
@@ -33,7 +35,8 @@ const LABEL_WIDTH: f32 = 160.0;
 const PANEL_SLOT_START: usize = KeysConfig::PANEL_START_SLOT;
 
 fn main() -> iced::Result {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    let _log_guard = prismic_log::init("prismic-launcher");
+    prismic_log::log_session_start("prismic-launcher");
     iced::application(Launcher::boot, Launcher::update, Launcher::view)
         .title(WINDOW_TITLE)
         .window_size(WINDOW_SIZE)

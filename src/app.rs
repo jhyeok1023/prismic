@@ -742,7 +742,7 @@ impl App {
         };
         let chart_count = result.charts.len();
         let songs = prismic_library::group_into_songs(result.charts);
-        println!(
+        log::info!(
             "library: {} songs, {chart_count} charts, {} skipped",
             songs.len(),
             result.skipped
@@ -951,7 +951,7 @@ fn load_text() -> Result<TextRenderer, String> {
 impl window::App for App {
     fn update(&mut self, gpu: &mut Gpu<'_>) -> bool {
         if let Some(loaded) = self.records.as_mut().and_then(RecordStore::poll_loaded) {
-            println!("records: {} charts", loaded.len());
+            log::info!("records: {} charts", loaded.len());
             self.best_records = loaded;
             if let Some(select) = self.menu.as_mut().and_then(Menu::select_mut) {
                 select.refresh_records(&self.best_records);
@@ -995,7 +995,7 @@ impl window::App for App {
                         return true;
                     };
                     log::info!(
-                        "loading {}: {:.2} s, longest frame gap {:.1} ms",
+                        "song load: {}: {:.2} s, longest frame gap {:.1} ms",
                         loading.title,
                         loading.started.elapsed().as_secs_f64(),
                         loading.longest_frame_gap.as_secs_f64() * 1000.0
@@ -1009,7 +1009,7 @@ impl window::App for App {
                             self.phase = Phase::Playing(Box::new(play));
                         }
                         Err(error) => {
-                            log::error!("{error}");
+                            log::error!("play start: {error}");
                             self.song_failed();
                             play.discard(gpu);
                             self.return_to_menu();
@@ -1017,7 +1017,7 @@ impl window::App for App {
                     }
                 }
                 Err(error) => {
-                    log::error!("{error}");
+                    log::error!("song load: {error}");
                     self.song_failed();
                     self.leave_loading(loading, gpu);
                 }
@@ -1030,7 +1030,7 @@ impl window::App for App {
                     self.show_result(result);
                 }
                 Err(error) => {
-                    log::error!("{error}");
+                    log::error!("play update: {error}");
                     self.song_failed();
                     self.remember_play_speed(&play);
                     play.finish(gpu);

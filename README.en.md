@@ -49,6 +49,8 @@ cargo run --release -p prismic-launcher      # settings launcher
 The settings (`config.toml`) and play records (`records.db`) are stored next to the executable, and skins go in the `Skins` folder next to it.
 Set your song folders in the launcher.
 
+If something goes wrong, attach `prismic_rCURRENT.log` from the `Logs` folder next to the executable when you report it. For more detail, run with the environment variable `RUST_LOG=debug`.
+
 During development, check your changes with:
 
 ```sh

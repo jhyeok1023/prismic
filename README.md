@@ -53,6 +53,8 @@ cargo run --release -p prismic-launcher      # 설정 런처
 설정(`config.toml`)과 플레이 기록(`records.db`)은 실행 파일 옆에 저장됩니다. 스킨은 실행 파일 옆 `Skins` 폴더에 넣습니다.
 곡 폴더는 런처에서 지정합니다.
 
+문제가 생기면 실행 파일 옆 `Logs` 폴더의 `prismic_rCURRENT.log`를 첨부해 알려 주세요. 더 자세한 로그가 필요하면 환경변수 `RUST_LOG=debug`로 실행합니다.
+
 개발 중에는 다음 명령으로 확인합니다.
 
 ```sh

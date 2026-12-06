@@ -116,6 +116,11 @@ impl PlaybackStream {
             StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS | StreamFlags::RT_PROCESS,
             &mut params,
         )?;
+        log::info!(
+            "PipeWire output: requested {} frames at {MIXER_SAMPLE_RATE_HZ} Hz, target {}",
+            options.quantum_frames,
+            options.target_device.unwrap_or("(default)")
+        );
         drop(lock);
         thread_loop.start();
 

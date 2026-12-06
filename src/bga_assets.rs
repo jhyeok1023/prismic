@@ -56,8 +56,8 @@ fn print_summary(result: &BgaLoadResult, load_sec: f64) {
             BgaAsset::Video { .. } => video_count += 1,
         }
     }
-    println!(
-        "BGA: {image_count} images ({:.1} MiB), {video_count} videos, failed {}, {load_sec:.2} s",
+    log::info!(
+        "bga: {image_count} images ({:.1} MiB), {video_count} videos, failed {}, {load_sec:.2} s",
         image_bytes as f64 / crate::BYTES_PER_MIB,
         result.failures.len(),
     );

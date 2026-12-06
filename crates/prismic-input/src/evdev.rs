@@ -97,7 +97,16 @@ impl EvdevInput {
                         epoll::EventFlags::IN,
                     )
                     .map_err(io::Error::from)?;
-                    log::info!("evdev keyboard: {}", path.display());
+                    // 입력이 안 먹는다는 신고에서 어느 장치가 열렸는지 가리려면 이름이 필요하다.
+                    let name = handle
+                        .device_name()
+                        .map(|raw| {
+                            String::from_utf8_lossy(&raw)
+                                .trim_end_matches('\0')
+                                .to_owned()
+                        })
+                        .unwrap_or_else(|error| format!("(name unavailable: {error})"));
+                    log::info!("evdev keyboard: {} ({name})", path.display());
                     devices.push(Device {
                         handle,
                         path,

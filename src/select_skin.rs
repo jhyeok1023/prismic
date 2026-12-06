@@ -258,8 +258,8 @@ fn load(
             return None;
         }
     };
-    println!(
-        "{name} skin: {} ({} objects)",
+    log::info!(
+        "select skin: {name} {} ({} objects)",
         skin.header.title,
         skin.objects.len()
     );

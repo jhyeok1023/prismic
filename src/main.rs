@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+// release의 Windows 빌드는 콘솔 창을 띄우지 않는다. 진단은 `Logs/`의 로그 파일이 맡는다.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -36,7 +38,8 @@ const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
 const NOTE_SPRITE_CAPACITY: usize = 4096;
 
 fn main() -> ExitCode {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    let _log_guard = prismic_log::init("prismic");
+    prismic_log::log_session_start("prismic");
 
     let Some(Args {
         chart_path,
@@ -44,7 +47,7 @@ fn main() -> ExitCode {
         force_fullscreen,
     }) = parse_args(std::env::args_os().skip(1))
     else {
-        eprintln!("{USAGE}");
+        log::error!("{USAGE}");
         return ExitCode::FAILURE;
     };
     let (config, skins_dir) = match load_config() {
@@ -59,7 +62,7 @@ fn main() -> ExitCode {
         None => match app::App::menu(&config, skins_dir) {
             Ok(menu) => menu,
             Err(error) => {
-                log::error!("{error}");
+                log::error!("menu: {error}");
                 return ExitCode::FAILURE;
             }
         },

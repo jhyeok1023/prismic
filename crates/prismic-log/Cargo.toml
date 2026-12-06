@@ -1,0 +1,9 @@
+[package]
+name = "prismic-log"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+flexi_logger = { version = "0.32", default-features = false }
+log = "0.4"

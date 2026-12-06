@@ -14,6 +14,8 @@ mod native {
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
+    const LATE_PLAY_WARN_DENOMINATOR: u64 = 20;
+
     use prismic_audio::{
         ClockSnapshot, DEFAULT_VOICE_COUNT, MixerCommand, MixerConfig, MixerControl, MixerInput,
         chart_ns_from_frame, create_mixer,
@@ -641,15 +643,26 @@ mod native {
                 && !bga.videos.is_empty()
             {
                 let video = bga.videos.counters();
-                println!(
-                    "BGA video: late frames {}, decode errors {}",
-                    video.late_frames, video.decode_errors
+                log::info!(
+                    "bga: video late frames {}, decode errors {}",
+                    video.late_frames,
+                    video.decode_errors
                 );
             }
             self.stream = None;
             let counters = self.scene.control.counters();
-            println!(
-                "playback finished: stolen voices {}, dropped commands {}, late plays {}, last cycle {} frames",
+            let judged_inputs = judged_input_count(&self.scene.score);
+            let has_audio_trouble = counters.stolen_voices != 0
+                || counters.dropped_commands != 0
+                || late_play_rate_is_high(counters.late_plays, judged_inputs);
+            // 문제가 있었던 플레이만 경고로 올려야 로그를 훑을 때 눈에 띈다.
+            log::log!(
+                if has_audio_trouble {
+                    log::Level::Warn
+                } else {
+                    log::Level::Info
+                },
+                "audio: playback finished, stolen voices {}, dropped commands {}, late plays {}, last cycle {} frames",
                 counters.stolen_voices,
                 counters.dropped_commands,
                 counters.late_plays,
@@ -692,9 +705,29 @@ mod native {
         }
     }
 
+    /// 입력이 키음을 예약하는 경우를 판정 수로 근사한다. 놓친 노트(POOR)는 입력이 없어 조금 부풀려진다.
+    fn judged_input_count(score: &ScoreBoard) -> u32 {
+        [
+            Judgment::PGreat,
+            Judgment::Great,
+            Judgment::Good,
+            Judgment::Bad,
+            Judgment::Poor,
+            Judgment::EmptyPoor,
+        ]
+        .into_iter()
+        .map(|judgment| score.count(judgment))
+        .sum()
+    }
+
+    /// 늦은 재생이 입력의 5%를 넘을 때만 경고한다. 기준값은 실측 전 추정이라 조정 대상이다.
+    fn late_play_rate_is_high(late_plays: u64, judged_inputs: u32) -> bool {
+        late_plays * LATE_PLAY_WARN_DENOMINATOR > u64::from(judged_inputs)
+    }
+
     fn print_score(score: &ScoreBoard, gauge: &GrooveGauge, dropped_play_events: u64) {
-        println!(
-            "PGREAT {} GREAT {} GOOD {} BAD {} POOR {} (empty POOR {}), max combo {}, EX score {}, dropped play events {dropped_play_events}",
+        log::info!(
+            "result: PGREAT {} GREAT {} GOOD {} BAD {} POOR {} (empty POOR {}), max combo {}, EX score {}, dropped play events {dropped_play_events}",
             score.count(Judgment::PGreat),
             score.count(Judgment::Great),
             score.count(Judgment::Good),
@@ -704,8 +737,8 @@ mod native {
             score.max_combo(),
             score.ex_score(),
         );
-        println!(
-            "gauge {:.1}% ({})",
+        log::info!(
+            "result: gauge {:.1}% ({})",
             gauge.value_percent(),
             if gauge.is_clear() { "CLEAR" } else { "FAILED" }
         );

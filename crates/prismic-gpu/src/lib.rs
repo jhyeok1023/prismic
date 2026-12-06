@@ -10,6 +10,7 @@ use std::ptr;
 use prismic_render::{SpriteBlend, SpriteInstance, SpriteList};
 use sdl3::sys::gpu::*;
 use sdl3::sys::pixels::SDL_FColor;
+use sdl3::sys::properties::SDL_GetStringProperty;
 use sdl3::sys::video::SDL_Window;
 use sdl3::video::Window;
 
@@ -268,7 +269,11 @@ impl<'w> SpriteRenderer<'w> {
             present_mode,
             _window: PhantomData,
         };
-        log::info!("GPU driver: {}", renderer.driver_name());
+        log::info!(
+            "GPU driver: {}, device {}",
+            renderer.driver_name(),
+            renderer.device_description()
+        );
 
         // SAFETY: device는 방금 만든 유효한 장치이고, window는 'w 동안 살아 있는 창이다.
         if !unsafe { SDL_ClaimWindowForGPUDevice(device, renderer.window) } {
@@ -608,6 +613,30 @@ impl<'w> SpriteRenderer<'w> {
             return Err(GpuError::from_sdl("SDL_SubmitGPUCommandBuffer"));
         }
         Ok(FrameStatus::Presented)
+    }
+
+    /// 문제 보고에서 GPU 모델과 드라이버 버전을 가려내려고 남긴다. SDL 3.4 장치 속성이다.
+    fn device_description(&self) -> String {
+        // SAFETY: device는 유효하다. 속성 묶음은 장치가 소유하고, 반환 문자열은 장치 수명 동안 유효하므로 바로 복사한다.
+        let properties = unsafe { SDL_GetGPUDeviceProperties(self.device) };
+        let read = |key: *const std::ffi::c_char| {
+            // SAFETY: key는 NUL로 끝나는 SDL 상수이고 기본값은 정적 문자열이다. 반환값은 항상 NUL로 끝난다.
+            unsafe {
+                CStr::from_ptr(SDL_GetStringProperty(
+                    properties,
+                    key,
+                    c"(unknown)".as_ptr(),
+                ))
+            }
+            .to_string_lossy()
+            .into_owned()
+        };
+        format!(
+            "{} (driver {} {})",
+            read(SDL_PROP_GPU_DEVICE_NAME_STRING),
+            read(SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING),
+            read(SDL_PROP_GPU_DEVICE_DRIVER_INFO_STRING),
+        )
     }
 
     fn driver_name(&self) -> String {

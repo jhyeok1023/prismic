@@ -147,6 +147,11 @@ pub(crate) fn run(
 
     let sdl = sdl3::init().map_err(|error| error.to_string())?;
     let video = sdl.video().map_err(|error| error.to_string())?;
+    log::info!(
+        "window: SDL {}, video driver {}",
+        sdl3::version::version(),
+        video.current_video_driver()
+    );
     // high pixel density가 없으면 Wayland 컴포지터가 논리 크기 화면을 확대해서 흐려진다.
     let [width_px, height_px] = settings.size_px;
     let mut builder = video.window(WINDOW_TITLE, width_px, height_px);

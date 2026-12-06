@@ -58,8 +58,8 @@ impl PlaySkinTextures {
                 log::error!("play skin preload thread panicked");
                 SkinImageCache::default()
             });
-            println!(
-                "play skin preload: {} images, {:.1} MiB",
+            log::info!(
+                "play skin: preload {} images, {:.1} MiB",
                 cache.len(),
                 cache.rgba_bytes() as f64 / crate::BYTES_PER_MIB
             );

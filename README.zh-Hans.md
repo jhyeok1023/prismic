@@ -49,6 +49,8 @@ cargo run --release -p prismic-launcher      # 设置启动器
 设置(`config.toml`)和游玩记录(`records.db`)保存在可执行文件所在目录,皮肤放在同一目录下的 `Skins` 文件夹中。
 歌曲文件夹在启动器中指定。
 
+遇到问题时,请附上可执行文件所在目录下 `Logs` 文件夹中的 `prismic_rCURRENT.log` 进行反馈。需要更详细的日志时,请设置环境变量 `RUST_LOG=debug` 后运行。
+
 开发时可用以下命令检查:
 
 ```sh
