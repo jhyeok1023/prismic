@@ -1,35 +1,67 @@
 # prismic
 
-Unity BMS player
+[한국어](README.md) | [English](README.en.md) | [日本語](README.ja.md) | [简体中文](README.zh-Hans.md)
 
-## Build requirements
+BMS 플레이어
 
-Linux audio output talks to PipeWire directly. `pipewire-sys` generates bindings at build time,
-so it needs the PipeWire development headers and libclang:
+## 지원 기능
 
-- Fedora: `sudo dnf install pipewire-devel clang-devel`
-- Debian/Ubuntu: `sudo apt install libpipewire-0.3-dev libclang-dev`
-- Arch: `sudo pacman -S pipewire clang`
+- 지원 환경: Linux, Windows
+- 차트 형식: `.bms`, `.bme`, `.bml` (7K SP)
+- 텍스트 인코딩 자동 감지: Shift_JIS, EUC-KR(CP949), UTF-8
+- `#RANDOM`/`#IF`, 롱노트(`#LNTYPE 1`, `#LNOBJ`), 지뢰 노트
+- BGA 이미지·동영상(FFmpeg)
+- beatmania IIDX 기준 판정, 게이지(NORMAL), 점수
+- 하이스피드, SUD+, LIFT, 판정·디스플레이 오프셋, 오토플레이
+- LR2 스킨(플레이, 곡 선택, 결정, 결과)
+- 곡 선택: 폴더 구조, 옵션 패널, 곡 미리듣기
+- 결과 화면과 플레이 기록(SQLite)
+- 낮은 지연의 오디오 출력(Linux는 PipeWire, Windows는 WASAPI)과 직접 구현한 키음 믹서
+- 런처(`prismic-launcher`): 설정, 키 배치, 스킨 선택, 런처 언어(한국어·영어·일본어·중국어 간체)
 
-BGA videos are decoded with FFmpeg through `ffmpeg-next`, which also generates bindings with libclang:
+## 로컬 빌드
 
-- Fedora: `sudo dnf install ffmpeg-devel` (from RPM Fusion)
-- Debian/Ubuntu: `sudo apt install libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev`
-- Arch: `sudo pacman -S ffmpeg`
-- Windows: download an FFmpeg **LGPL shared** build that ships `include/`, `lib/` and `bin/`,
-  set `FFMPEG_DIR` to its root and install LLVM (for libclang).
-  Copy the `avcodec`, `avformat`, `avutil`, `swscale` and `swresample` DLLs from `bin/` next to `prismic.exe`.
+[Rust](https://rustup.rs/) 툴체인(edition 2024를 지원하는 최신 stable)과 아래 의존성이 필요합니다.
 
-## Checking audio latency
+### Linux
 
-While a chart is playing, run `pw-top` and look at the `prismic` node.
-`QUANT` is the actual cycle length in frames (requested: 128) and `RATE` should be 48000.
+SDL3(`pkg-config`로 찾습니다), PipeWire 개발 헤더, FFmpeg 개발 파일, libclang이 필요합니다.
+PipeWire와 FFmpeg 바인딩을 빌드할 때 libclang으로 생성하기 때문입니다.
 
-## AI Usage
+- Fedora: `sudo dnf install SDL3-devel pipewire-devel clang-devel ffmpeg-devel` (`ffmpeg-devel`은 RPM Fusion)
+- Debian/Ubuntu: `sudo apt install libsdl3-dev libpipewire-0.3-dev libclang-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev`
+- Arch: `sudo pacman -S sdl3 pipewire clang ffmpeg`
 
-This project is developed with extensive AI assistance.
-Most of the code is written with Claude Code, under my direction and review.
+### Windows
 
-## License
+- FFmpeg **LGPL 공유 빌드**(`include/`, `lib/`, `bin/` 포함)를 받아 `FFMPEG_DIR`을 그 루트로 지정하고, LLVM(libclang)을 설치합니다.
+- 빌드 후 `bin/`의 `avcodec`, `avformat`, `avutil`, `swscale`, `swresample` DLL을 `prismic.exe` 옆에 복사합니다.
+- Linux에서 교차 빌드하려면 `scripts/build-windows.sh`와 [docs/adr/0022-windows-wasapi-and-raw-input.md](docs/adr/0022-windows-wasapi-and-raw-input.md)를 참고하세요.
 
-This project is licensed under the [BSD-3-Clause](LICENSE).
+### 빌드와 실행
+
+```sh
+cargo build --release
+cargo run --release                          # 곡 선택 화면으로 시작
+cargo run --release -p prismic-launcher      # 설정 런처
+```
+
+설정(`config.toml`)과 플레이 기록(`records.db`)은 실행 파일 옆에 저장됩니다. 스킨은 실행 파일 옆 `Skins` 폴더에 넣습니다.
+곡 폴더는 런처에서 지정합니다.
+
+개발 중에는 다음 명령으로 확인합니다.
+
+```sh
+cargo test --workspace
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+## AI 사용
+
+이 프로젝트는 AI의 도움을 많이 받아 개발합니다.
+코드의 대부분은 Claude Code로 작성하며, 방향은 제가 정하고 검토합니다.
+
+## 라이선스
+
+이 프로젝트는 [BSD-3-Clause](LICENSE) 라이선스를 따릅니다.
