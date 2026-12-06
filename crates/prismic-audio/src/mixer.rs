@@ -5,7 +5,7 @@ use crate::clock::{AudioClock, ClockSnapshot};
 use crate::tuning::{
     COMMAND_QUEUE_CAPACITY, DEFAULT_QUANTUM_FRAMES, DEFAULT_VOICE_COUNT, MAX_QUANTUM_FRAMES,
     MAX_VOICE_COUNT, MIN_QUANTUM_FRAMES, MIN_VOICE_COUNT, PENDING_PLAY_CAPACITY,
-    input_schedule_delay_ns,
+    input_schedule_delay_ns, late_tolerance_frames,
 };
 use crate::{KeysoundBank, KeysoundChannels, MIXER_SAMPLE_RATE_HZ, MixerCommand};
 
@@ -95,9 +95,13 @@ pub struct MixerCounters {
     /// 명령 큐가 가득 차서 버린 명령 수.
     pub dropped_commands: u64,
     /// 시작 프레임이 이미 지나서(또는 예약 자리가 없어서) 사이클 맨 앞에서 시작한 재생 수.
+    /// 출력 지연이 예약 지연보다 길면 거의 모든 입력 키음이 여기에 든다.
+    pub past_schedule_plays: u64,
+    /// `past_schedule_plays` 중 예약보다 1사이클 + `LATE_PLAY_MARGIN_FRAMES`를 넘겨 시작했거나
+    /// 예약 자리가 없어 바로 시작한 재생 수.
     pub late_plays: u64,
-    /// 늦은 재생이 예약 프레임보다 늦게 시작한 프레임 수의 합과 최댓값.
-    /// 예약 자리가 없어 늦어진 재생은 0으로 센다.
+    /// `past_schedule_plays`가 예약 프레임보다 늦게 시작한 프레임 수의 합과 최댓값.
+    /// 예약 자리가 없어 바로 시작한 재생은 0으로 센다.
     pub total_late_frames: u64,
     pub max_late_frames: u64,
     /// 최대 지연이 난 재생을 시작한 믹서 프레임(`rendered_frames` 축). 늦은 재생이 없으면 0이다.
@@ -137,6 +141,7 @@ struct SharedState {
     clock: AudioClock,
     stolen_voices: AtomicU64,
     dropped_commands: AtomicU64,
+    past_schedule_plays: AtomicU64,
     late_plays: AtomicU64,
     total_late_frames: AtomicU64,
     max_late_frames: AtomicU64,
@@ -230,6 +235,7 @@ pub fn create_mixer(
         pending_plays: Vec::with_capacity(PENDING_PLAY_CAPACITY),
         rendered_frames: 0,
         next_voice_serial: 0,
+        late_tolerance_frames: late_tolerance_frames(config.quantum_frames()),
     };
     let control = MixerControl {
         commands: producer,
@@ -276,6 +282,7 @@ impl MixerControl {
         MixerCounters {
             stolen_voices: self.shared.stolen_voices.load(Ordering::Relaxed),
             dropped_commands: self.shared.dropped_commands.load(Ordering::Relaxed),
+            past_schedule_plays: self.shared.past_schedule_plays.load(Ordering::Relaxed),
             late_plays: self.shared.late_plays.load(Ordering::Relaxed),
             total_late_frames: self.shared.total_late_frames.load(Ordering::Relaxed),
             max_late_frames: self.shared.max_late_frames.load(Ordering::Relaxed),
@@ -365,6 +372,7 @@ pub struct MixerRender {
     pending_plays: Vec<PendingPlay>,
     rendered_frames: u64,
     next_voice_serial: u64,
+    late_tolerance_frames: u64,
 }
 
 impl MixerRender {
@@ -434,8 +442,13 @@ impl MixerRender {
     fn apply(&mut self, command: MixerCommand, cycle_start: u64) {
         match command {
             MixerCommand::PlayAt { keysound, frame } => {
-                if frame < cycle_start || self.pending_plays.len() == PENDING_PLAY_CAPACITY {
-                    self.record_late_play(cycle_start.saturating_sub(frame), cycle_start);
+                let no_room = self.pending_plays.len() == PENDING_PLAY_CAPACITY;
+                if frame < cycle_start || no_room {
+                    self.record_past_schedule_play(
+                        cycle_start.saturating_sub(frame),
+                        cycle_start,
+                        no_room,
+                    );
                     self.start_voice(keysound, cycle_start, cycle_start);
                 } else {
                     self.pending_plays.push(PendingPlay { keysound, frame });
@@ -470,9 +483,12 @@ impl MixerRender {
     }
 
     // 이 카운터들은 콜백 하나만 쓰므로 최댓값과 그 위치를 load·store로 갱신해도 경쟁이 없다.
-    fn record_late_play(&self, late_frames: u64, start_frame: u64) {
+    fn record_past_schedule_play(&self, late_frames: u64, start_frame: u64, no_room: bool) {
         let shared = &self.shared;
-        shared.late_plays.fetch_add(1, Ordering::Relaxed);
+        shared.past_schedule_plays.fetch_add(1, Ordering::Relaxed);
+        if no_room || late_frames > self.late_tolerance_frames {
+            shared.late_plays.fetch_add(1, Ordering::Relaxed);
+        }
         shared
             .total_late_frames
             .fetch_add(late_frames, Ordering::Relaxed);

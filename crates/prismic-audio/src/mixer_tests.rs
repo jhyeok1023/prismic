@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use super::*;
+use crate::tuning::LATE_PLAY_MARGIN_FRAMES;
 
 fn mono(samples: &[f32]) -> Keysound {
     Keysound {
@@ -196,7 +197,7 @@ fn full_queue_drops_and_counts() {
 }
 
 #[test]
-fn late_play_starts_at_cycle_start_and_is_counted() {
+fn past_schedule_play_starts_at_cycle_start_without_counting_as_late() {
     let (mut control, _input, mut render) =
         create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), Vec::new());
     render_frames(&mut render, 8);
@@ -206,7 +207,32 @@ fn late_play_starts_at_cycle_start_and_is_counted() {
     });
     let out = render_frames(&mut render, 4);
     assert_eq!(left(&out), vec![0.25; 4]);
-    assert_eq!(control.counters().late_plays, 1);
+    assert_eq!(control.counters().past_schedule_plays, 1);
+    assert_eq!(control.counters().late_plays, 0);
+}
+
+#[test]
+fn only_plays_later_than_one_cycle_and_margin_count_as_late() {
+    let quantum_frames = 32;
+    let tolerance_frames = u64::from(quantum_frames) + LATE_PLAY_MARGIN_FRAMES;
+    let (mut control, _input, mut render) = create_mixer(
+        MixerConfig::new(DEFAULT_VOICE_COUNT, quantum_frames),
+        bank(vec![mono(&ONE)]),
+        Vec::new(),
+    );
+    render_frames(&mut render, 1_000);
+    control.send(MixerCommand::PlayAt {
+        keysound: 0,
+        frame: 1_000 - tolerance_frames,
+    });
+    control.send(MixerCommand::PlayAt {
+        keysound: 0,
+        frame: 1_000 - tolerance_frames - 1,
+    });
+    render_frames(&mut render, 4);
+    let counters = control.counters();
+    assert_eq!(counters.past_schedule_plays, 2);
+    assert_eq!(counters.late_plays, 1);
 }
 
 #[test]
@@ -224,7 +250,7 @@ fn late_frames_are_summed_and_maxed() {
     });
     render_frames(&mut render, 4);
     let counters = control.counters();
-    assert_eq!(counters.late_plays, 2);
+    assert_eq!(counters.past_schedule_plays, 2);
     assert_eq!(counters.total_late_frames, 5 + 2);
     assert_eq!(counters.max_late_frames, 5);
     assert_eq!(counters.max_late_start_frame, 8);

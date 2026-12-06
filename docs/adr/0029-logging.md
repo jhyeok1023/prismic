@@ -17,10 +17,10 @@
 - stderr 복제는 디버그 빌드와 Linux에서만 한다. release Windows 빌드는 `windows_subsystem = "windows"`라 콘솔이 없다.
 - 패닉 훅은 스레드 이름, 위치, 메시지와 `RUST_BACKTRACE`와 무관한 백트레이스를 `error`로 남긴다. 사용법 오류도 `error`로 남긴다.
 - 시작 시 환경 정보는 `info`로 남긴다: 게임 버전, OS, SDL 버전과 비디오 드라이버, GPU 드라이버·장치 이름·드라이버 버전, present mode, 오디오 출력 설정(PipeWire 요청 버퍼와 대상 장치, WASAPI 주기와 버퍼), 입력 장치.
-- 오디오 카운터(stolen voices, dropped commands, late plays)가 0이 아닌 플레이는 `warn`으로 남긴다.
+- stolen voices나 dropped commands가 0이 아니거나 late plays가 입력의 5%를 넘은 플레이는 오디오 로그를 `warn`으로 남긴다. late plays는 예약보다 1사이클 + 1ms를 넘겨 시작한 입력 키음만 센다. 출력 지연이 예약 지연보다 길어 다음 사이클에 바로 재생한 것은 정상 동작이라 past-schedule plays로 따로 센다(`.claude/rules/audio.md`).
 - 플레이가 끝나면 키음 지연을 나눠 볼 수 있게 다음을 남긴다. late plays 수만으로는 키음이 몇 ms 밀렸는지, 어디서 밀렸는지 알 수 없기 때문이다.
   - 입력 키음 예약 지연, 출력 지연(백엔드가 게시한 "들리는 시각 − 사이클 시각"), 콜백 지연(PipeWire 사이클 시각부터 콜백이 실제로 돈 순간까지). 지연은 최솟값·평균·최댓값이다.
-  - 늦은 재생이 예약보다 늦게 시작한 정도: 평균, 최댓값과 그때의 차트 시각, 1·3·5·10·20ms 경계 분포.
+  - past-schedule plays 수와, 그 재생이 예약보다 늦게 시작한 정도: 평균, 최댓값과 그때의 차트 시각, 1·3·5·10·20ms 경계 분포.
   - 입력 스레드가 끝날 때 입력 경로(커널 입력 시각부터 키음 명령을 큐에 넣기까지)의 최솟값·평균·최댓값과 최댓값의 차트 시각.
 
 ## 결과

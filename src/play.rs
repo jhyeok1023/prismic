@@ -786,10 +786,10 @@ mod native {
     ) {
         let average_late_frames = counters
             .total_late_frames
-            .checked_div(counters.late_plays)
+            .checked_div(counters.past_schedule_plays)
             .unwrap_or(0);
         let max_late_chart_text = match chart_zero_frame {
-            Some(zero_frame) if counters.late_plays > 0 => format!(
+            Some(zero_frame) if counters.past_schedule_plays > 0 => format!(
                 "{:.3} s",
                 chart_ns_from_frame(counters.max_late_start_frame, zero_frame) as f64
                     / 1_000_000_000.0
@@ -805,7 +805,8 @@ mod native {
         );
         log::log!(
             level,
-            "audio: late avg {:.2} ms, max {:.2} ms at chart {max_late_chart_text}, histogram {}",
+            "audio: past-schedule plays {}, late avg {:.2} ms, max {:.2} ms at chart {max_late_chart_text}, histogram {}",
+            counters.past_schedule_plays,
             ms_from_frames(average_late_frames),
             ms_from_frames(counters.max_late_frames),
             late_histogram_text(&counters.late_histogram)
@@ -906,14 +907,23 @@ mod native {
                 log::error!("input thread started before the audio clock");
                 return;
             };
-            let mut judge = Judge::new(chart);
-            let mut input_path = InputPathStats::default();
-            let mixer = &mut mixer;
+            // 시작 신호를 기다리는 동안(READY 연출 중) 쌓인 입력은 옛 시각을 달고 있어, 판정하면 키음이
+            // 수백 ms 늦게 몰아서 난다(실측 128~590ms). 판정·키음 없이 레인 상태만 넘기고 버린다.
             let mut emit = |event: PlayEvent| {
                 if play_events.push(event).is_err() {
                     shared.dropped_play_events.fetch_add(1, Ordering::Relaxed);
                 }
             };
+            let discarded = keyboard.wait(Some(Duration::ZERO), &mut |lane_event: LaneEvent| {
+                emit_lane_state(&clock, chart_zero_frame, lane_event, &mut emit);
+            });
+            if let Err(error) = discarded {
+                log::error!("keyboard wait failed: {error}");
+                return;
+            }
+            let mut judge = Judge::new(chart);
+            let mut input_path = InputPathStats::default();
+            let mixer = &mut mixer;
             while !shared.stop.load(Ordering::Acquire) {
                 let now_ns =
                     chart_time_ns(&clock, monotonic_now_ns(), chart_zero_frame) + judge_offset_ns;
@@ -1052,14 +1062,7 @@ mod native {
         lane_event: LaneEvent,
         emit: &mut impl FnMut(PlayEvent),
     ) -> Option<i64> {
-        let chart_ns = chart_time_ns(clock, lane_event.time_ns, chart_zero_frame);
-        emit(PlayEvent::Lane {
-            lane: lane_event.lane,
-            pressed: lane_event.pressed,
-            time_ns: chart_ns,
-            lane_changed: lane_event.lane_changed,
-            scratch_held: lane_event.scratch_held,
-        });
+        let chart_ns = emit_lane_state(clock, chart_zero_frame, lane_event, emit);
         if !lane_event.lane_changed {
             return None;
         }
@@ -1073,6 +1076,24 @@ mod native {
         let keysound = keysound?;
         mixer.play_for_input(keysound.0, lane_event.time_ns);
         Some(chart_ns)
+    }
+
+    // 레인 누름·뗌을 메인 스레드에 넘기고 그 차트 시각(ns)을 돌려준다.
+    fn emit_lane_state(
+        clock: &ClockSnapshot,
+        chart_zero_frame: u64,
+        lane_event: LaneEvent,
+        emit: &mut impl FnMut(PlayEvent),
+    ) -> i64 {
+        let chart_ns = chart_time_ns(clock, lane_event.time_ns, chart_zero_frame);
+        emit(PlayEvent::Lane {
+            lane: lane_event.lane,
+            pressed: lane_event.pressed,
+            time_ns: chart_ns,
+            lane_changed: lane_event.lane_changed,
+            scratch_held: lane_event.scratch_held,
+        });
+        chart_ns
     }
 
     struct PlayScene {
