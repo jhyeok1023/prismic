@@ -210,6 +210,39 @@ fn late_play_starts_at_cycle_start_and_is_counted() {
 }
 
 #[test]
+fn late_frames_are_summed_and_maxed() {
+    let (mut control, _input, mut render) =
+        create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), Vec::new());
+    render_frames(&mut render, 8);
+    control.send(MixerCommand::PlayAt {
+        keysound: 0,
+        frame: 3,
+    });
+    control.send(MixerCommand::PlayAt {
+        keysound: 0,
+        frame: 6,
+    });
+    render_frames(&mut render, 4);
+    let counters = control.counters();
+    assert_eq!(counters.late_plays, 2);
+    assert_eq!(counters.total_late_frames, 5 + 2);
+    assert_eq!(counters.max_late_frames, 5);
+}
+
+#[test]
+fn output_latency_range_is_unknown_until_recorded() {
+    let (control, _input, render) =
+        create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), Vec::new());
+    assert_eq!(control.counters().min_output_latency_ns, None);
+    assert_eq!(control.counters().max_output_latency_ns, None);
+    render.record_output_latency(9_000_000);
+    render.record_output_latency(4_000_000);
+    render.record_output_latency(6_000_000);
+    assert_eq!(control.counters().min_output_latency_ns, Some(4_000_000));
+    assert_eq!(control.counters().max_output_latency_ns, Some(9_000_000));
+}
+
+#[test]
 fn future_play_waits_for_its_frame() {
     let (mut control, _input, mut render) =
         create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), Vec::new());

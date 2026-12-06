@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use crate::clock::{AudioClock, ClockSnapshot};
 use crate::tuning::{
@@ -96,6 +96,13 @@ pub struct MixerCounters {
     pub dropped_commands: u64,
     /// 시작 프레임이 이미 지나서(또는 예약 자리가 없어서) 사이클 맨 앞에서 시작한 재생 수.
     pub late_plays: u64,
+    /// 늦은 재생이 예약 프레임보다 늦게 시작한 프레임 수의 합과 최댓값.
+    /// 예약 자리가 없어 늦어진 재생은 0으로 센다.
+    pub total_late_frames: u64,
+    pub max_late_frames: u64,
+    /// 백엔드가 `record_output_latency`로 기록한 출력 지연(ns)의 최솟값과 최댓값. 기록 전에는 `None`이다.
+    pub min_output_latency_ns: Option<i64>,
+    pub max_output_latency_ns: Option<i64>,
     /// 가장 최근 사이클의 길이(프레임). 백엔드가 기록하기 전에는 0이다.
     pub last_cycle_frames: u32,
 }
@@ -114,9 +121,42 @@ struct SharedState {
     stolen_voices: AtomicU64,
     dropped_commands: AtomicU64,
     late_plays: AtomicU64,
+    total_late_frames: AtomicU64,
+    max_late_frames: AtomicU64,
+    output_latency: LatencyRange,
     last_cycle_frames: AtomicU32,
     timeline_state: AtomicU8,
     busy_voices: AtomicU32,
+}
+
+struct LatencyRange {
+    min_ns: AtomicI64,
+    max_ns: AtomicI64,
+}
+
+impl Default for LatencyRange {
+    fn default() -> Self {
+        Self {
+            min_ns: AtomicI64::new(i64::MAX),
+            max_ns: AtomicI64::new(i64::MIN),
+        }
+    }
+}
+
+impl LatencyRange {
+    fn record(&self, latency_ns: i64) {
+        self.min_ns.fetch_min(latency_ns, Ordering::Relaxed);
+        self.max_ns.fetch_max(latency_ns, Ordering::Relaxed);
+    }
+
+    fn read(&self) -> (Option<i64>, Option<i64>) {
+        let min_ns = self.min_ns.load(Ordering::Relaxed);
+        let max_ns = self.max_ns.load(Ordering::Relaxed);
+        if min_ns > max_ns {
+            return (None, None);
+        }
+        (Some(min_ns), Some(max_ns))
+    }
 }
 
 impl SharedState {
@@ -204,10 +244,15 @@ impl MixerControl {
     }
 
     pub fn counters(&self) -> MixerCounters {
+        let (min_output_latency_ns, max_output_latency_ns) = self.shared.output_latency.read();
         MixerCounters {
             stolen_voices: self.shared.stolen_voices.load(Ordering::Relaxed),
             dropped_commands: self.shared.dropped_commands.load(Ordering::Relaxed),
             late_plays: self.shared.late_plays.load(Ordering::Relaxed),
+            total_late_frames: self.shared.total_late_frames.load(Ordering::Relaxed),
+            max_late_frames: self.shared.max_late_frames.load(Ordering::Relaxed),
+            min_output_latency_ns,
+            max_output_latency_ns,
             last_cycle_frames: self.shared.last_cycle_frames.load(Ordering::Relaxed),
         }
     }
@@ -299,6 +344,11 @@ impl MixerRender {
         self.shared.clock.write(ClockSnapshot { frame, heard_ns });
     }
 
+    /// 이번 사이클 첫 프레임이 들리기까지 남은 시간(ns). 들리는 시각 − 게시한 순간의 단조 시계다.
+    pub fn record_output_latency(&self, latency_ns: i64) {
+        self.shared.output_latency.record(latency_ns);
+    }
+
     pub fn record_cycle_frames(&self, frames: u32) {
         self.shared
             .last_cycle_frames
@@ -347,6 +397,13 @@ impl MixerRender {
             MixerCommand::PlayAt { keysound, frame } => {
                 if frame < cycle_start || self.pending_plays.len() == PENDING_PLAY_CAPACITY {
                     self.shared.late_plays.fetch_add(1, Ordering::Relaxed);
+                    let late_frames = cycle_start.saturating_sub(frame);
+                    self.shared
+                        .total_late_frames
+                        .fetch_add(late_frames, Ordering::Relaxed);
+                    self.shared
+                        .max_late_frames
+                        .fetch_max(late_frames, Ordering::Relaxed);
                     self.start_voice(keysound, cycle_start, cycle_start);
                 } else {
                     self.pending_plays.push(PendingPlay { keysound, frame });

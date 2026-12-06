@@ -22,6 +22,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{Interface, PCWSTR, w};
 
+use crate::clock::monotonic_now_ns;
 use crate::com::ComApartment;
 use crate::timing::{ClockPosition, heard_ns_from_position, hns_from_frames, snap_period_frames};
 
@@ -317,6 +318,7 @@ impl Output {
             )
         {
             mixer.publish_clock(cycle_first_frame, heard_ns);
+            mixer.record_output_latency(heard_ns.saturating_sub(monotonic_now_ns()));
         }
         Ok(())
     }

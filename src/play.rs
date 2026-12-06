@@ -17,8 +17,8 @@ mod native {
     const LATE_PLAY_WARN_DENOMINATOR: u64 = 20;
 
     use prismic_audio::{
-        ClockSnapshot, DEFAULT_VOICE_COUNT, MixerCommand, MixerConfig, MixerControl, MixerInput,
-        chart_ns_from_frame, create_mixer,
+        ClockSnapshot, DEFAULT_VOICE_COUNT, MIXER_SAMPLE_RATE_HZ, MixerCommand, MixerConfig,
+        MixerControl, MixerInput, chart_ns_from_frame, create_mixer, input_schedule_delay_ns,
     };
     use prismic_bga::{BgaAsset, BgaLoadResult, FrameUpdate, VideoFrames};
     use prismic_bms::{Chart, Lane, Note, NoteKind};
@@ -668,6 +668,23 @@ mod native {
                 counters.late_plays,
                 counters.last_cycle_frames
             );
+            let average_late_frames = counters
+                .total_late_frames
+                .checked_div(counters.late_plays)
+                .unwrap_or(0);
+            log::log!(
+                if has_audio_trouble {
+                    log::Level::Warn
+                } else {
+                    log::Level::Info
+                },
+                "audio: input schedule delay {:.2} ms, output latency min {} ms max {} ms, late avg {:.2} ms max {:.2} ms",
+                ms_from_ns(input_schedule_delay_ns(self.scene.requested_quantum_frames)),
+                optional_ms_text(counters.min_output_latency_ns),
+                optional_ms_text(counters.max_output_latency_ns),
+                ms_from_frames(average_late_frames),
+                ms_from_frames(counters.max_late_frames)
+            );
             gpu.destroy_texture_set(self.set);
             self.started_at?;
             print_score(
@@ -723,6 +740,18 @@ mod native {
     /// 늦은 재생이 입력의 5%를 넘을 때만 경고한다. 기준값은 실측 전 추정이라 조정 대상이다.
     fn late_play_rate_is_high(late_plays: u64, judged_inputs: u32) -> bool {
         late_plays * LATE_PLAY_WARN_DENOMINATOR > u64::from(judged_inputs)
+    }
+
+    fn ms_from_ns(ns: i64) -> f64 {
+        ns as f64 / 1_000_000.0
+    }
+
+    fn ms_from_frames(frames: u64) -> f64 {
+        frames as f64 * 1000.0 / f64::from(MIXER_SAMPLE_RATE_HZ)
+    }
+
+    fn optional_ms_text(ns: Option<i64>) -> String {
+        ns.map_or_else(|| "n/a".to_owned(), |ns| format!("{:.2}", ms_from_ns(ns)))
     }
 
     fn print_score(score: &ScoreBoard, gauge: &GrooveGauge, dropped_play_events: u64) {

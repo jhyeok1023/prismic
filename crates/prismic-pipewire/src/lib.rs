@@ -188,6 +188,9 @@ fn process(stream: &Stream, state: &mut CallbackState) {
         && let Some(heard_ns) = first_frame_heard_ns(&time)
     {
         state.mixer.publish_clock(cycle_first_frame, heard_ns);
+        state
+            .mixer
+            .record_output_latency(heard_ns.saturating_sub(time.now()));
     }
 }
 
