@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod i18n;
 mod skins;
 mod ui_font;
 
@@ -8,16 +9,18 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use iced::keyboard::{self, key::Physical};
+use iced::widget::Text as TextWidget;
 use iced::widget::{
     button, checkbox, column, container, pick_list, row, rule, scrollable, space, text, text_input,
 };
 use iced::{Element, Font, Length, Size, Subscription, Task};
 use prismic_config::{
-    Config, GREEN_NUMBER_RANGE, KeysConfig, MAX_FPS_CHOICES, OFFSET_MS_RANGE, OffsetValue,
-    PresentModeSetting, QUANTUM_FRAME_CHOICES, Resolution, STANDARD_RESOLUTIONS, ScreenSkin,
-    WHITE_NUMBER_RANGE,
+    Config, GREEN_NUMBER_RANGE, KeysConfig, Language, MAX_FPS_CHOICES, OFFSET_MS_RANGE,
+    OffsetValue, PresentModeSetting, QUANTUM_FRAME_CHOICES, Resolution, STANDARD_RESOLUTIONS,
+    ScreenSkin, WHITE_NUMBER_RANGE,
 };
 
+use i18n::{Text, tr};
 use skins::{Screen, SkinEntry};
 
 const WINDOW_TITLE: &str = "prismic launcher";
@@ -27,19 +30,6 @@ const MIXER_SAMPLE_RATE_HZ: f64 = 48_000.0;
 const SPACING: f32 = 8.0;
 const PADDING: f32 = 16.0;
 const LABEL_WIDTH: f32 = 160.0;
-const KEY_SLOT_LABELS: [&str; KeysConfig::COUNT] = [
-    "스크래치 1",
-    "스크래치 2",
-    "1번 건반",
-    "2번 건반",
-    "3번 건반",
-    "4번 건반",
-    "5번 건반",
-    "6번 건반",
-    "7번 건반",
-    "START (곡 선택 옵션 패널)",
-    "SELECT (곡 선택 옵션 패널)",
-];
 const PANEL_SLOT_START: usize = KeysConfig::PANEL_START_SLOT;
 
 fn main() -> iced::Result {
@@ -48,7 +38,7 @@ fn main() -> iced::Result {
         .title(WINDOW_TITLE)
         .window_size(WINDOW_SIZE)
         .subscription(Launcher::subscription)
-        .default_font(Font::with_name(ui_font::family()))
+        .default_font(Font::with_name(ui_font::family(Language::Korean)))
         .run()
 }
 
@@ -67,9 +57,11 @@ struct Launcher {
     judge_offset_text: String,
     display_offset_text: String,
     /// 입력 중인 스킨 오프셋 글자. 키는 (화면, 오프셋 제목, 축)이고, 정수일 때만 `config`에 넣는다.
-    offset_texts: BTreeMap<(&'static str, String, usize), String>,
+    offset_texts: BTreeMap<(Screen, String, usize), String>,
     /// 키 입력을 기다리는 `KeysConfig::names` 위치.
     capturing_key: Option<usize>,
+    /// 선택한 언어의 글리프가 있는 폰트. 위젯마다 지정한다(기본 폰트는 실행 중에 못 바꾼다).
+    font: Font,
 }
 
 #[derive(Debug, Clone)]
@@ -110,15 +102,18 @@ impl Tab {
         Self::Keys,
     ];
 
-    fn label(self) -> &'static str {
-        match self {
-            Self::Skin => "스킨",
-            Self::Bms => "BMS 폴더",
-            Self::Video => "화면",
-            Self::Audio => "오디오",
-            Self::Play => "플레이",
-            Self::Keys => "키설정",
-        }
+    fn label(self, language: Language) -> &'static str {
+        tr(
+            language,
+            match self {
+                Self::Skin => Text::TabSkin,
+                Self::Bms => Text::TabBms,
+                Self::Video => Text::TabVideo,
+                Self::Audio => Text::TabAudio,
+                Self::Play => Text::TabPlay,
+                Self::Keys => Text::TabKeys,
+            },
+        )
     }
 }
 
@@ -159,6 +154,7 @@ enum Message {
     SuddenPlusToggled(bool),
     SuddenWhiteEdited(String),
     LiftWhiteEdited(String),
+    LanguageSelected(Language),
     JudgeOffsetEdited(String),
     DisplayOffsetEdited(String),
     AutoplayToggled(bool),
@@ -174,20 +170,20 @@ impl Launcher {
     fn boot() -> (Self, Task<Message>) {
         let (paths, path_error) = match launcher_paths() {
             Ok(paths) => (Some(paths), None),
-            Err(error) => (None, Some(format!("실행 파일 위치를 알 수 없음: {error}"))),
+            Err(error) => (None, Some(error.to_string())),
         };
         let (config, config_error) = match &paths {
             Some(paths) => match prismic_config::load(&paths.config) {
                 Ok(config) => (config, None),
-                Err(error) => (
-                    Config::default(),
-                    Some(format!(
-                        "설정 파일을 읽지 못해 기본값을 씀(저장하면 덮어씀): {error}"
-                    )),
-                ),
+                Err(error) => (Config::default(), Some(error.to_string())),
             },
             None => (Config::default(), None),
         };
+        // 설정을 읽지 못하면 언어도 기본값이므로 오류 문구는 기본 언어(한국어)로 보인다.
+        let language = config.launcher.language;
+        let status = path_error
+            .map(|error| i18n::path_unknown(language, &error))
+            .or_else(|| config_error.map(|error| i18n::config_read_failed(language, &error)));
         let scan_skins = match &paths {
             Some(paths) => {
                 let skins_dir = paths.skins_dir.clone();
@@ -211,7 +207,8 @@ impl Launcher {
             paths,
             skins: SkinList::Scanning,
             devices: DeviceList::Loading,
-            status: path_error.or(config_error),
+            font: Font::with_name(ui_font::family(language)),
+            status,
         };
         let list_devices = Task::perform(async { list_devices() }, Message::DevicesListed);
         (launcher, Task::batch([scan_skins, list_devices]))
@@ -257,22 +254,19 @@ impl Launcher {
                         .or_default();
                     *offset_axis_mut(offset, axis) = value;
                 }
-                self.offset_texts
-                    .insert((screen.label(), title, axis), text);
+                self.offset_texts.insert((screen, title, axis), text);
             }
             Message::AddBmsFolders => {
-                return Task::perform(pick_folders(), Message::BmsFoldersPicked);
+                return Task::perform(pick_folders(self.language()), Message::BmsFoldersPicked);
             }
             Message::BmsFoldersPicked(folders) => {
                 if !folders.is_empty() {
                     let added = add_new_folders(&mut self.config.bms.folders, folders);
-                    self.status = Some(match added.skipped {
-                        0 => format!("폴더 {}개 추가함", added.added),
-                        skipped => format!(
-                            "폴더 {}개 추가함, 이미 있는 {skipped}개는 건너뜀",
-                            added.added
-                        ),
-                    });
+                    self.status = Some(i18n::folders_added(
+                        self.language(),
+                        added.added,
+                        added.skipped,
+                    ));
                 }
             }
             Message::RemoveBmsFolder(index) => {
@@ -280,13 +274,18 @@ impl Launcher {
                     self.config.bms.folders.remove(index);
                 }
             }
+            Message::LanguageSelected(language) => {
+                self.config.launcher.language = language;
+                self.font = Font::with_name(ui_font::family(language));
+                self.status = None;
+            }
             Message::ResolutionSelected(resolution) => self.config.video.window_size = resolution,
             Message::FullscreenToggled(fullscreen) => self.config.video.fullscreen = fullscreen,
             Message::XwaylandToggled(xwayland) => self.config.video.xwayland = xwayland,
             Message::PresentModeSelected(mode) => self.config.video.present_mode = mode,
-            Message::MaxFpsSelected(MaxFpsChoice(max_fps)) => self.config.video.max_fps = max_fps,
-            Message::QuantumSelected(QuantumChoice(frames)) => {
-                self.config.audio.quantum_frames = frames;
+            Message::MaxFpsSelected(choice) => self.config.video.max_fps = choice.max_fps,
+            Message::QuantumSelected(choice) => {
+                self.config.audio.quantum_frames = choice.frames;
             }
             Message::DevicesListed(Ok(devices)) => self.devices = DeviceList::Ready(devices),
             Message::DevicesListed(Err(error)) => self.devices = DeviceList::Failed(error),
@@ -298,11 +297,11 @@ impl Launcher {
                         self.status = None;
                     }
                     _ => {
-                        self.status = Some(format!(
-                            "녹색 숫자는 {}~{} 정수만 됨 (저장값 {} 유지)",
-                            GREEN_NUMBER_RANGE.start(),
-                            GREEN_NUMBER_RANGE.end(),
-                            self.config.play.green_number
+                        self.status = Some(i18n::green_number_range(
+                            self.language(),
+                            *GREEN_NUMBER_RANGE.start(),
+                            *GREEN_NUMBER_RANGE.end(),
+                            self.config.play.green_number,
                         ));
                     }
                 }
@@ -312,6 +311,7 @@ impl Launcher {
             Message::SuddenWhiteEdited(edited) => {
                 let lift_white = self.config.play.lift_white;
                 self.status = edit_white_number(
+                    self.language(),
                     "SUD+",
                     &edited,
                     lift_white,
@@ -322,6 +322,7 @@ impl Launcher {
             Message::LiftWhiteEdited(edited) => {
                 let sudden_white = self.config.play.sudden_white;
                 self.status = edit_white_number(
+                    self.language(),
                     "LIFT",
                     &edited,
                     sudden_white,
@@ -331,7 +332,8 @@ impl Launcher {
             }
             Message::JudgeOffsetEdited(edited) => {
                 self.status = edit_offset_ms(
-                    "판정 오프셋",
+                    self.language(),
+                    i18n::offset_name(self.language(), false),
                     &edited,
                     &mut self.config.play.judge_offset_ms,
                 );
@@ -339,7 +341,8 @@ impl Launcher {
             }
             Message::DisplayOffsetEdited(edited) => {
                 self.status = edit_offset_ms(
-                    "디스플레이 오프셋",
+                    self.language(),
+                    i18n::offset_name(self.language(), true),
                     &edited,
                     &mut self.config.play.display_offset_ms,
                 );
@@ -358,13 +361,13 @@ impl Launcher {
             }
             Message::Save => {
                 self.status = Some(match self.save() {
-                    Ok(path) => format!("저장함: {}", path.display()),
+                    Ok(path) => i18n::saved(self.language(), &path),
                     Err(error) => error,
                 });
             }
             Message::Launch => {
                 self.status = Some(match self.save().and_then(|_| self.launch()) {
-                    Ok(()) => "게임을 실행함".to_owned(),
+                    Ok(()) => tr(self.language(), Text::Launched).to_owned(),
                     Err(error) => error,
                 });
             }
@@ -434,6 +437,14 @@ impl Launcher {
         self.offset_texts.clear();
     }
 
+    fn language(&self) -> Language {
+        self.config.launcher.language
+    }
+
+    fn txt<'a>(&self, content: impl iced::widget::text::IntoFragment<'a>) -> TextWidget<'a> {
+        text(content).font(self.font)
+    }
+
     fn subscription(&self) -> Subscription<Message> {
         if self.capturing_key.is_some() {
             keyboard::listen().map(Message::KeyEvent)
@@ -449,14 +460,19 @@ impl Launcher {
             return;
         };
         let Physical::Code(code) = physical_key else {
-            self.status = Some("지원하지 않는 키".to_owned());
+            self.status = Some(tr(self.language(), Text::UnsupportedKey).to_owned());
             return;
         };
         if *code == keyboard::key::Code::Escape {
             self.capturing_key = None;
             return;
         }
-        match assign_key(&mut self.config.keys, slot, &format!("{code:?}")) {
+        match assign_key(
+            self.language(),
+            &mut self.config.keys,
+            slot,
+            &format!("{code:?}"),
+        ) {
             Ok(()) => {
                 self.capturing_key = None;
                 self.status = None;
@@ -468,7 +484,7 @@ impl Launcher {
     fn save(&self) -> Result<PathBuf, String> {
         let paths = self.paths()?;
         prismic_config::save(&paths.config, &self.config)
-            .map_err(|error| format!("저장하지 못함: {error}"))?;
+            .map_err(|error| i18n::save_failed(self.language(), &error.to_string()))?;
         Ok(paths.config.clone())
     }
 
@@ -476,7 +492,9 @@ impl Launcher {
         let paths = self.paths()?;
         let mut child = std::process::Command::new(&paths.game_exe)
             .spawn()
-            .map_err(|error| format!("{}를 실행하지 못함: {error}", paths.game_exe.display()))?;
+            .map_err(|error| {
+                i18n::launch_failed(self.language(), &paths.game_exe, &error.to_string())
+            })?;
         // 게임이 끝나면 좀비 프로세스로 남지 않게 거둔다.
         std::thread::spawn(move || {
             if let Err(error) = child.wait() {
@@ -489,10 +507,11 @@ impl Launcher {
     fn paths(&self) -> Result<&LauncherPaths, String> {
         self.paths
             .as_ref()
-            .ok_or_else(|| "실행 파일 위치를 알 수 없어 저장할 수 없음".to_owned())
+            .ok_or_else(|| tr(self.language(), Text::NoExePath).to_owned())
     }
 
     fn view(&self) -> Element<'_, Message> {
+        let language = self.language();
         let tabs = Tab::ALL.iter().fold(row![].spacing(SPACING), |tabs, &tab| {
             let style = if tab == self.tab {
                 button::primary
@@ -500,11 +519,23 @@ impl Launcher {
                 button::subtle
             };
             tabs.push(
-                button(text(tab.label()))
+                button(self.txt(tab.label(language)))
                     .on_press(Message::TabSelected(tab))
                     .style(style),
             )
         });
+        let tab_bar = row![
+            tabs,
+            space::horizontal(),
+            pick_list(
+                LANGUAGE_CHOICES,
+                Some(LanguageChoice(language)),
+                |choice: LanguageChoice| Message::LanguageSelected(choice.0),
+            )
+            .font(self.font),
+        ]
+        .spacing(SPACING)
+        .align_y(iced::Alignment::Center);
         // BMS 폴더 목록은 자체 스크롤 영역을 가지므로 바깥 스크롤로 감싸지 않는다.
         let page: Element<'_, Message> = match self.tab {
             Tab::Skin => scrollable(self.skin_view()).height(Length::Fill).into(),
@@ -515,16 +546,17 @@ impl Launcher {
             Tab::Keys => scrollable(self.keys_view()).height(Length::Fill).into(),
         };
         let footer = row![
-            text(self.status.as_deref().unwrap_or("")).width(Length::Fill),
-            button("저장")
+            self.txt(self.status.as_deref().unwrap_or(""))
+                .width(Length::Fill),
+            button(self.txt(tr(language, Text::Save)))
                 .on_press(Message::Save)
                 .style(button::secondary),
-            button("실행").on_press(Message::Launch),
+            button(self.txt(tr(language, Text::Launch))).on_press(Message::Launch),
         ]
         .spacing(SPACING)
         .align_y(iced::Alignment::Center);
         column![
-            container(tabs).padding([PADDING, PADDING]),
+            container(tab_bar).padding([PADDING, PADDING]),
             rule::horizontal(1),
             container(page).padding(PADDING).height(Length::Fill),
             rule::horizontal(1),
@@ -534,8 +566,9 @@ impl Launcher {
     }
 
     fn skin_view(&self) -> Element<'_, Message> {
+        let language = self.language();
         let SkinList::Ready(skins) = &self.skins else {
-            return text("스킨 폴더를 읽는 중...").into();
+            return self.txt(tr(language, Text::Scanning)).into();
         };
         let themes = skins::themes(skins);
         if themes.is_empty() {
@@ -544,13 +577,15 @@ impl Launcher {
                 .as_ref()
                 .map(|paths| paths.skins_dir.display().to_string())
                 .unwrap_or_default();
-            return text(format!("{skins_dir}에서 스킨 테마를 찾지 못함")).into();
+            return self.txt(i18n::no_themes(language, &skins_dir)).into();
         }
         let theme = self.config.skin.theme.clone();
         let mut content = column![labeled(
-            "테마",
+            self.font,
+            tr(language, Text::Theme),
             pick_list(themes, theme.clone(), Message::ThemeSelected)
-                .placeholder("테마 선택")
+                .font(self.font)
+                .placeholder(tr(language, Text::SelectTheme))
                 .width(Length::Fill),
         )]
         .spacing(SPACING);
@@ -570,6 +605,7 @@ impl Launcher {
         theme: &str,
         screen: Screen,
     ) -> Element<'a, Message> {
+        let language = self.language();
         let choices: Vec<SkinChoice> = skins
             .iter()
             .enumerate()
@@ -584,23 +620,25 @@ impl Launcher {
         });
         let selected = selected_index
             .and_then(|index| choices.iter().find(|choice| choice.index == index).cloned());
-        let label = format!("{} 스킨", screen.label());
+        let label = i18n::skin_label(language, screen.label(language));
         if choices.is_empty() && selected.is_none() {
-            return labeled(&label, text("이 테마에 없음"));
+            return labeled(self.font, &label, self.txt(tr(language, Text::NotInTheme)));
         }
         let mut content = column![labeled(
+            self.font,
             &label,
             pick_list(choices, selected, move |choice| Message::SkinSelected(
                 screen, choice
             ))
-            .placeholder("스킨 선택")
+            .font(self.font)
+            .placeholder(tr(language, Text::SelectSkin))
             .width(Length::Fill),
         )]
         .spacing(SPACING);
         match (selected_index, configured) {
             (Some(index), _) => {
                 let skin = &skins[index];
-                content = content.push(text(skin.relative_path.display().to_string()).size(12));
+                content = content.push(self.txt(skin.relative_path.display().to_string()).size(12));
                 for option in &skin.custom_options {
                     content = content.push(self.custom_option_view(screen, option));
                 }
@@ -612,10 +650,7 @@ impl Launcher {
                 }
             }
             (None, Some(missing)) => {
-                content = content.push(text(format!(
-                    "설정된 스킨을 찾지 못함: {}",
-                    missing.display()
-                )));
+                content = content.push(self.txt(i18n::missing_skin(language, missing)));
             }
             (None, None) => {}
         }
@@ -646,6 +681,7 @@ impl Launcher {
         let selected = choices.get(selected_index).cloned();
         let title = option.title.clone();
         labeled(
+            self.font,
             &option.title,
             pick_list(choices, selected, move |choice: LabelChoice| {
                 Message::SkinOptionSelected {
@@ -654,6 +690,7 @@ impl Launcher {
                     label_index: choice.index,
                 }
             })
+            .font(self.font)
             .width(Length::Fill),
         )
     }
@@ -674,16 +711,17 @@ impl Launcher {
             if !offset.allowed[axis] {
                 continue;
             }
-            let key = (screen.label(), offset.title.clone(), axis);
+            let key = (screen, offset.title.clone(), axis);
             let shown = self
                 .offset_texts
                 .get(&key)
                 .cloned()
                 .unwrap_or_else(|| offset_axis(&saved, axis).to_string());
             let title = offset.title.clone();
-            fields = fields.push(text(*name));
+            fields = fields.push(self.txt(*name));
             fields = fields.push(
                 text_input("0", &shown)
+                    .font(self.font)
                     .on_input(move |text| Message::SkinOffsetEdited {
                         screen,
                         title: title.clone(),
@@ -693,7 +731,7 @@ impl Launcher {
                     .width(Length::Fixed(OFFSET_INPUT_WIDTH)),
             );
         }
-        labeled(&offset.title, fields)
+        labeled(self.font, &offset.title, fields)
     }
 
     fn custom_file_view<'a>(
@@ -701,8 +739,13 @@ impl Launcher {
         screen: Screen,
         file: &'a skins::CustomFileEntry,
     ) -> Element<'a, Message> {
+        let language = self.language();
         if file.candidates.is_empty() {
-            return labeled(&file.title, text("고를 파일 없음"));
+            return labeled(
+                self.font,
+                &file.title,
+                self.txt(tr(language, Text::NoFilesToChoose)),
+            );
         }
         // 선택이 없으면 스킨 로더가 기본 이름, 그다음 정렬 첫 파일을 쓴다.
         let current = screen_skin(&self.config, screen)
@@ -719,6 +762,7 @@ impl Launcher {
             .cloned();
         let title = file.title.clone();
         labeled(
+            self.font,
             &file.title,
             pick_list(file.candidates.as_slice(), selected, move |name: String| {
                 Message::SkinFileSelected {
@@ -727,32 +771,33 @@ impl Launcher {
                     name,
                 }
             })
+            .font(self.font)
             .width(Length::Fill),
         )
     }
 
     fn bms_view(&self) -> Element<'_, Message> {
+        let language = self.language();
         let folders = &self.config.bms.folders;
         let header = row![
-            text(format!("폴더 {}개", folders.len())).width(Length::Fill),
-            button("폴더 추가").on_press(Message::AddBmsFolders),
+            self.txt(i18n::folder_count(language, folders.len()))
+                .width(Length::Fill),
+            button(self.txt(tr(language, Text::AddFolder))).on_press(Message::AddBmsFolders),
         ]
         .spacing(SPACING)
         .align_y(iced::Alignment::Center);
         let list: Element<'_, Message> = if folders.is_empty() {
-            container(text(
-                "추가한 폴더 없음. 폴더 추가에서 여러 폴더를 한 번에 고를 수 있음",
-            ))
-            .center(Length::Fill)
-            .into()
+            container(self.txt(tr(language, Text::NoFolders)))
+                .center(Length::Fill)
+                .into()
         } else {
             let rows = folders.iter().enumerate().fold(
                 column![].spacing(SPACING),
                 |rows, (index, folder)| {
                     rows.push(
                         row![
-                            text(folder.display().to_string()).width(Length::Fill),
-                            button("제거")
+                            self.txt(folder.display().to_string()).width(Length::Fill),
+                            button(self.txt(tr(language, Text::Remove)))
                                 .on_press(Message::RemoveBmsFolder(index))
                                 .style(button::danger),
                         ]
@@ -777,50 +822,66 @@ impl Launcher {
     }
 
     fn video_view(&self) -> Element<'_, Message> {
+        let language = self.language();
         let video = &self.config.video;
         let mut resolutions = STANDARD_RESOLUTIONS.to_vec();
         if !resolutions.contains(&video.window_size) {
             resolutions.push(video.window_size);
         }
-        let mut max_fps_choices: Vec<MaxFpsChoice> =
-            MAX_FPS_CHOICES.iter().copied().map(MaxFpsChoice).collect();
+        let mut max_fps_choices: Vec<MaxFpsChoice> = MAX_FPS_CHOICES
+            .iter()
+            .map(|&max_fps| MaxFpsChoice { max_fps, language })
+            .collect();
         if !MAX_FPS_CHOICES.contains(&video.max_fps) {
-            max_fps_choices.push(MaxFpsChoice(video.max_fps));
+            max_fps_choices.push(MaxFpsChoice {
+                max_fps: video.max_fps,
+                language,
+            });
         }
         let resolution_label = if video.fullscreen {
-            "창 크기 (전체화면에서는 모니터 해상도)"
+            tr(language, Text::WindowSizeFullscreen)
         } else {
-            "창 크기"
+            tr(language, Text::WindowSize)
         };
         let view = column![
             labeled(
+                self.font,
                 resolution_label,
                 pick_list(
                     resolutions,
                     Some(video.window_size),
                     Message::ResolutionSelected
                 )
+                .font(self.font)
                 .width(Length::Fill),
             ),
             checkbox(video.fullscreen)
-                .label("전체화면 (보더리스)")
+                .font(self.font)
+                .label(tr(language, Text::Fullscreen))
                 .on_toggle(Message::FullscreenToggled),
             labeled(
-                "화면 동기화",
+                self.font,
+                tr(language, Text::PresentMode),
                 pick_list(
                     PresentModeSetting::ALL,
                     Some(video.present_mode),
                     Message::PresentModeSelected
                 )
+                .font(self.font)
                 .width(Length::Fill),
             ),
             labeled(
-                "프레임 제한",
+                self.font,
+                tr(language, Text::MaxFps),
                 pick_list(
                     max_fps_choices,
-                    Some(MaxFpsChoice(video.max_fps)),
+                    Some(MaxFpsChoice {
+                        max_fps: video.max_fps,
+                        language
+                    }),
                     Message::MaxFpsSelected
                 )
+                .font(self.font)
                 .width(Length::Fill),
             ),
         ]
@@ -828,7 +889,8 @@ impl Launcher {
         if cfg!(target_os = "linux") {
             view.push(
                 checkbox(video.xwayland)
-                    .label("XWayland로 실행 (화면공유 중 VSYNC가 20fps로 떨어질 때)")
+                    .font(self.font)
+                    .label(tr(language, Text::Xwayland))
                     .on_toggle(Message::XwaylandToggled),
             )
             .into()
@@ -838,48 +900,64 @@ impl Launcher {
     }
 
     fn audio_view(&self) -> Element<'_, Message> {
+        let language = self.language();
         let audio = &self.config.audio;
         let quantum_choices: Vec<QuantumChoice> = QUANTUM_FRAME_CHOICES
             .iter()
-            .copied()
-            .map(QuantumChoice)
+            .map(|&frames| QuantumChoice { frames, language })
             .collect();
         let device_row: Element<'_, Message> = match &self.devices {
-            DeviceList::Loading => labeled("출력 장치", text("장치 목록을 읽는 중...")),
+            DeviceList::Loading => labeled(
+                self.font,
+                tr(language, Text::OutputDevice),
+                self.txt(tr(language, Text::ReadingDevices)),
+            ),
             DeviceList::Failed(error) => column![
-                labeled("출력 장치", text("시스템 기본")),
-                text(format!("장치 목록을 읽지 못함: {error}")).size(12),
+                labeled(
+                    self.font,
+                    tr(language, Text::OutputDevice),
+                    self.txt(tr(language, Text::SystemDefault)),
+                ),
+                self.txt(i18n::devices_failed(language, error)).size(12),
             ]
             .spacing(SPACING)
             .into(),
             DeviceList::Ready(devices) => {
-                let mut choices = vec![DeviceChoice::system_default()];
+                let mut choices = vec![DeviceChoice::system_default(language)];
                 choices.extend(devices.iter().cloned());
                 let selected = match &audio.output_device {
-                    None => DeviceChoice::system_default(),
+                    None => DeviceChoice::system_default(language),
                     Some(node_name) => choices
                         .iter()
                         .find(|choice| choice.node_name.as_ref() == Some(node_name))
                         .cloned()
-                        .unwrap_or_else(|| DeviceChoice::disconnected(node_name)),
+                        .unwrap_or_else(|| DeviceChoice::disconnected(language, node_name)),
                 };
                 if !choices.contains(&selected) {
                     choices.push(selected.clone());
                 }
                 labeled(
-                    "출력 장치",
-                    pick_list(choices, Some(selected), Message::DeviceSelected).width(Length::Fill),
+                    self.font,
+                    tr(language, Text::OutputDevice),
+                    pick_list(choices, Some(selected), Message::DeviceSelected)
+                        .font(self.font)
+                        .width(Length::Fill),
                 )
             }
         };
         column![
             labeled(
-                "버퍼 크기",
+                self.font,
+                tr(language, Text::BufferSize),
                 pick_list(
                     quantum_choices,
-                    Some(QuantumChoice(audio.quantum_frames)),
+                    Some(QuantumChoice {
+                        frames: audio.quantum_frames,
+                        language
+                    }),
                     Message::QuantumSelected
                 )
+                .font(self.font)
                 .width(Length::Fill),
             ),
             device_row,
@@ -889,80 +967,95 @@ impl Launcher {
     }
 
     fn keys_view(&self) -> Element<'_, Message> {
+        let language = self.language();
         let mut content = column![].spacing(SPACING);
         let names = self.config.keys.names();
-        for (slot, (label, name)) in KEY_SLOT_LABELS.into_iter().zip(names).enumerate() {
+        for (slot, name) in names.into_iter().enumerate() {
+            let label = i18n::key_slot_label(language, slot);
             if slot == PANEL_SLOT_START {
                 content = content.push(rule::horizontal(1));
             }
             let caption = if self.capturing_key == Some(slot) {
-                "키를 누르세요 (Esc: 취소)".to_owned()
+                tr(language, Text::KeyCapturing).to_owned()
             } else {
                 name.to_owned()
             };
             content = content.push(labeled(
-                label,
-                button(text(caption))
+                self.font,
+                &label,
+                button(self.txt(caption))
                     .on_press(Message::KeyCaptureStarted(slot))
                     .width(Length::Fill)
                     .style(button::secondary),
             ));
         }
         content
+            .push(self.txt(tr(language, Text::KeysHelp)).size(12))
             .push(
-                text("키 이름은 키보드 배열과 상관없는 물리 위치다(US 배열 기준). 스크래치는 키 둘 중 어느 쪽을 쳐도 입력이다. 같은 키를 두 곳에 쓸 수 없다. 바꾼 키는 게임을 다시 실행해야 적용된다.")
-                    .size(12),
+                button(self.txt(tr(language, Text::KeysReset)))
+                    .on_press(Message::KeysReset)
+                    .style(button::secondary),
             )
-            .push(button("기본값으로").on_press(Message::KeysReset).style(button::secondary))
             .into()
     }
 
     fn play_view(&self) -> Element<'_, Message> {
+        let language = self.language();
         column![
             labeled(
-                "녹색 숫자",
+                self.font,
+                tr(language, Text::GreenNumber),
                 text_input("300", &self.green_number_text)
+                    .font(self.font)
                     .on_input(Message::GreenNumberEdited)
                     .width(Length::Fill),
             ),
-            text("플레이 중 Enter(START)를 누른 채 검은 건반은 빠르게, 흰 건반은 느리게 바꾼다. 바꾼 값은 곡이 끝날 때 저장된다.")
-                .size(12),
+            self.txt(tr(language, Text::GreenHelp)).size(12),
             checkbox(self.config.play.sudden_plus)
-                .label("SUD+ (위쪽 레인 커버)")
+                .font(self.font)
+                .label(tr(language, Text::SuddenPlus))
                 .on_toggle(Message::SuddenPlusToggled),
             labeled(
-                "SUD+ 흰 숫자",
+                self.font,
+                tr(language, Text::SuddenWhite),
                 text_input("0", &self.sudden_white_text)
+                    .font(self.font)
                     .on_input(Message::SuddenWhiteEdited)
                     .width(Length::Fill),
             ),
             labeled(
-                "LIFT 흰 숫자",
+                self.font,
+                tr(language, Text::LiftWhite),
                 text_input("0", &self.lift_white_text)
+                    .font(self.font)
                     .on_input(Message::LiftWhiteEdited)
                     .width(Length::Fill),
             ),
-            text("흰 숫자는 레인 전체를 1000으로 본 가린 길이다. 녹색 숫자는 가리지 않은 구간의 시간이다. 플레이 중 Enter를 두 번 누르면 SUD+를 켜고 끄고, Enter+스크래치로 SUD+를 내린다(끝에서 0으로 돌아간다). LIFT는 0이면 끈다.")
-                .size(12),
+            self.txt(tr(language, Text::WhiteHelp)).size(12),
             labeled(
-                "판정 오프셋(ms)",
+                self.font,
+                tr(language, Text::JudgeOffset),
                 text_input("0", &self.judge_offset_text)
+                    .font(self.font)
                     .on_input(Message::JudgeOffsetEdited)
                     .width(Length::Fill),
             ),
             labeled(
-                "디스플레이 오프셋(ms)",
+                self.font,
+                tr(language, Text::DisplayOffset),
                 text_input("0", &self.display_offset_text)
+                    .font(self.font)
                     .on_input(Message::DisplayOffsetEdited)
                     .width(Length::Fill),
             ),
-            text("판정 오프셋은 입력 시각에, 디스플레이 오프셋은 노트를 그리는 시각에 더한다. 곡 선택에서 패널 키 둘을 함께 누른 채 3번·5번 건반으로 판정 오프셋을 1ms씩 바꿀 수 있다.")
-                .size(12),
+            self.txt(tr(language, Text::OffsetHelp)).size(12),
             checkbox(self.config.play.autoplay)
-                .label("오토플레이 (기록을 남기지 않음)")
+                .font(self.font)
+                .label(tr(language, Text::Autoplay))
                 .on_toggle(Message::AutoplayToggled),
             checkbox(self.config.play.bga)
-                .label("BGA")
+                .font(self.font)
+                .label(tr(language, Text::Bga))
                 .on_toggle(Message::BgaToggled),
         ]
         .spacing(SPACING)
@@ -972,17 +1065,20 @@ impl Launcher {
 
 /// `slot`(`KeysConfig::names` 위치)에 키를 지정한다. 레인 키끼리, 패널 키끼리, 레인 키와 패널 키 사이에
 /// 같은 키를 쓸 수 없고 게임이 모르는 키도 받지 않는다.
-fn assign_key(keys: &mut KeysConfig, slot: usize, name: &str) -> Result<(), String> {
+fn assign_key(
+    language: Language,
+    keys: &mut KeysConfig,
+    slot: usize,
+    name: &str,
+) -> Result<(), String> {
     if prismic_input::Key::from_name(name).is_none() {
-        return Err(format!("{name}은(는) 지정할 수 없는 키"));
+        return Err(i18n::key_unassignable(language, name));
     }
     let names = keys.names();
     if let Some(other) = (0..KeysConfig::COUNT).find(|&other| other != slot && names[other] == name)
     {
-        return Err(format!(
-            "{name}은(는) 이미 {}에 쓰는 키",
-            KEY_SLOT_LABELS[other]
-        ));
+        let other_label = i18n::key_slot_label(language, other);
+        return Err(i18n::key_already_used(language, name, &other_label));
     }
     name.clone_into(keys.names_mut()[slot]);
     Ok(())
@@ -991,6 +1087,7 @@ fn assign_key(keys: &mut KeysConfig, slot: usize, name: &str) -> Result<(), Stri
 /// 흰 숫자 입력을 받아 `target`에 넣는다. 다른 덮개(`other_white`)와 합쳐 레인을 다 가리면 넣지 않는다.
 /// 돌려주는 값은 상태 표시줄 문구다.
 fn edit_white_number(
+    language: Language,
     name: &str,
     edited: &str,
     other_white: u32,
@@ -1001,11 +1098,12 @@ fn edit_white_number(
             *target = white;
             None
         }
-        _ => Some(format!(
-            "{name} 흰 숫자는 SUD+와 LIFT 합이 {}~{}인 정수만 됨 (저장값 {} 유지)",
-            WHITE_NUMBER_RANGE.start(),
-            WHITE_NUMBER_RANGE.end(),
-            target
+        _ => Some(i18n::white_number_range(
+            language,
+            name,
+            *WHITE_NUMBER_RANGE.start(),
+            *WHITE_NUMBER_RANGE.end(),
+            *target,
         )),
     }
 }
@@ -1030,17 +1128,23 @@ fn offset_axis_mut(offset: &mut OffsetValue, axis: usize) -> &mut i32 {
 }
 
 /// 오프셋 입력을 받아 `target`에 넣는다. 범위 밖이면 넣지 않는다. 돌려주는 값은 상태 표시줄 문구다.
-fn edit_offset_ms(name: &str, edited: &str, target: &mut i32) -> Option<String> {
+fn edit_offset_ms(
+    language: Language,
+    name: &str,
+    edited: &str,
+    target: &mut i32,
+) -> Option<String> {
     match edited.trim().parse::<i32>() {
         Ok(offset_ms) if OFFSET_MS_RANGE.contains(&offset_ms) => {
             *target = offset_ms;
             None
         }
-        _ => Some(format!(
-            "{name}은 {}~{} 정수만 됨 (저장값 {} 유지)",
-            OFFSET_MS_RANGE.start(),
-            OFFSET_MS_RANGE.end(),
-            target
+        _ => Some(i18n::offset_range(
+            language,
+            name,
+            *OFFSET_MS_RANGE.start(),
+            *OFFSET_MS_RANGE.end(),
+            *target,
         )),
     }
 }
@@ -1063,9 +1167,13 @@ fn screen_skin_mut(config: &mut Config, screen: Screen) -> &mut ScreenSkin {
     }
 }
 
-fn labeled<'a>(label: &str, control: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+fn labeled<'a>(
+    font: Font,
+    label: &str,
+    control: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
     row![
-        text(label.to_owned()).width(LABEL_WIDTH),
+        text(label.to_owned()).font(font).width(LABEL_WIDTH),
         control.into(),
         space::horizontal().width(0),
     ]
@@ -1114,9 +1222,9 @@ fn game_exe_path(exe_dir: &Path) -> PathBuf {
     exe_dir.join(format!("{GAME_EXE_STEM}{}", std::env::consts::EXE_SUFFIX))
 }
 
-async fn pick_folders() -> Vec<PathBuf> {
+async fn pick_folders(language: Language) -> Vec<PathBuf> {
     rfd::AsyncFileDialog::new()
-        .set_title("BMS 폴더 선택")
+        .set_title(tr(language, Text::PickFolderTitle))
         .pick_folders()
         .await
         .unwrap_or_default()
@@ -1181,24 +1289,54 @@ impl fmt::Display for LabelChoice {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct QuantumChoice(u32);
+struct QuantumChoice {
+    frames: u32,
+    language: Language,
+}
 
 impl fmt::Display for QuantumChoice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let duration_ms = f64::from(self.0) * 1000.0 / MIXER_SAMPLE_RATE_HZ;
-        write!(f, "{} 프레임 ({duration_ms:.1} ms)", self.0)
+        let duration_ms = f64::from(self.frames) * 1000.0 / MIXER_SAMPLE_RATE_HZ;
+        f.write_str(&i18n::quantum_label(
+            self.language,
+            self.frames,
+            duration_ms,
+        ))
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct MaxFpsChoice(u32);
+struct MaxFpsChoice {
+    max_fps: u32,
+    language: Language,
+}
 
 impl fmt::Display for MaxFpsChoice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            0 => f.write_str("제한 없음"),
+        match self.max_fps {
+            0 => f.write_str(tr(self.language, Text::Unlimited)),
             max_fps => write!(f, "{max_fps} fps"),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LanguageChoice(Language);
+
+const LANGUAGE_CHOICES: [LanguageChoice; 4] = [
+    LanguageChoice(Language::Korean),
+    LanguageChoice(Language::English),
+    LanguageChoice(Language::Japanese),
+    LanguageChoice(Language::SimplifiedChinese),
+];
+
+impl fmt::Display for LanguageChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = i18n::LANGUAGE_NAMES
+            .iter()
+            .find(|(language, _)| *language == self.0)
+            .map_or("", |(_, name)| name);
+        f.write_str(name)
     }
 }
 
@@ -1210,18 +1348,18 @@ struct DeviceChoice {
 }
 
 impl DeviceChoice {
-    fn system_default() -> Self {
+    fn system_default(language: Language) -> Self {
         Self {
             node_name: None,
-            label: "시스템 기본".to_owned(),
+            label: tr(language, Text::SystemDefault).to_owned(),
         }
     }
 
     /// 설정에 있지만 지금 연결되지 않은 장치. 게임은 이 장치가 없으면 기본 장치로 출력한다.
-    fn disconnected(node_name: &str) -> Self {
+    fn disconnected(language: Language, node_name: &str) -> Self {
         Self {
             node_name: Some(node_name.to_owned()),
-            label: format!("{node_name} (연결 안 됨)"),
+            label: i18n::device_disconnected(language, node_name),
         }
     }
 }
@@ -1239,19 +1377,27 @@ mod tests {
     #[test]
     fn assign_key_rejects_duplicates_and_unknown_keys() {
         let mut keys = KeysConfig::default();
-        assert!(assign_key(&mut keys, 2, "KeyA").is_ok());
+        assert!(assign_key(Language::Korean, &mut keys, 2, "KeyA").is_ok());
         assert_eq!(keys.key1, "KeyA");
-        assert!(assign_key(&mut keys, 3, "KeyA").is_err());
-        assert!(assign_key(&mut keys, PANEL_SLOT_START, "KeyA").is_err());
-        assert!(assign_key(&mut keys, 3, "Escape").is_err());
+        assert!(assign_key(Language::Korean, &mut keys, 3, "KeyA").is_err());
+        assert!(assign_key(Language::Korean, &mut keys, PANEL_SLOT_START, "KeyA").is_err());
+        assert!(assign_key(Language::Korean, &mut keys, 3, "Escape").is_err());
         assert_eq!(keys.key2, "KeyD");
-        assert!(assign_key(&mut keys, 2, "KeyA").is_ok());
+        assert!(assign_key(Language::Korean, &mut keys, 2, "KeyA").is_ok());
+    }
+
+    fn quantum(frames: u32) -> String {
+        QuantumChoice {
+            frames,
+            language: Language::Korean,
+        }
+        .to_string()
     }
 
     #[test]
     fn quantum_choice_shows_frames_and_milliseconds() {
-        assert_eq!(QuantumChoice(128).to_string(), "128 프레임 (2.7 ms)");
-        assert_eq!(QuantumChoice(1024).to_string(), "1024 프레임 (21.3 ms)");
+        assert_eq!(quantum(128), "128 프레임 (2.7 ms)");
+        assert_eq!(quantum(1024), "1024 프레임 (21.3 ms)");
     }
 
     #[test]

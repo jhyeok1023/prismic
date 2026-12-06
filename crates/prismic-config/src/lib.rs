@@ -50,6 +50,37 @@ pub struct Config {
     pub audio: AudioConfig,
     pub play: PlayConfig,
     pub keys: KeysConfig,
+    pub launcher: LauncherConfig,
+}
+
+/// 런처만 읽는 설정. 게임은 이 값을 쓰지 않는다.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LauncherConfig {
+    pub language: Language,
+}
+
+/// 런처 UI 언어. 설정 파일에는 BCP 47 태그로 쓴다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Language {
+    #[default]
+    #[serde(rename = "ko")]
+    Korean,
+    #[serde(rename = "en")]
+    English,
+    #[serde(rename = "ja")]
+    Japanese,
+    #[serde(rename = "zh-Hans")]
+    SimplifiedChinese,
+}
+
+impl Language {
+    pub const ALL: [Self; 4] = [
+        Self::Korean,
+        Self::English,
+        Self::Japanese,
+        Self::SimplifiedChinese,
+    ];
 }
 
 /// 테마 하나(`Skins/` 아래 폴더)를 모든 화면에 쓰고, 화면마다 그 테마의 스킨 파일 하나를 고른다.
@@ -621,6 +652,23 @@ mod tests {
             names[KeysConfig::PANEL_SELECT_SLOT],
             DEFAULT_KEY_NAMES[KeysConfig::PANEL_SELECT_SLOT]
         );
+    }
+
+    #[test]
+    fn language_defaults_to_korean_and_round_trips_as_a_language_tag() {
+        assert_eq!(Config::default().launcher.language, Language::Korean);
+        for (tag, language) in [
+            ("ko", Language::Korean),
+            ("en", Language::English),
+            ("ja", Language::Japanese),
+            ("zh-Hans", Language::SimplifiedChinese),
+        ] {
+            let config = parse(&format!("[launcher]\nlanguage = \"{tag}\"\n")).unwrap();
+            assert_eq!(config.launcher.language, language);
+            let text = toml::to_string(&config).unwrap();
+            assert!(text.contains(&format!("language = \"{tag}\"")), "{text}");
+        }
+        assert!(parse("[launcher]\nlanguage = \"fr\"\n").is_err());
     }
 
     #[test]

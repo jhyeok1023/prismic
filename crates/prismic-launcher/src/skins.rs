@@ -1,14 +1,18 @@
 use std::path::{Path, PathBuf};
 
+use prismic_config::Language;
+
 use prismic_skin::{
     CustomOption, DECIDE_SKIN_TYPE, MUSIC_SELECT_SKIN_TYPE, RESULT_SKIN_TYPE,
     SEVEN_KEY_PLAY_SKIN_TYPE, custom_file_candidates, read_skin_header,
 };
 
+use crate::i18n::{Text, tr};
+
 const SKIN_EXTENSION: &str = "lr2skin";
 
 /// 스킨 파일 하나가 맡는 게임 화면.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Screen {
     Play,
     Select,
@@ -19,13 +23,16 @@ pub(crate) enum Screen {
 impl Screen {
     pub const ALL: [Self; 4] = [Self::Play, Self::Select, Self::Decide, Self::Result];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Play => "플레이",
-            Self::Select => "곡 선택",
-            Self::Decide => "곡 결정(로딩)",
-            Self::Result => "결과",
-        }
+    pub fn label(self, language: Language) -> &'static str {
+        tr(
+            language,
+            match self {
+                Self::Play => Text::ScreenPlay,
+                Self::Select => Text::ScreenSelect,
+                Self::Decide => Text::ScreenDecide,
+                Self::Result => Text::ScreenResult,
+            },
+        )
     }
 
     fn of_lr2_type(skin_type: i32) -> Option<Self> {

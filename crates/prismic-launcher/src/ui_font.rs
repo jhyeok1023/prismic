@@ -1,41 +1,76 @@
-//! 런처 기본 폰트 고르기.
+//! 런처 UI 폰트 고르기.
 //!
 //! cosmic-text는 지정한 폰트에 없는 글자를 자체 폴백 목록에서 찾는다. 한글이 DroidSansFallback으로
-//! 가면 음절을 자모 글리프로 쪼개 그리므로, 한글 음절이 있는 폰트를 기본으로 지정해야 한다.
+//! 가면 음절을 자모 글리프로 쪼개 그리고, 한자는 CJK 폰트 하나에서 언어와 무관한 자형으로 나온다.
+//! 그래서 언어마다 그 언어 글리프가 있는 폰트를 따로 지정한다. 영어는 곡 제목·스킨 이름에 한글과
+//! 일본어가 섞여도 깨지지 않도록 한국어와 같은 폰트를 쓴다.
+
+use prismic_config::Language;
 
 #[cfg(windows)]
-pub(crate) fn family() -> &'static str {
-    "Malgun Gothic"
+pub(crate) fn family(language: Language) -> &'static str {
+    match language {
+        Language::Korean | Language::English => "Malgun Gothic",
+        Language::Japanese => "Yu Gothic UI",
+        Language::SimplifiedChinese => "Microsoft YaHei UI",
+    }
 }
 
 #[cfg(not(windows))]
-pub(crate) fn family() -> &'static str {
-    linux::family()
+pub(crate) fn family(language: Language) -> &'static str {
+    linux::family(language)
 }
 
 #[cfg(not(windows))]
 mod linux {
     use std::path::PathBuf;
     use std::process::Command;
+    use std::sync::OnceLock;
 
-    const FALLBACK_FAMILY: &str = "Noto Sans CJK KR";
+    use prismic_config::Language;
+
     /// 가, 저, 힣. 한글 음절 블록 처음·중간·끝이 다 있으면 음절 글리프가 있다고 본다.
     const HANGUL_SYLLABLE_CHARSET: &str = "ac00 c800 d7a3";
 
-    /// 데스크톱 UI 폰트에 한글 음절이 있으면 그 폰트, 아니면 `FALLBACK_FAMILY`.
-    pub(super) fn family() -> &'static str {
-        match desktop_family() {
-            Some(family) if has_hangul_syllables(&family) => {
-                // iced `Font::with_name`은 `&'static str`만 받는다. 시작할 때 한 번만 부른다.
+    static FAMILIES: [OnceLock<&'static str>; Language::ALL.len()] =
+        [const { OnceLock::new() }; Language::ALL.len()];
+
+    /// 데스크톱 UI 폰트가 그 언어 글리프를 가지면 그 폰트, 아니면 Noto Sans CJK 폴백.
+    /// 언어마다 한 번만 정하므로 `Box::leak`으로 새는 문자열은 최대 언어 수만큼이다
+    /// (iced `Font::with_name`은 `&'static str`만 받는다).
+    pub(super) fn family(language: Language) -> &'static str {
+        let index = Language::ALL
+            .iter()
+            .position(|&candidate| candidate == language)
+            .unwrap_or(0);
+        FAMILIES[index].get_or_init(|| match desktop_family() {
+            Some(family) if covers_language(&family, language) => {
                 Box::leak(family.into_boxed_str())
             }
             Some(family) => {
-                log::info!(
-                    "desktop font {family} has no Hangul syllables; using {FALLBACK_FAMILY}"
-                );
-                FALLBACK_FAMILY
+                let fallback = fallback_family(language);
+                log::info!("desktop font {family} does not cover {language:?}; using {fallback}");
+                fallback
             }
-            None => FALLBACK_FAMILY,
+            None => fallback_family(language),
+        })
+    }
+
+    pub(super) fn fallback_family(language: Language) -> &'static str {
+        match language {
+            Language::Korean | Language::English => "Noto Sans CJK KR",
+            Language::Japanese => "Noto Sans CJK JP",
+            Language::SimplifiedChinese => "Noto Sans CJK SC",
+        }
+    }
+
+    /// fontconfig 패턴에서 폰트가 그 언어를 지원하는지 묻는 조건. 한국어는 `:lang=ko`가 한글 낱자만
+    /// 있어도 참이 될 수 있어 음절 글리프로 따로 확인한다.
+    pub(super) fn coverage_condition(language: Language) -> String {
+        match language {
+            Language::Korean | Language::English => format!(":charset={HANGUL_SYLLABLE_CHARSET}"),
+            Language::Japanese => ":lang=ja".to_owned(),
+            Language::SimplifiedChinese => ":lang=zh-cn".to_owned(),
         }
     }
 
@@ -73,10 +108,11 @@ mod linux {
         parse_gsettings_font_name(&String::from_utf8_lossy(&output.stdout))
     }
 
-    fn has_hangul_syllables(family: &str) -> bool {
+    fn covers_language(family: &str, language: Language) -> bool {
         let pattern = format!(
-            ":family={}:charset={HANGUL_SYLLABLE_CHARSET}",
-            escape_fontconfig_value(family)
+            ":family={}{}",
+            escape_fontconfig_value(family),
+            coverage_condition(language)
         );
         Command::new("fc-list")
             .args([pattern.as_str(), "family"])
@@ -152,6 +188,18 @@ mod tests {
             Some("Cantarell")
         );
         assert_eq!(parse_gsettings_font_name("''"), None);
+    }
+
+    #[test]
+    fn coverage_condition_depends_on_language() {
+        use prismic_config::Language;
+        assert_eq!(coverage_condition(Language::Japanese), ":lang=ja");
+        assert_eq!(
+            coverage_condition(Language::SimplifiedChinese),
+            ":lang=zh-cn"
+        );
+        assert!(coverage_condition(Language::Korean).contains("ac00"));
+        assert_eq!(fallback_family(Language::Japanese), "Noto Sans CJK JP");
     }
 
     #[test]
