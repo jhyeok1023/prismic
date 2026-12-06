@@ -7,6 +7,7 @@ A BMS player.
 ## Features
 
 - Platforms: Linux, Windows
+  - The Windows build has only been cross-compiled on Linux. Audio, input, and latency have not yet been tested on real Windows.
 - Chart formats: `.bms`, `.bme`, `.bml` (7K SP)
 - Automatic text encoding detection: Shift_JIS, EUC-KR (CP949), UTF-8
 - `#RANDOM`/`#IF`, long notes (`#LNTYPE 1`, `#LNOBJ`), mine notes

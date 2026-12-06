@@ -7,6 +7,7 @@ BMS 플레이어
 ## 지원 기능
 
 - 지원 환경: Linux, Windows
+  - Windows 빌드는 Linux에서 교차 빌드만 확인했고, 실제 Windows에서 소리·입력·지연은 아직 테스트하지 않았습니다.
 - 차트 형식: `.bms`, `.bme`, `.bml` (7K SP)
 - 텍스트 인코딩 자동 감지: Shift_JIS, EUC-KR(CP949), UTF-8
 - `#RANDOM`/`#IF`, 롱노트(`#LNTYPE 1`, `#LNOBJ`), 지뢰 노트

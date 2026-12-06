@@ -2918,7 +2918,7 @@ dependencies = [
 
 [[package]]
 name = "prismic"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "log",
@@ -2943,7 +2943,7 @@ dependencies = [
 
 [[package]]
 name = "prismic-audio"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "log",
  "rtrb",
@@ -2953,7 +2953,7 @@ dependencies = [
 
 [[package]]
 name = "prismic-bga"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ffmpeg-next",
  "image",
@@ -2964,7 +2964,7 @@ dependencies = [
 
 [[package]]
 name = "prismic-bms"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -2974,7 +2974,7 @@ dependencies = [
 
 [[package]]
 name = "prismic-config"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "log",
  "serde",
@@ -2983,7 +2983,7 @@ dependencies = [
 
 [[package]]
 name = "prismic-gpu"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "log",
  "prismic-render",
@@ -2992,7 +2992,7 @@ dependencies = [
 
 [[package]]
 name = "prismic-input"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "input-linux",
  "libc",
@@ -3004,14 +3004,14 @@ dependencies = [
 
 [[package]]
 name = "prismic-judge"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "prismic-bms",
 ]
 
 [[package]]
 name = "prismic-launcher"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "iced",
  "log",
@@ -3026,7 +3026,7 @@ dependencies = [
 
 [[package]]
 name = "prismic-library"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "log",
  "prismic-bms",
@@ -3035,7 +3035,7 @@ dependencies = [
 
 [[package]]
 name = "prismic-log"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "flexi_logger",
  "log",
@@ -3043,7 +3043,7 @@ dependencies = [
 
 [[package]]
 name = "prismic-pipewire"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "log",
  "pipewire",
@@ -3053,7 +3053,7 @@ dependencies = [
 
 [[package]]
 name = "prismic-record"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "log",
  "rusqlite",
@@ -3061,7 +3061,7 @@ dependencies = [
 
 [[package]]
 name = "prismic-render"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "log",
  "prismic-bms",
@@ -3070,7 +3070,7 @@ dependencies = [
 
 [[package]]
 name = "prismic-skin"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "encoding_rs",
  "image",
@@ -3080,7 +3080,7 @@ dependencies = [
 
 [[package]]
 name = "prismic-text"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ab_glyph",
  "log",
@@ -3089,7 +3089,7 @@ dependencies = [
 
 [[package]]
 name = "prismic-windows"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "log",
  "prismic-audio",

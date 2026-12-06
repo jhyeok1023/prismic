@@ -7,6 +7,7 @@
 ## 已实现的功能
 
 - 支持平台:Linux、Windows
+  - Windows 版本仅在 Linux 上完成了交叉编译,尚未在真实 Windows 上测试音频、输入和延迟。
 - 谱面格式:`.bms`、`.bme`、`.bml`(7K SP)
 - 自动识别文本编码:Shift_JIS、EUC-KR(CP949)、UTF-8
 - `#RANDOM`/`#IF`、长条(`#LNTYPE 1`、`#LNOBJ`)、地雷音符

@@ -7,6 +7,7 @@ BMS プレイヤーです。
 ## 実装済みの機能
 
 - 対応環境: Linux、Windows
+  - Windows 版は Linux でのクロスビルドのみ確認済みで、実機の Windows での音声・入力・遅延はまだテストしていません。
 - 譜面形式: `.bms`、`.bme`、`.bml`(7K SP)
 - 文字コードの自動判別: Shift_JIS、EUC-KR(CP949)、UTF-8
 - `#RANDOM`/`#IF`、ロングノート(`#LNTYPE 1`、`#LNOBJ`)、地雷ノート
