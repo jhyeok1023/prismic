@@ -1,0 +1,21 @@
+---
+paths:
+  - "crates/prismic-skin/**"
+  - "crates/prismic-text/**"
+  - "crates/prismic-render/**"
+  - "src/skin_*.rs"
+  - "src/select_skin.rs"
+  - "src/play_values.rs"
+---
+
+# 스킨과 텍스트
+
+- LR2 스킨(`.lr2skin`·CSV)은 `prismic-skin` 크레이트에서 직접 파싱한다. 이 크레이트는 SDL·GPU에 의존하지 않고 이미지를 RGBA8 바이트로만 넘긴다. 스킨 속 `LR2files\Theme` 경로는 실행 파일 옆 `Skins` 폴더로 바꾼다.
+- 스킨 런타임(LR2 타이머, 플레이 중 op, DST 보간, 판정 문자·콤보·게이지 그리기)은 `prismic-render`의 `skin_state`·`skin_draw` 모듈에 둔다. DST 해석은 beatoraja `SkinObject`를 따른다(docs/adr/0003-skin-runtime-in-prismic-render.md).
+- 플레이 스킨의 숫자·글자·막대 그래프는 곡 선택과 같은 부품(`prismic-render`의 `skin_parts`)으로 그리고, 값은 앱이 `PlaySource`(`src/play_values.rs`)로 준다. 번호는 beatoraja `SkinProperty`이고 상수는 `src/skin_property.rs`에 둔다. 시스템 폰트 글리프는 곡 로드 때 미리 만든다(docs/adr/0016-play-skin-values.md).
+- 스킨 타이머는 디스플레이 시각과 같은 차트 시각 축에 둔다. READY(40)는 차트 시각 −max(시작 대기, `#PLAYSTART`), PLAY(41)는 차트 시각 0이다.
+- DST 그리기 조건 op는 로드 때 평가해 거짓이면 오브젝트를 버리고, 플레이 중에 바뀌는 op(`prismic_skin::ops`)만 남긴다.
+- 스킨 DST 오프셋(21열부터)은 사용자 값(`[skin.<화면>] offsets`, 런처에서 고친다)과 런타임 값(LIFT, SUD+)의 합으로 beatoraja `SkinObject`처럼 적용한다. LIFT는 이 경로로 올린다(docs/adr/0023-play-skin-graphs-timing-and-offsets.md).
+- `#LR2FONT` 비트맵 폰트는 `prismic-skin`이 읽고, 폰트에 없는 글자는 시스템 폰트(`prismic-text`)로 그린다. `prismic-render`는 `SystemFont` 트레이트로만 시스템 폰트를 쓴다(`prismic-text`가 `prismic-render`에 의존하므로).
+- 스킨 시스템 이미지 중 스테이지파일·배경·배너(100~102)는 고정 크기 스트리밍 텍스처이고, 곡을 고를 때마다 별도 스레드에서 디코딩·리사이즈해 올린다. 스킨 배경 동영상은 `prismic_bga::open_looping_video`로 디코더 EOF에서 다시 열어 반복한다.
+- 게임 안 텍스트는 `prismic-text`가 그린다. ab_glyph로 글리프를 래스터화해 아틀라스(RGBA8 스트리밍 텍스처 하나)에 쌓고 글자마다 스프라이트를 낸다. 가변 폰트는 `wght` 400으로 맞춘다(Fedora 기본 CJK 폰트가 가변 폰트이고 기본 인스턴스가 Thin이다). fontdue는 가변 축을 못 바꿔서 쓰지 않는다.

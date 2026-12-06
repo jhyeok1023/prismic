@@ -1,0 +1,15 @@
+---
+paths:
+  - "crates/prismic-input/**"
+  - "crates/prismic-judge/**"
+  - "src/play.rs"
+---
+
+# 입력과 판정
+
+- 창과 렌더링은 SDL3를 사용한다. Linux 입력은 `prismic-input`이 evdev(`input-linux`)로 받고, 장치 클럭을 CLOCK_MONOTONIC으로 바꾼다. Windows 입력은 `prismic-input`이 입력 스레드에서 Raw Input(`RIDEV_INPUTSINK`, 메시지 전용 창)으로 받고 읽은 순간의 QPC를 시각으로 쓴다. 창은 입력 스레드에서 `KeyboardInput::listen`으로 만든다(docs/adr/0022-windows-wasapi-and-raw-input.md).
+- 판정(`prismic-judge`)은 입력 스레드에서 한다. 입력을 받는 즉시 판정하고 입력 전용 SPSC 큐(`MixerInput`)로 키음을 예약한다. 판정 결과(`JudgeEvent`)는 SPSC 큐로 메인 스레드에 보낸다. 메인(렌더) 스레드에서 판정하지 않는다.
+- (SDL 입력을 쓸 때) SDL 입력 타임스탬프 → MONOTONIC 변환 오프셋 K(`MONOTONIC 지금 − event.timestamp`)는 최근 N개 이벤트의 최솟값 필터로 추정하고, 변화량을 경과 시간 × 500ppm으로 제한한다. 곡 시작 전부터 추정하고 곡 시작 때 초기화하지 않는다. RAW↔MONOTONIC을 매 프레임 다시 재지 않는다. 근거: SDL 3.4.x `Wayland_AdjustEventTimestampBase`는 오프셋을 첫 이벤트에서 한 번 정하고 미래 쪽으로만 깎으므로 이벤트 시각은 대체로 컴포지터 MONOTONIC을 따른다. KWin은 input-timestamps 미지원이라 입력 해상도는 1ms로 본다.
+- 판정 기준 시각은 믹서가 출력한 샘플 수에서 계산한다. 프레임 간격(`SDL_GetTicks` 차이 등)을 누적해서 쓰지 않는다.
+- 판정 윈도우 같은 조정값은 판정 계산 코드에 숫자로 쓰지 않는다.
+- 입력 스레드는 판정 결과와 레인 누름·뗌을 같은 SPSC 큐(`PlayEvent`)로 메인 스레드에 보낸다. 메인 스레드는 이것으로 점수·게이지·스킨 타이머를 갱신한다.
