@@ -2,6 +2,7 @@
 name = "prismic-judge"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 prismic-bms = { path = "../prismic-bms" }

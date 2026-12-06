@@ -2,6 +2,7 @@
 name = "prismic-text"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 ab_glyph = "0.2"

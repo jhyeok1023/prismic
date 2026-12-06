@@ -2,6 +2,7 @@
 name = "prismic-bms"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 chardetng = "0.1"

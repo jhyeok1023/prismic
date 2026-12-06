@@ -4,11 +4,13 @@ members = ["crates/prismic-audio", "crates/prismic-bga", "crates/prismic-bms", "
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "BSD-3-Clause"
 
 [package]
 name = "prismic"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 prismic-audio = { path = "crates/prismic-audio" }

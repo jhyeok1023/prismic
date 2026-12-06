@@ -2,6 +2,7 @@
 name = "prismic-pipewire"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 log = "0.4"
