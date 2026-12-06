@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use prismic_library::Song;
+use prismic_library::{ChartEntry, Song};
 use prismic_record::{BestRecord, BestRecords, ClearLamp};
 use prismic_skin::{BAR_LAMP_KIND_COUNT, BAR_LAMP_NO_PLAY, BAR_RANK_KIND_COUNT};
 
@@ -146,11 +146,23 @@ fn contains_chart(
     song: usize,
     chart: usize,
 ) -> bool {
+    folder_contains(kind, song_roots[song], &songs[song].charts[chart], || {
+        chart_lamp(&songs[song], chart, best_records)
+    })
+}
+
+/// `lamp`는 램프 폴더일 때만 부른다(기록 조회를 피하려고).
+fn folder_contains(
+    kind: FolderKind,
+    song_root: Option<usize>,
+    chart: &ChartEntry,
+    lamp: impl FnOnce() -> ClearLamp,
+) -> bool {
     match kind {
-        FolderKind::Root(root) => song_roots[song] == Some(root),
+        FolderKind::Root(root) => song_root == Some(root),
         FolderKind::AllSongs => true,
-        FolderKind::Level(level) => songs[song].charts[chart].play_level == Some(level),
-        FolderKind::Lamp(lamp) => chart_lamp(&songs[song], chart, best_records) == lamp,
+        FolderKind::Level(level) => chart.play_level == Some(level),
+        FolderKind::Lamp(folder_lamp) => lamp() == folder_lamp,
     }
 }
 
@@ -179,28 +191,28 @@ pub(crate) fn write_entries(
 }
 
 /// 폴더마다 안에 든 차트의 램프 수를 다시 센다.
+/// 기록 조회(SHA-256 해시)는 차트마다 한 번만 하고, 폴더 조건은 그 결과로 판단한다.
+/// 결과 화면에서 돌아올 때 메인 스레드에서 돌므로 폴더 수 × 차트 수만큼 조회하지 않으려는 것이다.
 pub(crate) fn refresh_lamp_counts(
     folders: &mut [Folder],
     songs: &[Song],
     song_roots: &[Option<usize>],
     best_records: &BestRecords,
 ) {
-    for folder in folders {
+    for folder in folders.iter_mut() {
         folder.lamp_counts = [0; BAR_LAMP_KIND_COUNT];
         folder.rank_counts = [0; BAR_RANK_KIND_COUNT];
-        for (song_index, song) in songs.iter().enumerate() {
-            for chart in 0..song.charts.len() {
-                if contains_chart(
-                    folder.kind,
-                    songs,
-                    song_roots,
-                    best_records,
-                    song_index,
-                    chart,
-                ) {
-                    folder.lamp_counts[bar_lamp(chart_lamp(song, chart, best_records))] += 1;
-                    let best = best_records.get(&song.charts[chart].sha256);
-                    folder.rank_counts[rank_cell(best)] += 1;
+    }
+    for (song, root) in songs.iter().zip(song_roots) {
+        for chart in &song.charts {
+            let best = best_records.get(&chart.sha256);
+            let lamp = best.map_or(ClearLamp::NoPlay, |best| best.lamp);
+            let lamp_cell = bar_lamp(lamp);
+            let rank = rank_cell(best);
+            for folder in folders.iter_mut() {
+                if folder_contains(folder.kind, *root, chart, || lamp) {
+                    folder.lamp_counts[lamp_cell] += 1;
+                    folder.rank_counts[rank] += 1;
                 }
             }
         }

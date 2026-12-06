@@ -87,11 +87,11 @@ const HEADER: &str = "#INFORMATION,0,Test,maker\n#RESOLUTION,1\n";
 #[test]
 fn cim_rgb_gets_opaque_alpha_and_rgba_is_kept() {
     let rgb = decode_cim(&cim_bytes(2, 1, 3, &[1, 2, 3, 4, 5, 6])).unwrap();
-    assert_eq!(rgb.rgba, vec![1, 2, 3, 255, 4, 5, 6, 255]);
+    assert_eq!(rgb.rgba.as_slice(), [1, 2, 3, 255, 4, 5, 6, 255]);
     let rgba = decode_cim(&cim_bytes(1, 1, 4, &[9, 8, 7, 6])).unwrap();
     assert_eq!(
-        (rgba.width, rgba.height, rgba.rgba),
-        (1, 1, vec![9, 8, 7, 6])
+        (rgba.width, rgba.height, rgba.rgba.as_slice()),
+        (1, 1, &[9, 8, 7, 6][..])
     );
 }
 
@@ -573,7 +573,7 @@ fn play_skin_reads_text_graph_slider_covers_and_system_images() {
         panic!()
     };
     assert_eq!(
-        loaded.images[transparent.source.image]
+        *loaded.images[transparent.source.image]
             .as_ref()
             .unwrap()
             .rgba,
@@ -749,7 +749,7 @@ fn select_skin_numbers_text_system_images_and_videos() {
         panic!()
     };
     let white_image = select.images[white.source.image].as_ref().unwrap();
-    assert_eq!(white_image.rgba, [255; 4]);
+    assert_eq!(*white_image.rgba, [255; 4]);
     let SelectObject::Number(number) = kinds[3] else {
         panic!()
     };
@@ -1187,4 +1187,98 @@ fn setoption_changes_later_conditions_and_play_timings_are_read() {
         (slider.value_id, slider.number_range),
         (313, Some([1, 9999]))
     );
+}
+
+fn play_skin_with_font(skin: &TempSkin) -> PathBuf {
+    skin.write_cim("a.cim", 2, 2);
+    skin.write_cim("font/font_00.cim", 64, 40);
+    skin.write_cim("font/font_01.cim", 32, 40);
+    skin.write(
+        "font/font.lr2font",
+        b"#S,40,\n#M,0,\n#T,0,font_00.cim\n#T,1,font_01.cim\n#R,65,0,7,0,10,38,\n#R,66,1,0,0,10,38,\n",
+    );
+    skin.write(
+        "play.lr2skin",
+        format!(
+            "{HEADER}#IMAGE,.\\LR2files\\Theme\\T\\a.cim\n\
+             #LR2FONT,.\\LR2files\\Theme\\T\\font\\font.lr2font\n\
+             #SRC_IMAGE,0,0,0,0,-1,-1,1,1,0,0\n\
+             #DST_IMAGE,0,0,0,0,2,2,0,255,255,255,255\n"
+        )
+        .as_bytes(),
+    )
+}
+
+#[test]
+fn font_chars_read_only_the_textures_of_those_chars() {
+    let skin = TempSkin::new();
+    let path = play_skin_with_font(&skin);
+    let chars = BTreeSet::from(['A']);
+    let loaded = load_play_skin_with(
+        &path,
+        &skin.skins_root(),
+        &SkinSettings::default(),
+        &SystemOps::default(),
+        PlaySkinLoad {
+            font_chars: Some(&chars),
+            ..PlaySkinLoad::default()
+        },
+    )
+    .unwrap();
+    let font = loaded.fonts[0].as_ref().unwrap();
+    assert!(font.glyphs.contains_key(&'A'));
+    assert!(!font.glyphs.contains_key(&'B'));
+    assert_eq!(image_sizes(&loaded), [Some((2, 2)), Some((64, 40))]);
+    let names: Vec<Option<String>> = loaded
+        .image_paths
+        .iter()
+        .map(|path| {
+            path.as_ref()
+                .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [Some("a.cim".to_owned()), Some("font_00.cim".to_owned())]
+    );
+
+    let all = load_play_skin(
+        &path,
+        &skin.skins_root(),
+        &SkinSettings::default(),
+        &SystemOps::default(),
+    )
+    .unwrap();
+    assert!(all.fonts[0].as_ref().unwrap().glyphs.contains_key(&'B'));
+    assert_eq!(all.images.len(), 3);
+    assert_eq!(all.image_paths.len(), 3);
+}
+
+#[test]
+fn cached_images_share_pixels_and_build_the_same_skin() {
+    let skin = TempSkin::new();
+    let path = play_skin_with_font(&skin);
+    let settings = SkinSettings::default();
+    let ops = SystemOps::default();
+    let cache = preload_play_skin_images(&path, &skin.skins_root(), &settings, &ops, None).unwrap();
+    assert_eq!(cache.len(), 3);
+    let cached = load_play_skin_with(
+        &path,
+        &skin.skins_root(),
+        &settings,
+        &ops,
+        PlaySkinLoad {
+            image_cache: Some(&cache),
+            ..PlaySkinLoad::default()
+        },
+    )
+    .unwrap();
+    let uncached = load_play_skin(&path, &skin.skins_root(), &settings, &ops).unwrap();
+    assert_eq!(cached, uncached);
+    let image_path = cached.image_paths[0].as_ref().unwrap();
+    let shared = cache.get(image_path).unwrap();
+    assert!(std::sync::Arc::ptr_eq(
+        &shared.rgba,
+        &cached.images[0].as_ref().unwrap().rgba
+    ));
 }

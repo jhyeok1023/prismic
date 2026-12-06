@@ -4,6 +4,8 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 
 pub use prismic_bms::SpeedChange;
 use prismic_bms::{LibraryChart, load_library_chart};
@@ -90,7 +92,7 @@ pub struct Song {
 
 #[derive(Debug, Clone, Copy)]
 pub struct ScanProgress<'a> {
-    /// 0부터 센 지금 읽는 차트 번호.
+    /// 이 차트까지 읽기를 마친 차트 수 − 1. 여러 스레드가 읽으므로 `path`의 순서와는 상관없다.
     pub index: usize,
     pub total: usize,
     pub path: &'a Path,
@@ -141,25 +143,58 @@ fn is_chart_file(path: &Path) -> bool {
         })
 }
 
-/// 차트를 하나씩 전부 읽어 목록 정보를 모은다. 읽기 전에 `on_progress`를 부른다.
-/// `#RANDOM` 차트는 고정 시드로 뽑은 분기 하나의 정보다.
+/// 차트를 전부 읽어 목록 정보를 모은다. 차트 하나를 읽을 때마다 부르는 스레드에서 `on_progress`를 부른다.
+/// `charts`는 `paths` 순서다. `#RANDOM` 차트는 고정 시드로 뽑은 분기 하나의 정보다.
 pub fn scan(paths: &[PathBuf], mut on_progress: impl FnMut(ScanProgress<'_>)) -> ScanResult {
-    let mut result = ScanResult::default();
-    for (index, path) in paths.iter().enumerate() {
-        on_progress(ScanProgress {
-            index,
-            total: paths.len(),
-            path,
-        });
-        match load_library_chart(path, LIBRARY_RANDOM_SEED) {
-            Ok(chart) => result.charts.push(entry_of(path, chart)),
-            Err(error) => {
-                log::debug!("{}: {error}", path.display());
-                result.skipped += 1;
+    // 스캔 중에도 부팅 화면을 그려야 하므로 렌더 스레드 몫으로 코어 하나를 남긴다.
+    let worker_count = std::thread::available_parallelism()
+        .map_or(1, |count| count.get().saturating_sub(1))
+        .min(paths.len())
+        .max(1);
+    let next_index = AtomicUsize::new(0);
+    let mut slots: Vec<Option<ChartEntry>> = paths.iter().map(|_| None).collect();
+    let mut skipped = 0;
+    std::thread::scope(|scope| {
+        let (sender, finished) = mpsc::channel();
+        for _ in 0..worker_count {
+            let sender = sender.clone();
+            let next_index = &next_index;
+            scope.spawn(move || {
+                loop {
+                    let index = next_index.fetch_add(1, Ordering::Relaxed);
+                    let Some(path) = paths.get(index) else {
+                        break;
+                    };
+                    let entry = match load_library_chart(path, LIBRARY_RANDOM_SEED) {
+                        Ok(chart) => Some(entry_of(path, chart)),
+                        Err(error) => {
+                            log::debug!("{}: {error}", path.display());
+                            None
+                        }
+                    };
+                    if sender.send((index, entry)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(sender);
+        for (done, (index, entry)) in finished.iter().enumerate() {
+            on_progress(ScanProgress {
+                index: done,
+                total: paths.len(),
+                path: &paths[index],
+            });
+            match entry {
+                Some(entry) => slots[index] = Some(entry),
+                None => skipped += 1,
             }
         }
+    });
+    ScanResult {
+        charts: slots.into_iter().flatten().collect(),
+        skipped,
     }
-    result
 }
 
 fn entry_of(path: &Path, library: LibraryChart) -> ChartEntry {

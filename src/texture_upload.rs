@@ -35,6 +35,24 @@ impl UploadQueue {
         budget_bytes: usize,
         image_at: impl Fn(usize) -> Option<ImageRgba8<'a>>,
     ) -> Result<(), GpuError> {
+        self.pump_with(gpu, budget_bytes, image_at, |gpu, set, index, image| {
+            gpu.upload_image(set, index, image)
+        })
+    }
+
+    /// `pump`과 같고, 칸 하나를 올리는 방법을 `upload(gpu, set, index, image)`로 정한다.
+    pub(crate) fn pump_with<'a>(
+        &mut self,
+        gpu: &mut Gpu<'_>,
+        budget_bytes: usize,
+        image_at: impl Fn(usize) -> Option<ImageRgba8<'a>>,
+        mut upload: impl FnMut(
+            &mut Gpu<'_>,
+            TextureSetId,
+            usize,
+            &ImageRgba8<'_>,
+        ) -> Result<(), GpuError>,
+    ) -> Result<(), GpuError> {
         let end = end_within_budget(self.next, self.image_count, budget_bytes, |index| {
             image_at(index).map_or(0, |image| image.rgba.len())
         });
@@ -42,7 +60,7 @@ impl UploadQueue {
             let index = self.next;
             self.next += 1;
             if let Some(image) = image_at(index) {
-                gpu.upload_image(self.set, index, &image)?;
+                upload(gpu, self.set, index, &image)?;
             }
         }
         Ok(())

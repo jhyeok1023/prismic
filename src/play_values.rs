@@ -2,6 +2,8 @@
 //! 값의 정의는 beatoraja `IntegerPropertyFactory`·`RateType`을 따른다.
 //! https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/property/IntegerPropertyFactory.java
 
+use std::collections::BTreeSet;
+
 use prismic_bms::{Chart, SpeedChange};
 use prismic_judge::{Judgment, ScoreBoard, judged_note_count};
 use prismic_library::ChartDetails;
@@ -91,6 +93,23 @@ impl PlayInfo {
 
     pub(crate) fn song_length_ns(&self) -> i64 {
         self.song_length_ns
+    }
+
+    /// 플레이 스킨 글자(`text`가 내는 문자열)에 나오는 문자. 이 곡의 글자는 플레이 중에 바뀌지 않으므로
+    /// LR2 폰트 텍스처를 이 문자가 든 것만 읽는다.
+    pub(crate) fn skin_text_chars(&self) -> BTreeSet<char> {
+        [
+            &self.title,
+            &self.subtitle,
+            &self.full_title,
+            &self.genre,
+            &self.artist,
+            &self.sub_artist,
+            &self.full_artist,
+        ]
+        .into_iter()
+        .flat_map(|text| text.chars())
+        .collect()
     }
 
     pub(crate) fn chart_sizes(&self) -> ChartSizes {

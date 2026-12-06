@@ -24,7 +24,7 @@ pub use header::{
     OFFSET_JUDGE_1P, OFFSET_LANECOVER, OFFSET_LIFT, OFFSET_NOTES_1P, OffsetTable, SkinHeader,
     SkinOffset, SkinResolution,
 };
-pub use image::SkinImage;
+pub use image::{SkinImage, SkinImageCache};
 pub use lr2font::{Glyph, Lr2Font};
 pub use play::{
     BgaArea, ComboNumber, GrooveGauge, HiddenCover, JUDGMENT_KIND_COUNT, LANE_COUNT, LaneSprites,
@@ -147,6 +147,36 @@ pub fn load_play_skin(
     settings: &SkinSettings,
     system_ops: &SystemOps,
 ) -> Result<PlaySkin, SkinError> {
+    load_play_skin_with(
+        skin_path,
+        skins_root,
+        settings,
+        system_ops,
+        PlaySkinLoad::default(),
+    )
+}
+
+/// 플레이 스킨 이미지를 읽는 방식. 기본값은 캐시 없이 모든 폰트 텍스처를 읽는다.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PlaySkinLoad<'a> {
+    /// 여기 있는 이미지는 디코딩하지 않고 픽셀을 공유한다. 없는 이미지는 여러 스레드로 디코딩한다.
+    pub image_cache: Option<&'a SkinImageCache>,
+    /// 있으면 `#LR2FONT` 텍스처 중 이 글자가 든 것만 읽는다. 다른 글자는 폰트에서 빠진다(그리면 시스템 폰트로 그린다).
+    pub font_chars: Option<&'a BTreeSet<char>>,
+}
+
+/// `load_play_skin`과 같고 이미지 읽는 방식을 고른다.
+///
+/// # Errors
+///
+/// `load_play_skin`과 같다.
+pub fn load_play_skin_with(
+    skin_path: &Path,
+    skins_root: &Path,
+    settings: &SkinSettings,
+    system_ops: &SystemOps,
+    load: PlaySkinLoad<'_>,
+) -> Result<PlaySkin, SkinError> {
     let prepared = prepare(
         skin_path,
         skins_root,
@@ -161,9 +191,41 @@ pub fn load_play_skin(
         mut ops,
         offsets,
     } = prepared;
-    let skin = play::assemble(header, &lines, &resolver, &mut ops, offsets);
+    let skin = play::assemble(header, &lines, &resolver, &mut ops, offsets, load);
     warn_unknown_ops(&ops);
     Ok(skin)
+}
+
+/// 플레이 스킨이 `system_ops`일 때 SRC로 가리키는 이미지와, `font_chars` 글자가 든 `#LR2FONT` 텍스처를
+/// 여러 스레드로 디코딩해 캐시로 돌려준다. 읽지 못한 이미지는 넣지 않는다(스킨을 읽을 때 다시 시도하고 경고한다).
+///
+/// # Errors
+///
+/// `load_play_skin`과 같다.
+pub fn preload_play_skin_images(
+    skin_path: &Path,
+    skins_root: &Path,
+    settings: &SkinSettings,
+    system_ops: &SystemOps,
+    font_chars: Option<&BTreeSet<char>>,
+) -> Result<SkinImageCache, SkinError> {
+    let Prepared {
+        lines, resolver, ..
+    } = prepare(
+        skin_path,
+        skins_root,
+        settings,
+        system_ops,
+        SEVEN_KEY_PLAY_SKIN_TYPE,
+    )?;
+    let paths = assembler::prefetch_image_paths(&lines, &resolver, font_chars, false);
+    let mut cache = SkinImageCache::default();
+    for (path, result) in paths.iter().zip(image::load_images_in_parallel(&paths)) {
+        if let Ok(image) = result {
+            cache.insert(path.clone(), image);
+        }
+    }
+    Ok(cache)
 }
 
 /// LR2 곡 선택 스킨을 읽는다. 경로 규칙과 경고는 `load_play_skin`과 같다.

@@ -1,3 +1,7 @@
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use crate::PlaySkinLoad;
 use crate::assembler::{
     ImageTable, SYSTEM_IMAGE_BASE, SystemImageMap, SystemImages, Unsupported, append_fonts,
     chart_destination, chart_element, finalize_draw_ops, load_font, parse_bar_graph,
@@ -212,6 +216,9 @@ pub struct PlaySkin {
     pub scene_times: SceneTimes,
     /// `#IMAGE` 순서대로. `Source::image`가 가리키는 이미지만 `Some`이고, 쓰이지 않거나 읽지 못한 이미지는 `None`이다.
     pub images: Vec<Option<SkinImage>>,
+    /// `images`와 같은 순서의 원본 파일 경로. 시스템 이미지·읽지 못한 이미지·동영상 자리는 `None`이다.
+    /// 같은 경로면 픽셀도 같으므로 곡이 바뀌어도 GPU 텍스처를 다시 쓸 수 있다.
+    pub image_paths: Vec<Option<PathBuf>>,
     pub objects: Vec<SkinObject>,
     /// 인덱스 0이 스크래치, 1~7이 1번~7번 건반이다.
     pub lanes: [LaneSprites; LANE_COUNT],
@@ -265,6 +272,7 @@ const PLAY_SYSTEM_IMAGES: [SystemImage; 3] = [
 
 struct Assembler<'a> {
     resolver: &'a PathResolver<'a>,
+    font_chars: Option<&'a BTreeSet<char>>,
     images: ImageTable,
     objects: Vec<SkinObject>,
     current_object: Option<usize>,
@@ -288,9 +296,11 @@ pub(crate) fn assemble(
     resolver: &PathResolver<'_>,
     ops: &mut OpTable,
     offsets: OffsetTable,
+    load: PlaySkinLoad<'_>,
 ) -> PlaySkin {
     let mut assembler = Assembler {
         resolver,
+        font_chars: load.font_chars,
         images: ImageTable::new(false),
         objects: Vec::new(),
         current_object: None,
@@ -307,13 +317,19 @@ pub(crate) fn assemble(
         system_images: SystemImages::default(),
         fonts: Vec::new(),
     };
+    assembler
+        .images
+        .prefetch(lines, resolver, load.font_chars, load.image_cache);
     for line in lines {
         assembler.process(line);
     }
     assembler.unsupported.report();
     let mut images = assembler.images.images;
+    let mut image_paths = assembler.images.paths;
     let system_map = assembler.system_images.finish(&mut images);
-    let fonts = append_fonts(assembler.fonts, &mut images);
+    image_paths.resize(images.len(), None);
+    let (fonts, font_texture_paths) = append_fonts(assembler.fonts, &mut images);
+    image_paths.extend(font_texture_paths.into_iter().map(Some));
     let mut finalize = Finalizer {
         ops,
         system_map: &system_map,
@@ -332,6 +348,7 @@ pub(crate) fn assemble(
         header,
         scene_times: assembler.scene_times,
         images,
+        image_paths,
         objects,
         lanes: assembler.lanes,
         bar_line,
@@ -469,7 +486,12 @@ impl Assembler<'_> {
             "STRETCH" => self.stretch = StretchType::from_lr2(line.int(1)),
             "JUDGETIMER" => self.judge_timer = line.int(1),
             "IMAGE" => self.images.push(line, self.resolver),
-            "LR2FONT" => self.fonts.push(load_font(line, self.resolver)),
+            "LR2FONT" => self.fonts.push(load_font(
+                line,
+                self.resolver,
+                self.font_chars,
+                &self.images.prefetched,
+            )),
             // beatoraja는 `#FONT`를 읽지 않는다. `#LR2FONT`가 없는 글자는 시스템 폰트로 그린다.
             "FONT" => {}
             "SRC_IMAGE" => self.add_object(line, SkinObject::Image),

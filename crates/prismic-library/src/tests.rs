@@ -90,6 +90,22 @@ fn scan_skips_charts_without_7k_notes_and_reports_progress() {
 }
 
 #[test]
+fn scan_keeps_path_order() {
+    let dir = TempDir::new("scan-order");
+    let paths: Vec<PathBuf> = (0..32)
+        .map(|index| {
+            dir.write(
+                &format!("s{index:02}/c.bme"),
+                &chart_text(&format!("Song {index:02}"), 3, 10),
+            )
+        })
+        .collect();
+    let result = scan(&paths, |_| {});
+    let scanned: Vec<&PathBuf> = result.charts.iter().map(|entry| &entry.path).collect();
+    assert_eq!(scanned, paths.iter().collect::<Vec<_>>());
+}
+
+#[test]
 fn missing_title_falls_back_to_file_name() {
     let dir = TempDir::new("untitled");
     let path = dir.write("s/untitled.bms", "#BPM 120\n#WAV01 a.wav\n#00111:01\n");

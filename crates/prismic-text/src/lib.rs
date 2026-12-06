@@ -6,6 +6,7 @@ mod font_source;
 mod packer;
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::PathBuf;
 
 use ab_glyph::{Font, FontVec, GlyphId, PxScale, ScaleFont, VariableFont, point};
@@ -60,6 +61,14 @@ struct CachedGlyph {
     offset_px: [f32; 2],
 }
 
+/// 아틀라스에서 바뀐 행들. 행은 아틀라스 폭 전체라서 `rgba`는 `first_row_px`부터 이어진 행들이다.
+#[derive(Debug, Clone, Copy)]
+pub struct AtlasUpdate<'a> {
+    pub first_row_px: u32,
+    /// `ATLAS_SIZE_PX` 폭의 RGBA8 행들(위에서 아래로).
+    pub rgba: &'a [u8],
+}
+
 /// 폰트 하나와 그 글리프 아틀라스.
 pub struct TextRenderer {
     font: FontVec,
@@ -67,7 +76,8 @@ pub struct TextRenderer {
     /// 값이 `None`이면 그릴 픽셀이 없는 글리프(공백)다.
     glyphs: HashMap<GlyphKey, Option<CachedGlyph>>,
     rgba: Vec<u8>,
-    dirty: bool,
+    /// 마지막 `take_atlas_update` 뒤에 바뀐 행 범위. 새 글자 하나에 아틀라스 전체(16 MiB)를 올리지 않으려고 둔다.
+    dirty_rows_px: Option<Range<u32>>,
 }
 
 impl TextRenderer {
@@ -92,23 +102,31 @@ impl TextRenderer {
             packer: ShelfPacker::new(ATLAS_SIZE_PX, ATLAS_SIZE_PX),
             glyphs: HashMap::new(),
             rgba: vec![0; side * side * BYTES_PER_PIXEL],
-            dirty: true,
+            dirty_rows_px: Some(0..ATLAS_SIZE_PX),
         })
     }
 
-    /// 마지막으로 부른 뒤 아틀라스가 바뀌었으면 새 내용(`ATLAS_SIZE_PX`² RGBA8)을 돌려준다.
+    /// 마지막으로 부른 뒤 아틀라스가 바뀌었으면 바뀐 행들을 돌려준다.
     /// `draw`가 새 글자를 넣으므로 한 프레임의 `draw`를 모두 마친 뒤 부르고, 같은 프레임에 올린다.
-    pub fn take_atlas_update(&mut self) -> Option<&[u8]> {
-        if !self.dirty {
-            return None;
-        }
-        self.dirty = false;
-        Some(&self.rgba)
+    pub fn take_atlas_update(&mut self) -> Option<AtlasUpdate<'_>> {
+        let rows_px = self.dirty_rows_px.take()?;
+        let row_bytes = ATLAS_SIZE_PX as usize * BYTES_PER_PIXEL;
+        Some(AtlasUpdate {
+            first_row_px: rows_px.start,
+            rgba: &self.rgba[rows_px.start as usize * row_bytes..rows_px.end as usize * row_bytes],
+        })
     }
 
     /// 다음 `take_atlas_update`가 아틀라스 전체를 돌려주게 한다. 아틀라스를 새 텍스처(장면)로 옮길 때 쓴다.
     pub fn mark_atlas_dirty(&mut self) {
-        self.dirty = true;
+        self.dirty_rows_px = Some(0..ATLAS_SIZE_PX);
+    }
+
+    fn mark_rows_dirty(&mut self, rows_px: Range<u32>) {
+        self.dirty_rows_px = Some(match self.dirty_rows_px.take() {
+            Some(dirty) => dirty.start.min(rows_px.start)..dirty.end.max(rows_px.end),
+            None => rows_px,
+        });
     }
 
     /// 한 줄의 높이(px). `draw`의 `top_left_px`에서 다음 줄까지의 거리로 쓴다.
@@ -244,6 +262,7 @@ impl TextRenderer {
                 self.glyphs.clear();
                 self.packer.clear();
                 self.rgba.fill(0);
+                self.mark_atlas_dirty();
                 self.packer.allocate(padded[0], padded[1])?
             }
         };
@@ -260,7 +279,7 @@ impl TextRenderer {
                 (coverage.clamp(0.0, 1.0) * f32::from(u8::MAX)).round() as u8,
             ]);
         });
-        self.dirty = true;
+        self.mark_rows_dirty(atlas_px[1]..atlas_px[1] + size_px[1]);
         Some(CachedGlyph {
             atlas_px,
             size_px,
@@ -293,6 +312,37 @@ mod tests {
         sprites.clear();
         text.draw("あ가", [0.0, 0.0], 24, f32::MAX, [1.0; 4], 0, &mut sprites);
         assert!(text.take_atlas_update().is_none());
+    }
+
+    #[test]
+    fn new_glyphs_update_only_their_rows() {
+        let Some(mut text) = renderer() else {
+            return;
+        };
+        let row_bytes = ATLAS_SIZE_PX as usize * BYTES_PER_PIXEL;
+        let initial = text.take_atlas_update().expect("new atlas is dirty");
+        assert_eq!(initial.first_row_px, 0);
+        assert_eq!(initial.rgba.len(), ATLAS_SIZE_PX as usize * row_bytes);
+
+        let mut sprites = SpriteList::with_capacity(16);
+        text.draw("가", [0.0, 0.0], 24, f32::MAX, [1.0; 4], 0, &mut sprites);
+        let update = text.take_atlas_update().expect("new glyph is dirty");
+        assert_eq!(update.first_row_px, 0);
+        assert!(update.rgba.len().is_multiple_of(row_bytes));
+        let rows = update.rgba.len() / row_bytes;
+        assert!((1..=24).contains(&rows), "{rows} rows");
+        assert!(
+            update
+                .rgba
+                .iter()
+                .skip(3)
+                .step_by(4)
+                .any(|&alpha| alpha > 0)
+        );
+
+        text.mark_atlas_dirty();
+        let full = text.take_atlas_update().expect("marked dirty");
+        assert_eq!(full.rgba.len(), ATLAS_SIZE_PX as usize * row_bytes);
     }
 
     #[test]

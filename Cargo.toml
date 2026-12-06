@@ -32,3 +32,12 @@ prismic-pipewire = { path = "crates/prismic-pipewire" }
 
 [target.'cfg(windows)'.dependencies]
 prismic-windows = { path = "crates/prismic-windows" }
+
+# 패닉은 unwind로 둔다. 키음·BGA 디코딩 워커와 입력 스레드가 join으로 패닉을 받아 처리한다.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+# 개발 빌드에서도 디코더(symphonia, rubato, image, ab_glyph)는 최적화해야 곡 로드를 기다릴 만하다.
+[profile.dev.package."*"]
+opt-level = 3

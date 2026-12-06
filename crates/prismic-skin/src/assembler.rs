@@ -2,12 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::condition::OpTable;
 use crate::csv::Line;
 use crate::element::{Destination, Element, Source, parse_destination, parse_source};
-use crate::image::{SkinImage, load_image};
-use crate::lr2font::{LoadedFont, Lr2Font, load_lr2_font};
+use crate::image::{SkinImage, SkinImageCache, load_image, load_images_in_parallel};
+use crate::lr2font::{LoadedFont, Lr2Font, load_lr2_font, texture_paths};
 use crate::path::PathResolver;
 use crate::play::{NumberAlign, Slider, SliderDirection};
 use crate::select::{
@@ -62,8 +63,12 @@ enum ImageSlot {
 pub(crate) struct ImageTable {
     slots: Vec<ImageSlot>,
     pub(crate) images: Vec<Option<SkinImage>>,
+    /// `images`와 같은 순서의 파일 경로. 파일을 찾지 못했거나 동영상이면 `None`이다.
+    pub(crate) paths: Vec<Option<PathBuf>>,
     pub(crate) videos: Vec<SkinVideo>,
     accept_videos: bool,
+    /// `prefetch`로 미리 디코딩한 이미지와 폰트 텍스처. 가리킬 때 여기 있으면 다시 디코딩하지 않는다.
+    pub(crate) prefetched: SkinImageCache,
 }
 
 impl ImageTable {
@@ -71,8 +76,34 @@ impl ImageTable {
         Self {
             slots: Vec::new(),
             images: Vec::new(),
+            paths: Vec::new(),
             videos: Vec::new(),
             accept_videos,
+            prefetched: SkinImageCache::default(),
+        }
+    }
+
+    /// SRC가 가리키는 `#IMAGE`와 `#LR2FONT` 텍스처를 조립 전에 한꺼번에 준비한다. `cache`에 있으면 공유하고, 없으면 여러 스레드로 디코딩한다.
+    /// 이미지를 SRC가 처음 가리킬 때 하나씩 디코딩하면 한 스레드로 수백 장을 디코딩하게 되어서다.
+    pub(crate) fn prefetch(
+        &mut self,
+        lines: &[Line],
+        resolver: &PathResolver<'_>,
+        font_chars: Option<&BTreeSet<char>>,
+        cache: Option<&SkinImageCache>,
+    ) {
+        let mut decode = Vec::new();
+        for path in prefetch_image_paths(lines, resolver, font_chars, self.accept_videos) {
+            match cache.and_then(|cache| cache.get(&path)) {
+                Some(image) => self.prefetched.insert(path, image),
+                None => decode.push(path),
+            }
+        }
+        for (path, result) in decode.iter().zip(load_images_in_parallel(&decode)) {
+            // 실패는 SRC가 가리킬 때 다시 읽으며 경고한다.
+            if let Ok(image) = result {
+                self.prefetched.insert(path.clone(), image);
+            }
         }
     }
 
@@ -87,6 +118,7 @@ impl ImageTable {
             );
             self.slots.push(ImageSlot::Pending(None));
             self.images.push(None);
+            self.paths.push(None);
             return;
         };
         let index = self.images.len();
@@ -94,7 +126,9 @@ impl ImageTable {
         if self.accept_videos && is_video(&path) {
             self.videos.push(SkinVideo { image: index, path });
             self.slots.push(ImageSlot::Video);
+            self.paths.push(None);
         } else {
+            self.paths.push(Some(path.clone()));
             self.slots.push(ImageSlot::Pending(Some(path)));
         }
     }
@@ -102,7 +136,12 @@ impl ImageTable {
     fn image(&mut self, index: usize) -> Option<&SkinImage> {
         let slot = self.slots.get_mut(index)?;
         if let ImageSlot::Pending(path) = slot {
-            *slot = match path.as_deref().map(|path| (path, load_image(path))) {
+            let prefetched = &self.prefetched;
+            let load = |path: &std::path::Path| match prefetched.get(path) {
+                Some(image) => Ok(image),
+                None => load_image(path),
+            };
+            *slot = match path.as_deref().map(|path| (path, load(path))) {
                 Some((_, Ok(image))) => {
                     self.images[index] = Some(image);
                     ImageSlot::Loaded
@@ -144,6 +183,43 @@ impl ImageTable {
         }
         Some(source)
     }
+}
+
+/// `lines`(`#IF`를 평가한 뒤)에서 SRC가 가리키는 `#IMAGE` 파일과 `#LR2FONT` 텍스처 경로. 동영상과 시스템 이미지는 뺀다.
+/// SRC 종류마다 이미지 번호 열을 따로 보지 않고 3번째 열로 본다. 이미지를 쓰지 않는 SRC가 있으면 쓰이지 않을
+/// 이미지를 몇 장 더 디코딩할 뿐이다.
+pub(crate) fn prefetch_image_paths(
+    lines: &[Line],
+    resolver: &PathResolver<'_>,
+    font_chars: Option<&BTreeSet<char>>,
+    accept_videos: bool,
+) -> Vec<PathBuf> {
+    let mut image_lines = Vec::new();
+    let mut referenced = BTreeSet::new();
+    let mut font_textures = Vec::new();
+    for line in lines {
+        if line.command == "LR2FONT"
+            && let Some(font) = resolver.resolve(line.text(1))
+        {
+            font_textures.extend(texture_paths(&font, font_chars));
+        } else if line.command == "IMAGE" {
+            image_lines.push(line);
+        } else if line.command.starts_with("SRC")
+            && let Ok(gr) = usize::try_from(line.int(2))
+            && gr < SYSTEM_IMAGE_BASE as usize
+        {
+            referenced.insert(gr);
+        }
+    }
+    let mut paths: Vec<PathBuf> = referenced
+        .into_iter()
+        .filter_map(|gr| resolver.resolve(image_lines.get(gr)?.text(1)))
+        .filter(|path| !(accept_videos && is_video(path)))
+        .chain(font_textures)
+        .collect();
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 fn is_video(path: &std::path::Path) -> bool {
@@ -314,7 +390,7 @@ impl SystemImages {
             let pixel = |rgba: [u8; 4]| SkinImage {
                 width: 1,
                 height: 1,
-                rgba: rgba.to_vec(),
+                rgba: Arc::new(rgba.to_vec()),
             };
             match system_image_kind(gr) {
                 Some(kind) => {
@@ -350,7 +426,13 @@ impl SystemImageMap {
 }
 
 /// `#LR2FONT`를 읽는다. 읽지 못하면 경고하고 `None`(그 폰트를 쓰는 글자는 시스템 폰트로 그린다).
-pub(crate) fn load_font(line: &Line, resolver: &PathResolver<'_>) -> Option<LoadedFont> {
+/// `font_chars`가 있으면 그 글자가 든 텍스처만 읽는다(`load_lr2_font`).
+pub(crate) fn load_font(
+    line: &Line,
+    resolver: &PathResolver<'_>,
+    font_chars: Option<&BTreeSet<char>>,
+    prefetched: &SkinImageCache,
+) -> Option<LoadedFont> {
     let Some(path) = resolver.resolve(line.text(1)) else {
         log::warn!(
             "{}:{}: #LR2FONT file not found: {}",
@@ -360,7 +442,7 @@ pub(crate) fn load_font(line: &Line, resolver: &PathResolver<'_>) -> Option<Load
         );
         return None;
     };
-    match load_lr2_font(&path) {
+    match load_lr2_font(&path, font_chars, prefetched) {
         Ok(font) => Some(font),
         Err(error) => {
             log::warn!("LR2 font {}: {error}", path.display());
@@ -369,23 +451,26 @@ pub(crate) fn load_font(line: &Line, resolver: &PathResolver<'_>) -> Option<Load
     }
 }
 
-/// 폰트 텍스처를 `images` 뒤에 붙이고 글리프가 그 번호를 가리키게 한다.
+/// 폰트 텍스처를 `images` 뒤에 붙이고 글리프가 그 번호를 가리키게 한다. 붙인 텍스처의 파일 경로도 같은 순서로 돌려준다.
 pub(crate) fn append_fonts(
     fonts: Vec<Option<LoadedFont>>,
     images: &mut Vec<Option<SkinImage>>,
-) -> Vec<Option<Lr2Font>> {
-    fonts
+) -> (Vec<Option<Lr2Font>>, Vec<PathBuf>) {
+    let mut paths = Vec::new();
+    let fonts = fonts
         .into_iter()
         .map(|font| {
             let mut loaded = font?;
             let base = images.len();
             images.extend(loaded.textures.into_iter().map(Some));
+            paths.extend(loaded.texture_paths);
             for glyph in loaded.font.glyphs.values_mut() {
                 glyph.image += base;
             }
             Some(loaded.font)
         })
-        .collect()
+        .collect();
+    (fonts, paths)
 }
 
 /// 열 순서: `#SRC_TEXT, (NULL), font, st, align, edit, panel`. 입력 칸(edit)은 지원하지 않는다.

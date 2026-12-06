@@ -3,7 +3,8 @@
 use std::time::{Duration, Instant};
 
 use prismic_gpu::{
-    FrameStatus, GpuError, ImageRgba8, PresentMode, SpriteRenderer, TextureSetId, TextureUploader,
+    FrameStatus, GpuError, ImageRgba8, PresentMode, ResidentTextureId, SpriteRenderer,
+    TextureSetId, TextureUploader,
 };
 use prismic_render::SpriteList;
 use sdl3::event::Event;
@@ -90,6 +91,22 @@ impl Gpu<'_> {
         image: &ImageRgba8<'_>,
     ) -> Result<(), GpuError> {
         self.renderer.upload_image(set, index, image)
+    }
+
+    pub(crate) fn upload_resident_texture(
+        &mut self,
+        image: &ImageRgba8<'_>,
+    ) -> Result<ResidentTextureId, GpuError> {
+        self.renderer.upload_resident_texture(image)
+    }
+
+    pub(crate) fn bind_resident_texture(
+        &mut self,
+        set: TextureSetId,
+        index: usize,
+        texture: ResidentTextureId,
+    ) -> Result<(), GpuError> {
+        self.renderer.bind_resident_texture(set, index, texture)
     }
 
     pub(crate) fn destroy_texture_set(&mut self, set: TextureSetId) {

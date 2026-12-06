@@ -1,14 +1,14 @@
 //! LR2 비트맵 폰트(`.lr2font`). 해석은 beatoraja `LR2FontLoader`와 같다.
 //! https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2FontLoader.java
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use encoding_rs::SHIFT_JIS;
 
 use crate::csv;
-use crate::image::{SkinImage, load_image};
+use crate::image::{SkinImage, SkinImageCache, load_image};
 use crate::path::find_case_insensitive;
 use crate::text::decode_skin_text;
 
@@ -36,6 +36,8 @@ pub(crate) struct LoadedFont {
     pub(crate) font: Lr2Font,
     /// `Glyph::image`가 가리키는 텍스처. 읽지 못한 텍스처를 쓰는 글자는 이미 뺐다.
     pub(crate) textures: Vec<SkinImage>,
+    /// `textures`와 같은 순서의 파일 경로.
+    pub(crate) texture_paths: Vec<PathBuf>,
 }
 
 /// LR2 폰트 코드 288은 Shift_JIS 0x8160이다. 이 바이트는 디코더에 따라 WAVE DASH(Java)나
@@ -48,11 +50,60 @@ const SECOND_RANGE_CODE_START: i32 = 8127;
 const FIRST_RANGE_SJIS_OFFSET: i32 = 0x8040;
 const SECOND_RANGE_SJIS_OFFSET: i32 = 0xC081;
 
+/// 폰트가 쓰는 텍스처 파일. `chars`가 있으면 그 글자가 든 텍스처만이다.
+/// 찾지 못한 텍스처와 읽지 못한 폰트 파일은 뺀다.
+pub(crate) fn texture_paths(path: &Path, chars: Option<&BTreeSet<char>>) -> Vec<PathBuf> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    let lines = csv::lex(&decode_skin_text(&bytes), &Rc::new(path.to_path_buf()));
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let needed = needed_texture_ids(&lines, chars);
+    lines
+        .iter()
+        .filter(|line| line.command == "T" && is_needed(needed.as_ref(), line.int(1)))
+        .filter_map(|line| find_case_insensitive(&dir.join(line.text(2))))
+        .collect()
+}
+
+/// `chars`의 글자를 그리는 데 필요한 텍스처 번호(`#T`의 첫 열). `chars`가 없으면 `None`(전부)이다.
+/// 폰트 하나가 CJK 글자 전체를 수백 장의 텍스처로 들고 있어서, 쓰지 않는 텍스처는 읽지도 올리지도 않으려는 것이다.
+fn needed_texture_ids(
+    lines: &[csv::Line],
+    chars: Option<&BTreeSet<char>>,
+) -> Option<BTreeSet<i32>> {
+    let chars = chars?;
+    Some(
+        lines
+            .iter()
+            .filter(|line| line.command == "R")
+            .filter(|line| {
+                chars_of_code(line.int(1))
+                    .into_iter()
+                    .flatten()
+                    .any(|ch| chars.contains(&ch))
+            })
+            .map(|line| line.int(2))
+            .collect(),
+    )
+}
+
+fn is_needed(needed: Option<&BTreeSet<i32>>, texture_id: i32) -> bool {
+    needed.is_none_or(|needed| needed.contains(&texture_id))
+}
+
 /// 텍스처를 읽지 못해도 폰트 자체는 돌려준다(그 텍스처의 글자만 빠진다).
-pub(crate) fn load_lr2_font(path: &Path) -> std::io::Result<LoadedFont> {
+/// `chars`가 있으면 그 글자가 든 텍스처만 읽고, 다른 텍스처에만 있는 글자는 뺀다.
+/// `prefetched`에 있는 텍스처는 디코딩하지 않고 공유한다.
+pub(crate) fn load_lr2_font(
+    path: &Path,
+    chars: Option<&BTreeSet<char>>,
+    prefetched: &SkinImageCache,
+) -> std::io::Result<LoadedFont> {
     let bytes = std::fs::read(path)?;
     let lines = csv::lex(&decode_skin_text(&bytes), &Rc::new(path.to_path_buf()));
     let dir = path.parent().unwrap_or(Path::new(""));
+    let needed = needed_texture_ids(&lines, chars);
     let mut font = Lr2Font {
         size_px: 0,
         margin_px: 0,
@@ -60,15 +111,24 @@ pub(crate) fn load_lr2_font(path: &Path) -> std::io::Result<LoadedFont> {
     };
     let mut texture_slots: BTreeMap<i32, Option<usize>> = BTreeMap::new();
     let mut textures = Vec::new();
+    let mut texture_paths = Vec::new();
     for line in &lines {
         match line.command.as_str() {
             "S" => font.size_px = line.int(1),
             "M" => font.margin_px = line.int(1),
+            "T" if !is_needed(needed.as_ref(), line.int(1)) => {
+                texture_slots.insert(line.int(1), None);
+            }
             "T" => {
                 let slot = find_case_insensitive(&dir.join(line.text(2))).and_then(|texture| {
-                    match load_image(&texture) {
+                    let image = match prefetched.get(&texture) {
+                        Some(image) => Ok(image),
+                        None => load_image(&texture),
+                    };
+                    match image {
                         Ok(image) => {
                             textures.push(image);
+                            texture_paths.push(texture);
                             Some(textures.len() - 1)
                         }
                         Err(error) => {
@@ -98,7 +158,11 @@ pub(crate) fn load_lr2_font(path: &Path) -> std::io::Result<LoadedFont> {
             _ => {}
         }
     }
-    Ok(LoadedFont { font, textures })
+    Ok(LoadedFont {
+        font,
+        textures,
+        texture_paths,
+    })
 }
 
 fn chars_of_code(code: i32) -> [Option<char>; 2] {

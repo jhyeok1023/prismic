@@ -8,6 +8,7 @@ pub(crate) use unsupported::{PlaySession, PlayStatus};
 
 #[cfg(any(target_os = "linux", windows))]
 mod native {
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, mpsc};
     use std::thread::JoinHandle;
@@ -37,6 +38,7 @@ mod native {
 
     use crate::audio_output::{PlaybackStream, StreamOptions, monotonic_now_ns};
     use crate::bga_assets::{self, BgaImageRef};
+    use crate::play_skin_textures::PlaySkinTextures;
     use crate::play_values::{PlayInfo, PlayView};
     use crate::result::{NoteDistribution, NoteJudgment, PlayLog, PlayResult};
     use crate::select_skin::AtlasFont;
@@ -100,6 +102,8 @@ mod native {
     /// 플레이 세트에 올릴 정적 이미지: 스킨 이미지 뒤에 BGA 이미지. 다 올리면 버린다.
     struct PendingImages {
         skin: Vec<Option<SkinImage>>,
+        /// `skin`과 같은 순서의 원본 경로. 경로가 있는 스킨 이미지는 VRAM 상주 텍스처로 올린다.
+        skin_paths: Vec<Option<PathBuf>>,
         bga_assets: Vec<BgaAsset>,
         bga_refs: Vec<BgaImageRef>,
     }
@@ -218,6 +222,10 @@ mod native {
                 .as_mut()
                 .map(|skin| std::mem::take(&mut skin.images))
                 .unwrap_or_default();
+            let skin_paths = skin
+                .as_mut()
+                .map(|skin| std::mem::take(&mut skin.image_paths))
+                .unwrap_or_default();
             let (bga_assets, videos) = match bga {
                 Some(BgaLoadResult { assets, videos, .. }) => (assets, Some(videos)),
                 None => (Vec::new(), None),
@@ -246,6 +254,7 @@ mod native {
             });
             let pending_images = PendingImages {
                 skin: skin_images,
+                skin_paths,
                 bga_assets,
                 bga_refs,
             };
@@ -399,15 +408,54 @@ mod native {
             self.set
         }
 
+        /// 이미 VRAM에 있는 스킨 이미지는 올리지 않고 그 텍스처를 쓴다. `pump_uploads` 전에 한 번 부른다.
+        pub(crate) fn bind_resident_textures(
+            &mut self,
+            gpu: &mut Gpu<'_>,
+            textures: &PlaySkinTextures,
+        ) -> Result<(), String> {
+            let Some(images) = &mut self.pending_images else {
+                return Ok(());
+            };
+            for (index, path) in images.skin_paths.iter().enumerate() {
+                let Some(texture) = path.as_deref().and_then(|path| textures.resident(path)) else {
+                    continue;
+                };
+                gpu.bind_resident_texture(self.set, index, texture)
+                    .map_err(|error| error.to_string())?;
+                images.skin[index] = None;
+            }
+            Ok(())
+        }
+
         /// 이번 프레임 몫의 이미지를 올린다. 다 올리면 원본 이미지를 버린다.
-        pub(crate) fn pump_uploads(&mut self, gpu: &mut Gpu<'_>) -> Result<(), String> {
+        /// 경로가 있는 스킨 이미지는 VRAM 상주 텍스처로 올려 다음 곡에서 다시 쓴다.
+        pub(crate) fn pump_uploads(
+            &mut self,
+            gpu: &mut Gpu<'_>,
+            textures: &mut PlaySkinTextures,
+        ) -> Result<(), String> {
             let Some(images) = &self.pending_images else {
                 return Ok(());
             };
             self.upload
-                .pump(gpu, TEXTURE_UPLOAD_BYTES_PER_FRAME, |index| {
-                    images.image(index)
-                })
+                .pump_with(
+                    gpu,
+                    TEXTURE_UPLOAD_BYTES_PER_FRAME,
+                    |index| images.image(index),
+                    |gpu, set, index, image| {
+                        let Some(path) = images.skin_paths.get(index).and_then(Option::as_ref)
+                        else {
+                            return gpu.upload_image(set, index, image);
+                        };
+                        // 한 스킨이 같은 파일을 두 번 가리키면(같은 폰트를 두 번 선언 등) 먼저 올린 것을 쓴다.
+                        let texture = match textures.resident(path) {
+                            Some(texture) => texture,
+                            None => textures.upload(gpu, path.clone(), image)?,
+                        };
+                        gpu.bind_resident_texture(set, index, texture)
+                    },
+                )
                 .map_err(|error| error.to_string())?;
             if self.upload.is_done() {
                 self.pending_images = None;
@@ -1439,6 +1487,7 @@ mod unsupported {
     use prismic_text::TextRenderer;
     use sdl3::keyboard::Keycode;
 
+    use crate::play_skin_textures::PlaySkinTextures;
     use crate::result::PlayResult;
     use crate::song_load::{LoadedSong, PlayOptions, ScrollSettings};
     use crate::window::Gpu;
@@ -1471,7 +1520,19 @@ mod unsupported {
             match *self {}
         }
 
-        pub(crate) fn pump_uploads(&mut self, _gpu: &mut Gpu<'_>) -> Result<(), String> {
+        pub(crate) fn bind_resident_textures(
+            &mut self,
+            _gpu: &mut Gpu<'_>,
+            _textures: &PlaySkinTextures,
+        ) -> Result<(), String> {
+            match *self {}
+        }
+
+        pub(crate) fn pump_uploads(
+            &mut self,
+            _gpu: &mut Gpu<'_>,
+            _textures: &mut PlaySkinTextures,
+        ) -> Result<(), String> {
             match *self {}
         }
 

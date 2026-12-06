@@ -443,7 +443,12 @@ impl Assembler<'_> {
     }
 
     fn add_font(&mut self, line: &Line) {
-        self.fonts.push(load_font(line, self.resolver));
+        self.fonts.push(load_font(
+            line,
+            self.resolver,
+            None,
+            &self.images.prefetched,
+        ));
     }
 
     fn source(&mut self, line: &Line) -> Option<Source> {
@@ -735,7 +740,7 @@ impl Assembler<'_> {
     fn finish(mut self, header: SkinHeader, ops: &mut OpTable, offsets: OffsetTable) -> SelectSkin {
         let mut images = std::mem::take(&mut self.images.images);
         let system_map = self.system_images.finish(&mut images);
-        let fonts = append_fonts(self.fonts, &mut images);
+        let (fonts, _) = append_fonts(self.fonts, &mut images);
 
         let is_runtime = runtime_op_filter(ops);
         let finalize_element = |mut element: Element, ops: &mut OpTable| {

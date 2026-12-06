@@ -4,6 +4,7 @@
 //! CLI로 차트를 받으면 곧바로 곡을 읽고, 결과 화면이 끝나면 종료한다.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,7 @@ use crate::menu::{
     self, Boot, OptionPanel, PanelAction, PanelKey, Select, SelectPosition, State, Ui,
 };
 use crate::play::{PlaySession, PlayStatus};
+use crate::play_skin_textures::{PlaySkinSource, PlaySkinTextures};
 use crate::preview::SongPreview;
 use crate::result::{self, PlayResult};
 use crate::select_skin::{
@@ -352,8 +354,8 @@ impl Menu {
 
 /// 이 장면 세트의 글자 아틀라스가 바뀌었으면 올린다.
 fn upload_atlas(text: &mut TextRenderer, uploader: &mut TextureUploader<'_>) {
-    if let Some(rgba) = text.take_atlas_update() {
-        uploader.upload(ATLAS_SLOT, rgba);
+    if let Some(update) = text.take_atlas_update() {
+        uploader.upload_rows(ATLAS_SLOT, update.first_row_px, update.rgba);
     }
 }
 
@@ -500,6 +502,8 @@ pub(crate) struct App {
     panel_changes_unsaved: bool,
     skins_dir: PathBuf,
     play_skin: ScreenSkin,
+    /// 플레이 스킨 이미지의 RAM 캐시와 VRAM 상주 텍스처. 곡이 바뀌어도 유지한다.
+    play_skin_textures: PlaySkinTextures,
     /// 스킨 화면의 시스템 폰트 글자. CLI 경로에서 폰트를 찾지 못하면 `None`이고 결과 화면을 건너뛴다.
     text: Option<TextRenderer>,
     menu: Option<Menu>,
@@ -540,6 +544,13 @@ impl App {
             ),
             preview: SongPreview::start(&config.audio),
         };
+        let play_skin_textures =
+            PlaySkinTextures::start(config.skin.play.path.as_ref().map(|path| PlaySkinSource {
+                skin_path: skins_dir.join(path),
+                skins_dir: skins_dir.clone(),
+                skin_settings: config.skin.play.clone(),
+                options: PlayOptions::of(&config.play),
+            }));
         let app = Self {
             audio: config.audio.clone(),
             green_number: GreenNumber::new(config.play.green_number),
@@ -549,6 +560,7 @@ impl App {
             option_panel: OptionPanel::default(),
             panel_changes_unsaved: false,
             result_screens: ResultScreens::start(&config.skin.result, &skins_dir),
+            play_skin_textures,
             skins_dir,
             play_skin: config.skin.play.clone(),
             text: Some(text),
@@ -574,6 +586,8 @@ impl App {
             skins_dir: skins_dir.clone(),
             skin_settings: config.skin.play.clone(),
             options: PlayOptions::of(&config.play),
+            // 곡 하나만 바로 읽으므로 미리 읽어 둘 것이 없다.
+            image_cache: Arc::default(),
         });
         let (text, result_screens) = match load_text() {
             Ok(text) => (
@@ -595,6 +609,7 @@ impl App {
             panel_changes_unsaved: false,
             skins_dir,
             play_skin: config.skin.play.clone(),
+            play_skin_textures: PlaySkinTextures::start(None),
             text,
             menu: None,
             result_screens,
@@ -666,6 +681,7 @@ impl App {
             skins_dir: self.skins_dir.clone(),
             skin_settings: self.play_skin.clone(),
             options: self.play_options,
+            image_cache: self.play_skin_textures.cache(),
         });
         let title = chart.title.clone();
         menu.preview.stop();
@@ -710,6 +726,7 @@ impl App {
             menu.decide.is_settled(),
             self.result_screens.clear.is_settled(),
             self.result_screens.failed.is_settled(),
+            self.play_skin_textures.is_settled(),
         ];
         let records_loading = self.records.as_ref().is_some_and(RecordStore::is_loading);
         if !ready_for_select(boot.is_scanned() && !records_loading, &skins_settled) {
@@ -751,7 +768,7 @@ impl App {
             loading.song = None;
             let loaded = result?;
             let best = self.best_records.get(&loaded.chart.meta.sha256).copied();
-            loading.play = Some(PlaySession::prepare(
+            let mut play = PlaySession::prepare(
                 loaded,
                 gpu,
                 &self.audio,
@@ -762,10 +779,12 @@ impl App {
                 best,
                 self.play_options,
                 self.text.as_mut(),
-            )?);
+            )?;
+            play.bind_resident_textures(gpu, &self.play_skin_textures)?;
+            loading.play = Some(play);
         }
         if let Some(play) = &mut loading.play {
-            play.pump_uploads(gpu)?;
+            play.pump_uploads(gpu, &mut self.play_skin_textures)?;
         }
         let ready = loading.is_ready();
         if !loading.decide {
@@ -941,7 +960,9 @@ impl window::App for App {
                     .and_then(|()| menu.select_screen.update(gpu))
                     .and_then(|()| menu.decide.update(gpu));
             }
-            uploaded = uploaded.and_then(|()| self.result_screens.update(gpu));
+            uploaded = uploaded
+                .and_then(|()| self.result_screens.update(gpu))
+                .and_then(|()| self.play_skin_textures.update(gpu));
             if let Err(error) = uploaded {
                 log::error!("texture upload: {error}");
                 self.failed = true;

@@ -14,6 +14,7 @@ mod audio_output;
 mod bga_assets;
 mod menu;
 mod play;
+mod play_skin_textures;
 mod play_values;
 mod preview;
 mod result;

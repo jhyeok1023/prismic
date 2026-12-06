@@ -118,14 +118,36 @@ impl TextureUploader<'_> {
         if rgba.len() != streaming.size_bytes as usize {
             return;
         }
-        // SAFETY: transfer buffer는 size_bytes 크기로 만들었다. cycle=true라 GPU가 이전 내용을 읽는 중이어도
-        // SDL이 다른 내부 버퍼를 준다.
+        self.upload_rows(slot, 0, rgba);
+    }
+
+    /// `slot`번 스트리밍 텍스처의 `first_row_px`행부터를 `rgba`(텍스처 폭 전체의 RGBA8 행들)로 바꾼다.
+    /// `rgba`가 행 단위가 아니거나 텍스처 아래로 넘치거나 슬롯이 없으면 아무것도 하지 않는다. 할당하지 않는다.
+    pub fn upload_rows(&mut self, slot: usize, first_row_px: u32, rgba: &[u8]) {
+        let Some(streaming) = self.streaming.get(slot) else {
+            return;
+        };
+        let row_bytes = (streaming.width * BYTES_PER_PIXEL) as usize;
+        if rgba.is_empty() || !rgba.len().is_multiple_of(row_bytes) {
+            return;
+        }
+        let Ok(row_count) = u32::try_from(rgba.len() / row_bytes) else {
+            return;
+        };
+        if first_row_px
+            .checked_add(row_count)
+            .is_none_or(|end_row| end_row > streaming.height)
+        {
+            return;
+        }
+        // SAFETY: transfer buffer는 텍스처 전체(size_bytes) 크기로 만들었다. cycle=true라 GPU가 이전 내용을
+        // 읽는 중이어도 SDL이 다른 내부 버퍼를 준다.
         let mapped =
             unsafe { SDL_MapGPUTransferBuffer(self.device, streaming.transfer_buffer, true) };
         if mapped.is_null() {
             return;
         }
-        // SAFETY: mapped는 size_bytes(= rgba.len())만큼 쓸 수 있고 rgba와 겹치지 않는다.
+        // SAFETY: 위에서 rgba.len()이 텍스처 안의 행들이라 size_bytes 이하임을 확인했고, mapped와 rgba는 겹치지 않는다.
         unsafe {
             ptr::copy_nonoverlapping(rgba.as_ptr(), mapped.cast::<u8>(), rgba.len());
             SDL_UnmapGPUTransferBuffer(self.device, streaming.transfer_buffer);
@@ -141,18 +163,23 @@ impl TextureUploader<'_> {
             transfer_buffer: streaming.transfer_buffer,
             offset: 0,
             pixels_per_row: streaming.width,
-            rows_per_layer: streaming.height,
+            rows_per_layer: row_count,
         };
         let destination = SDL_GPUTextureRegion {
             texture: streaming.texture,
+            y: first_row_px,
             w: streaming.width,
-            h: streaming.height,
+            h: row_count,
             d: 1,
             ..Default::default()
         };
-        // SAFETY: 영역은 텍스처 전체이고 원본은 같은 크기의 RGBA8이다. cycle=true라 이전 프레임이
-        // 아직 이 텍스처를 읽고 있어도 기다리지 않는다.
-        unsafe { SDL_UploadToGPUTexture(self.copy_pass, &source, &destination, true) };
+        // SDL은 일부만 쓰더라도 텍스처 전체를 cycle하고 나머지 내용을 정의되지 않은 것으로 본다
+        // (wiki.libsdl.org/SDL3/CategoryGPU "A Note On Cycling"). 그래서 전체를 덮을 때만 cycle한다.
+        // cycle하지 않아도 되는 까닭: frames in flight가 1이라 swapchain을 받은 지금 이전 프레임의 읽기는 끝났고,
+        // 이 command buffer에서는 copy pass가 render pass보다 먼저라 아직 이 텍스처를 읽은 명령이 없다.
+        let cycle = row_count == streaming.height;
+        // SAFETY: 영역은 텍스처 폭 전체의 행들이고 원본은 같은 크기의 RGBA8이다.
+        unsafe { SDL_UploadToGPUTexture(self.copy_pass, &source, &destination, cycle) };
     }
 
     fn finish(&mut self) {
@@ -175,11 +202,17 @@ struct Projection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextureSetId(u64);
 
+/// `SpriteRenderer::upload_resident_texture`가 돌려주는 핸들. 렌더러가 살아 있는 동안 유효하다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ResidentTextureId(usize);
+
 /// 한 장면이 쓰는 텍스처 묶음과 그 좌표계.
 struct TextureSet {
     id: TextureSetId,
     /// 정적 이미지 칸 다음에 스트리밍 텍스처가 이어진다. 아직 올리지 않았거나 없는 이미지는 null이다.
     textures: Vec<*mut SDL_GPUTexture>,
+    /// 정적 이미지 칸마다 상주 텍스처를 빌려 쓰는지. 빌린 칸은 세트를 해제할 때 해제하지 않는다.
+    borrowed: Vec<bool>,
     static_count: usize,
     streaming: Vec<StreamingTexture>,
     skin_size_px: [f32; 2],
@@ -196,6 +229,8 @@ pub struct SpriteRenderer<'w> {
     sampler: *mut SDL_GPUSampler,
     sets: Vec<TextureSet>,
     next_set_id: u64,
+    /// 장면과 상관없이 렌더러가 끝날 때까지 두는 텍스처. 세트의 칸이 빌려 쓴다.
+    resident: Vec<*mut SDL_GPUTexture>,
     instance_buffer: *mut SDL_GPUBuffer,
     instance_transfer_buffer: *mut SDL_GPUTransferBuffer,
     instance_capacity: usize,
@@ -226,6 +261,7 @@ impl<'w> SpriteRenderer<'w> {
             sampler: ptr::null_mut(),
             sets: Vec::new(),
             next_set_id: 0,
+            resident: Vec::new(),
             instance_buffer: ptr::null_mut(),
             instance_transfer_buffer: ptr::null_mut(),
             instance_capacity,
@@ -267,6 +303,7 @@ impl<'w> SpriteRenderer<'w> {
         let mut set = TextureSet {
             id,
             textures: vec![ptr::null_mut(); image_count],
+            borrowed: vec![false; image_count],
             static_count: image_count,
             streaming: Vec::with_capacity(streaming_sizes_px.len()),
             skin_size_px: [skin_size_px[0] as f32, skin_size_px[1] as f32],
@@ -300,15 +337,68 @@ impl<'w> SpriteRenderer<'w> {
             ));
         }
         let texture = self.upload_new_texture(image)?;
+        self.replace_slot(set, index, texture, false);
+        Ok(())
+    }
+
+    /// 장면과 상관없이 렌더러가 끝날 때까지 두는 텍스처를 만들어 `image`를 올린다.
+    /// 장면이 바뀔 때마다 같은 이미지를 다시 올리지 않으려는 것이다. 한 프레임에 올리는 양은 호출자가 나눈다.
+    ///
+    /// # Errors
+    ///
+    /// 크기가 맞지 않거나 SDL이 텍스처를 만들거나 올리지 못하면 에러다.
+    pub fn upload_resident_texture(
+        &mut self,
+        image: &ImageRgba8<'_>,
+    ) -> Result<ResidentTextureId, GpuError> {
+        let texture = self.upload_new_texture(image)?;
+        self.resident.push(texture);
+        Ok(ResidentTextureId(self.resident.len() - 1))
+    }
+
+    /// 세트 `set`의 정적 이미지 칸 `index`가 상주 텍스처 `texture`를 쓰게 한다. 세트를 해제해도 상주 텍스처는 남는다.
+    ///
+    /// # Errors
+    ///
+    /// 세트나 칸, 상주 텍스처가 없으면 에러다.
+    pub fn bind_resident_texture(
+        &mut self,
+        set: TextureSetId,
+        index: usize,
+        texture: ResidentTextureId,
+    ) -> Result<(), GpuError> {
+        let in_range = self
+            .set(set)
+            .is_some_and(|texture_set| index < texture_set.static_count);
+        let Some(&resident) = self.resident.get(texture.0).filter(|_| in_range) else {
+            return Err(GpuError::new(
+                "bind_resident_texture",
+                format!(
+                    "texture set {set:?} slot {index} or resident texture {texture:?} does not exist"
+                ),
+            ));
+        };
+        self.replace_slot(set, index, resident, true);
+        Ok(())
+    }
+
+    fn replace_slot(
+        &mut self,
+        set: TextureSetId,
+        index: usize,
+        texture: *mut SDL_GPUTexture,
+        borrowed: bool,
+    ) {
         let Some(texture_set) = self.sets.iter_mut().find(|candidate| candidate.id == set) else {
-            return Ok(());
+            return;
         };
         let previous = std::mem::replace(&mut texture_set.textures[index], texture);
-        if !previous.is_null() {
-            // SAFETY: previous는 이 장치에서 만든 텍스처이고 세트에서 뺐다. SDL은 GPU가 다 쓴 뒤에 해제한다.
+        let previous_borrowed = std::mem::replace(&mut texture_set.borrowed[index], borrowed);
+        if !previous.is_null() && !previous_borrowed {
+            // SAFETY: previous는 이 장치에서 만든 텍스처이고 세트가 소유했으며 세트에서 뺐다.
+            // SDL은 GPU가 다 쓴 뒤에 해제한다.
             unsafe { SDL_ReleaseGPUTexture(self.device, previous) };
         }
-        Ok(())
     }
 
     /// 세트를 해제한다. 없는 세트면 아무것도 하지 않는다.
@@ -346,11 +436,13 @@ impl<'w> SpriteRenderer<'w> {
     }
 
     fn release_set(&self, set: &TextureSet) {
-        // SAFETY: 세트의 핸들은 모두 이 장치에서 만들었고 세트를 빼낸 뒤 한 번만 해제한다.
-        // SDL은 GPU가 다 쓴 뒤에 실제로 해제한다. 스트리밍 텍스처는 textures에도 들어 있다.
+        // SAFETY: 세트가 소유한 핸들은 모두 이 장치에서 만들었고 세트를 빼낸 뒤 한 번만 해제한다.
+        // 빌린 상주 텍스처는 렌더러가 해제한다. SDL은 GPU가 다 쓴 뒤에 실제로 해제한다.
+        // 스트리밍 텍스처는 textures에도 들어 있다.
         unsafe {
-            for &texture in &set.textures {
-                if !texture.is_null() {
+            for (index, &texture) in set.textures.iter().enumerate() {
+                let borrowed = set.borrowed.get(index).copied().unwrap_or(false);
+                if !texture.is_null() && !borrowed {
                     SDL_ReleaseGPUTexture(self.device, texture);
                 }
             }
@@ -995,6 +1087,9 @@ impl Drop for SpriteRenderer<'_> {
             SDL_WaitForGPUIdle(self.device);
             for set in &self.sets {
                 self.release_set(set);
+            }
+            for &texture in &self.resident {
+                SDL_ReleaseGPUTexture(self.device, texture);
             }
             if !self.sampler.is_null() {
                 SDL_ReleaseGPUSampler(self.device, self.sampler);

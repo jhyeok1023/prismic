@@ -79,6 +79,7 @@
 - 판정 윈도우 같은 조정값은 판정 계산 코드에 숫자로 쓰지 않는다.
 - 렌더링은 `prismic-gpu`가 SDL_GPU를 sdl3-sys로 직접 호출해서 한다(Vulkan 고정, 셰이더는 SPIR-V). `sdl3` 크레이트의 GPU 래퍼는 매 프레임 할당하고 `SDL_SetGPUAllowedFramesInFlight`가 없어서 쓰지 않는다(docs/adr/0001-sdl-gpu-ffi-crate.md). 셰이더는 GLSL 원본과 `glslc`로 만든 `.spv`를 같이 커밋한다(`crates/prismic-gpu/shaders/compile.sh`).
 - GPU 장치는 창이 살아 있는 동안 하나만 두고, 장면마다 텍스처 세트를 만들고 지운다. 정적 이미지는 한 프레임에 8 MiB(`TEXTURE_UPLOAD_BYTES_PER_FRAME`)까지만 올린다. 장면 전환 중에도 프레임이 끊기지 않게 하려는 것이다(docs/adr/0008-scene-transition-and-texture-sets.md).
+- 예외: 플레이 스킨 이미지는 VRAM 상주 텍스처로 올려 곡이 바뀌어도 남기고(원본 경로로 찾는다), `#IMAGE` 픽셀은 부팅 때 디코딩해 RAM 캐시(`SkinImageCache`)에 둔다. 플레이 스킨의 `#LR2FONT`는 그 곡 글자(`PlayInfo::skin_text_chars`)가 든 텍스처만 읽는다(docs/adr/0025-resident-play-skin-textures.md).
 - present mode 기본값은 VSYNC이고, 지원하지 않는 모드를 요청하면 VSYNC로 돌아간다. frames in flight는 1이다.
 - 프레임 제한은 `[video] max_fps`(0 = 제한 없음, 기본 0)이고 표시 방식과 상관없이 적용한다. swapchain을 받기 전에 마감 1ms 전까지 sleep하고 나머지는 바쁜 대기로 맞춘다. 한 간격 넘게 늦으면 밀린 프레임을 몰아 그리지 않고 지금부터 다시 센다(docs/adr/0011-frame-limit.md).
 - 전체화면(`--fullscreen`)은 보더리스 데스크톱 전체화면만 쓴다(독점 모드 없음). Wayland에서 독점 모드는 viewport 확대라 버퍼가 출력 크기와 달라져 direct scanout을 막을 수 있다. 전체화면 전환을 `SDL_SyncWindow`로 기다린 뒤 swapchain을 만든다.

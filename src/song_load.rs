@@ -1,7 +1,7 @@
 //! 고른 곡(차트, 플레이 스킨, 키음, BGA)을 메인 스레드 밖에서 읽는다. 메인 스레드는 그동안 결정 화면을 그린다.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
 use prismic_audio::{KeysoundBank, TimelineEvent, frame_from_chart_ns, load_keysounds};
@@ -9,9 +9,13 @@ use prismic_bga::BgaLoadResult;
 use prismic_bms::{Chart, NoteKind, load_chart_file};
 use prismic_config::ScreenSkin;
 use prismic_library::Difficulty;
-use prismic_skin::{PlaySkin, SkinImage, SkinObject, SystemImage, SystemOps, load_play_skin};
+use prismic_skin::{
+    PlaySkin, PlaySkinLoad, SkinImage, SkinImageCache, SkinObject, SystemImage, SystemOps,
+    load_play_skin_with,
+};
 
 use crate::bga_assets;
+use crate::play_values::PlayInfo;
 use crate::select_skin::{difficulty_number, system_image_size};
 use crate::skin_property::{
     OPTION_7KEYSONG, OPTION_BACKBMP, OPTION_BGAEXTEND, OPTION_BGANORMAL, OPTION_CHART_BPMCHANGE,
@@ -43,6 +47,8 @@ pub(crate) struct SongRequest {
     /// 플레이 스킨의 커스텀 옵션과 파일.
     pub skin_settings: ScreenSkin,
     pub options: PlayOptions,
+    /// 부팅 때 디코딩한 플레이 스킨 이미지. 여기 있는 이미지는 디코딩하지 않는다.
+    pub image_cache: Arc<SkinImageCache>,
 }
 
 /// 노트 스크롤 설정. 플레이 중 START로 바뀌면 다음 곡에도 이어 쓴다.
@@ -128,6 +134,7 @@ fn load(request: &SongRequest) -> Result<LoadedSong, String> {
                 &request.skin_settings,
                 &chart,
                 request.options,
+                &request.image_cache,
             )
             .map_err(|error| format!("{}: {error}", skin_path.display()))?,
         ),
@@ -211,55 +218,79 @@ fn load_and_report_skin(
     skin_settings: &ScreenSkin,
     chart: &Chart,
     options: PlayOptions,
+    image_cache: &SkinImageCache,
 ) -> Result<PlaySkin, Box<dyn std::error::Error>> {
     let started = Instant::now();
-    let autoplay_op = if options.autoplay {
-        OPTION_AUTOPLAY_ON
-    } else {
-        OPTION_AUTOPLAY_OFF
-    };
-    let chart_bga_op = if chart.bga_events.is_empty() {
-        OPTION_CHART_WITHOUT_BGA
-    } else {
-        OPTION_CHART_WITH_BGA
-    };
-    let system_ops = play_system_ops(chart, [autoplay_op, chart_bga_op], options.bga);
+    let system_ops = play_system_ops(&ChartTraits::of(chart), options);
     let settings = crate::select_skin::skin_settings(skin_settings);
-    let mut skin = load_play_skin(skin_path, skins_dir, &settings, &system_ops)?;
+    let font_chars = PlayInfo::new(chart, None).skin_text_chars();
+    let load = PlaySkinLoad {
+        image_cache: Some(image_cache),
+        font_chars: Some(&font_chars),
+    };
+    let mut skin = load_play_skin_with(skin_path, skins_dir, &settings, &system_ops, load)?;
     fill_system_images(&mut skin, chart);
     print_skin_summary(&skin, started.elapsed().as_secs_f64());
     Ok(skin)
 }
 
+/// 로드 때 정해지는 op를 고르는 차트의 성질.
+#[derive(Debug, Clone, Copy, Default)]
+struct ChartTraits {
+    /// `#DIFFICULTY` 값.
+    difficulty: Option<u8>,
+    long_notes: bool,
+    stage_file: bool,
+    bpm_changes: bool,
+    bga: bool,
+}
+
+impl ChartTraits {
+    fn of(chart: &Chart) -> Self {
+        let bpms = chart
+            .timing
+            .iter()
+            .map(|segment| segment.bpm)
+            .filter(|bpm| *bpm > 0.0);
+        Self {
+            difficulty: chart.meta.difficulty,
+            long_notes: chart
+                .notes
+                .iter()
+                .any(|note| matches!(note.kind, NoteKind::Long { .. })),
+            stage_file: chart.meta.stage_file.as_deref().is_some_and(Path::is_file),
+            bpm_changes: bpms.clone().fold(f64::INFINITY, f64::min) < bpms.fold(0.0, f64::max),
+            bga: !chart.bga_events.is_empty(),
+        }
+    }
+}
+
+/// 차트를 읽기 전(부팅)에 플레이 스킨 이미지를 미리 읽을 때 쓰는 op. 차트 성질은 모두 없는 것으로 본다.
+/// 차트에 따라 `#IF`로 바뀌는 이미지는 곡을 읽을 때 캐시에 없으면 그때 디코딩한다.
+pub(crate) fn boot_system_ops(options: PlayOptions) -> SystemOps {
+    play_system_ops(&ChartTraits::default(), options)
+}
+
 /// 로드 때 정해지는 op. 참인 op의 반대쪽은 `disabled`에 넣어 모르는 op 경고를 남기지 않는다.
-fn play_system_ops(chart: &Chart, extra: [i32; 2], bga: bool) -> SystemOps {
+fn play_system_ops(chart: &ChartTraits, options: PlayOptions) -> SystemOps {
     let difficulty =
-        OPTION_DIFFICULTY0 + difficulty_number(Difficulty::from_bms(chart.meta.difficulty)) as i32;
-    let has_long_notes = chart
-        .notes
-        .iter()
-        .any(|note| matches!(note.kind, NoteKind::Long { .. }));
-    let has_stage_file = chart.meta.stage_file.as_deref().is_some_and(Path::is_file);
-    let bpms = chart
-        .timing
-        .iter()
-        .map(|segment| segment.bpm)
-        .filter(|bpm| *bpm > 0.0);
-    let bpm_changes = bpms.clone().fold(f64::INFINITY, f64::min) < bpms.fold(0.0, f64::max);
+        OPTION_DIFFICULTY0 + difficulty_number(Difficulty::from_bms(chart.difficulty)) as i32;
     let pick = |on: bool, yes: i32, no: i32| if on { (yes, no) } else { (no, yes) };
     let choices = [
-        pick(has_long_notes, OPTION_LN, OPTION_NO_LN),
-        pick(has_stage_file, OPTION_STAGEFILE, OPTION_NO_STAGEFILE),
+        pick(chart.long_notes, OPTION_LN, OPTION_NO_LN),
+        pick(chart.stage_file, OPTION_STAGEFILE, OPTION_NO_STAGEFILE),
         // `#BACKBMP`는 읽지 않는다.
         (OPTION_NO_BACKBMP, OPTION_BACKBMP),
         pick(
-            bpm_changes,
+            chart.bpm_changes,
             OPTION_CHART_BPMCHANGE,
             OPTION_CHART_NO_BPMCHANGE,
         ),
         // BGA 확대 설정은 없다.
         (OPTION_BGANORMAL, OPTION_BGAEXTEND),
-        pick(bga, OPTION_BGA_ON, OPTION_BGA_OFF),
+        pick(options.bga, OPTION_BGA_ON, OPTION_BGA_OFF),
+        pick(options.autoplay, OPTION_AUTOPLAY_ON, OPTION_AUTOPLAY_OFF),
+        pick(chart.bga, OPTION_CHART_WITH_BGA, OPTION_CHART_WITHOUT_BGA),
     ];
     let mut enabled: std::collections::BTreeSet<i32> = [
         OPTION_LOADED,
@@ -270,7 +301,6 @@ fn play_system_ops(chart: &Chart, extra: [i32; 2], bga: bool) -> SystemOps {
         OPTION_JUDGE_NORMAL,
     ]
     .into_iter()
-    .chain(extra)
     .collect();
     let mut disabled: std::collections::BTreeSet<i32> = (OPTION_DIFFICULTY0..=OPTION_DIFFICULTY5)
         .chain(OPTION_JUDGE_VERYHARD..=OPTION_JUDGE_VERYEASY)
@@ -300,7 +330,7 @@ fn fill_system_images(skin: &mut PlaySkin, chart: &Chart) {
                     *target = Some(SkinImage {
                         width: image.width,
                         height: image.height,
-                        rgba: image.rgba,
+                        rgba: image.rgba.into(),
                     });
                 }
             }

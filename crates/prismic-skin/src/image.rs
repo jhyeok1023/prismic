@@ -1,11 +1,92 @@
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// RGBA8, 행 우선, 위에서 아래로. `rgba.len() == width * height * 4`.
+/// 픽셀은 공유한다. 복제해도 픽셀을 복사하지 않는다(`SkinImageCache`와 스킨이 같은 픽셀을 쓴다).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkinImage {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub rgba: Arc<Vec<u8>>,
+}
+
+/// 경로별로 미리 디코딩한 스킨 이미지. 스킨을 읽을 때 여기 있는 경로는 디코딩하지 않고 픽셀을 공유한다.
+/// 순회는 경로순이다.
+#[derive(Debug, Clone, Default)]
+pub struct SkinImageCache {
+    images: BTreeMap<PathBuf, SkinImage>,
+}
+
+impl SkinImageCache {
+    pub fn len(&self) -> usize {
+        self.images.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.images.is_empty()
+    }
+
+    /// 픽셀 바이트 합.
+    pub fn rgba_bytes(&self) -> usize {
+        self.images.values().map(|image| image.rgba.len()).sum()
+    }
+
+    /// 픽셀은 복사하지 않고 공유한다.
+    pub fn get(&self, path: &Path) -> Option<SkinImage> {
+        self.images.get(path).cloned()
+    }
+
+    /// 경로순.
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.images.keys().map(PathBuf::as_path)
+    }
+
+    pub(crate) fn insert(&mut self, path: PathBuf, image: SkinImage) {
+        self.images.insert(path, image);
+    }
+}
+
+/// `paths`를 여러 스레드로 디코딩한다. 결과는 `paths` 순서다.
+pub(crate) fn load_images_in_parallel(paths: &[PathBuf]) -> Vec<Result<SkinImage, ImageError>> {
+    // 스킨을 읽는 동안에도 화면을 그려야 하므로 렌더 스레드 몫으로 코어 하나를 남긴다.
+    let worker_count = std::thread::available_parallelism()
+        .map_or(1, |count| count.get().saturating_sub(1))
+        .min(paths.len())
+        .max(1);
+    let next_index = AtomicUsize::new(0);
+    let mut slots: Vec<Option<Result<SkinImage, ImageError>>> =
+        paths.iter().map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..worker_count)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut finished = Vec::new();
+                    loop {
+                        let index = next_index.fetch_add(1, Ordering::Relaxed);
+                        let Some(path) = paths.get(index) else {
+                            break;
+                        };
+                        finished.push((index, load_image(path)));
+                    }
+                    finished
+                })
+            })
+            .collect();
+        for worker in workers {
+            let finished = worker
+                .join()
+                .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+            for (index, result) in finished {
+                slots[index] = Some(result);
+            }
+        }
+    });
+    slots
+        .into_iter()
+        .map(|slot| slot.expect("every index is decoded once"))
+        .collect()
 }
 
 #[derive(Debug)]
@@ -87,7 +168,7 @@ pub(crate) fn decode_cim(bytes: &[u8]) -> Result<SkinImage, ImageError> {
     Ok(SkinImage {
         width,
         height,
-        rgba,
+        rgba: rgba.into(),
     })
 }
 
@@ -98,6 +179,6 @@ fn decode_png(bytes: &[u8]) -> Result<SkinImage, ImageError> {
     Ok(SkinImage {
         width: decoded.width(),
         height: decoded.height(),
-        rgba: decoded.into_raw(),
+        rgba: decoded.into_raw().into(),
     })
 }

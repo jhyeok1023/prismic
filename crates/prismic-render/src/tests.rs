@@ -280,10 +280,11 @@ fn skin() -> PlaySkin {
         images: vec![Some(SkinImage {
             width: IMAGE_SIZE_PX,
             height: IMAGE_SIZE_PX,
-            rgba: vec![0; (IMAGE_SIZE_PX * IMAGE_SIZE_PX * 4) as usize],
+            rgba: vec![0; (IMAGE_SIZE_PX * IMAGE_SIZE_PX * 4) as usize].into(),
         })],
         objects: Vec::new(),
         fonts: Vec::new(),
+        image_paths: vec![None],
         system_images: Vec::new(),
         lanes: std::array::from_fn(|index| {
             if index == 0 {
@@ -2143,7 +2144,7 @@ mod result_graphs {
         images.push(Some(SkinImage {
             width: 1,
             height: 1,
-            rgba: vec![255; 4],
+            rgba: vec![255; 4].into(),
         }));
         SelectSkin {
             header: base.header,
