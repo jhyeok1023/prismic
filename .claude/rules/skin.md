@@ -19,3 +19,4 @@ paths:
 - `#LR2FONT` 비트맵 폰트는 `prismic-skin`이 읽고, 폰트에 없는 글자는 시스템 폰트(`prismic-text`)로 그린다. `prismic-render`는 `SystemFont` 트레이트로만 시스템 폰트를 쓴다(`prismic-text`가 `prismic-render`에 의존하므로).
 - 스킨 시스템 이미지 중 스테이지파일·배경·배너(100~102)는 고정 크기 스트리밍 텍스처이고, 곡을 고를 때마다 별도 스레드에서 디코딩·리사이즈해 올린다. 스킨 배경 동영상은 `prismic_bga::open_looping_video`로 디코더 EOF에서 다시 열어 반복한다.
 - 게임 안 텍스트는 `prismic-text`가 그린다. ab_glyph로 글리프를 래스터화해 아틀라스(RGBA8 스트리밍 텍스처 하나)에 쌓고 글자마다 스프라이트를 낸다. 가변 폰트는 `wght` 400으로 맞춘다(Fedora 기본 CJK 폰트가 가변 폰트이고 기본 인스턴스가 Thin이다). fontdue는 가변 축을 못 바꿔서 쓰지 않는다.
+- `[skin.<화면>] resolution`(`sd`·`hd`·`fullhd`·`uhd`)은 스킨 헤더의 `#RESOLUTION`을 덮어쓴다. `#RESOLUTION`이 없는 FHD 좌표 스킨(REMI-S)용이다(docs/adr/0030-skin-resolution-override.md).

@@ -91,6 +91,8 @@ pub struct SkinSettings {
     pub file_choices: BTreeMap<String, String>,
     /// `CustomOffset::title` → 값. 없으면 0이고, `CustomOffset::allowed`가 거짓인 축은 0으로 만든다.
     pub offsets: BTreeMap<String, SkinOffset>,
+    /// 있으면 스킨 헤더의 `#RESOLUTION`보다 우선한다.
+    pub resolution_override: Option<SkinResolution>,
 }
 
 /// 로드 시점에 참인 LR2 시스템 op(커스텀 옵션이 아닌 op). 여기 없는 op는 거짓으로 본다.
@@ -324,7 +326,10 @@ fn prepare<'a>(
     system_ops: &SystemOps,
     expected_type: i32,
 ) -> Result<Prepared<'a>, SkinError> {
-    let header = read_skin_header(skin_path)?;
+    let mut header = read_skin_header(skin_path)?;
+    if let Some(resolution) = settings.resolution_override {
+        header.resolution = resolution;
+    }
     if header.skin_type != expected_type {
         return Err(SkinError::WrongSkinType {
             expected: expected_type,

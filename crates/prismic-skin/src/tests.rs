@@ -1117,6 +1117,22 @@ fn bpm_and_stop_lines_and_note_area_read_offset_ids() {
 }
 
 #[test]
+fn resolution_override_replaces_the_header_resolution() {
+    let skin = TempSkin::new();
+    let settings = SkinSettings {
+        resolution_override: Some(SkinResolution {
+            width_px: 1920,
+            height_px: 1080,
+        }),
+        ..SkinSettings::default()
+    };
+    let loaded = skin.load_with(HEADER, &settings);
+    assert_eq!(loaded.header.resolution.width_px, 1920);
+    let unchanged = skin.load_with(HEADER, &SkinSettings::default());
+    assert_eq!(unchanged.header.resolution.width_px, 1280);
+}
+
+#[test]
 fn custom_offsets_take_user_values_only_on_allowed_axes() {
     let skin = TempSkin::new();
     let offset = SkinOffset {

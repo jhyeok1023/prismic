@@ -19,7 +19,7 @@ use iced::{Element, Font, Length, Size, Subscription, Task};
 use prismic_config::{
     Config, GREEN_NUMBER_RANGE, KeysConfig, Language, MAX_FPS_CHOICES, OFFSET_MS_RANGE,
     OffsetValue, PresentModeSetting, QUANTUM_FRAME_CHOICES, Resolution, STANDARD_RESOLUTIONS,
-    ScreenSkin, WHITE_NUMBER_RANGE,
+    ScreenSkin, SkinResolutionChoice, WHITE_NUMBER_RANGE,
 };
 
 use i18n::{Text, tr};
@@ -126,6 +126,7 @@ enum Message {
     SkinsScanned(Vec<SkinEntry>),
     ThemeSelected(String),
     SkinSelected(Screen, SkinChoice),
+    SkinResolutionSelected(Screen, usize),
     SkinOptionSelected {
         screen: Screen,
         title: String,
@@ -226,6 +227,10 @@ impl Launcher {
             }
             Message::ThemeSelected(theme) => self.select_theme(theme),
             Message::SkinSelected(screen, choice) => self.select_skin(screen, choice.index),
+            Message::SkinResolutionSelected(screen, index) => {
+                screen_skin_mut(&mut self.config, screen).resolution =
+                    RESOLUTION_CHOICES.get(index).copied().flatten();
+            }
             Message::SkinOptionSelected {
                 screen,
                 title,
@@ -642,6 +647,7 @@ impl Launcher {
             (Some(index), _) => {
                 let skin = &skins[index];
                 content = content.push(self.txt(skin.relative_path.display().to_string()).size(12));
+                content = content.push(self.resolution_view(screen));
                 for option in &skin.custom_options {
                     content = content.push(self.custom_option_view(screen, option));
                 }
@@ -658,6 +664,38 @@ impl Launcher {
             (None, None) => {}
         }
         content.into()
+    }
+
+    fn resolution_view<'a>(&self, screen: Screen) -> Element<'a, Message> {
+        let language = self.language();
+        let choices: Vec<LabelChoice> = RESOLUTION_CHOICES
+            .iter()
+            .enumerate()
+            .map(|(index, choice)| LabelChoice {
+                index,
+                label: match choice {
+                    None => tr(language, Text::SkinResolutionAuto).to_owned(),
+                    Some(SkinResolutionChoice::Sd) => "SD 640x480".to_owned(),
+                    Some(SkinResolutionChoice::Hd) => "HD 1280x720".to_owned(),
+                    Some(SkinResolutionChoice::Fullhd) => "FHD 1920x1080".to_owned(),
+                    Some(SkinResolutionChoice::Uhd) => "UHD 3840x2160".to_owned(),
+                },
+            })
+            .collect();
+        let current = screen_skin(&self.config, screen).resolution;
+        let selected = RESOLUTION_CHOICES
+            .iter()
+            .position(|choice| *choice == current)
+            .and_then(|index| choices.get(index).cloned());
+        labeled(
+            self.font,
+            tr(language, Text::SkinResolution),
+            pick_list(choices, selected, move |choice: LabelChoice| {
+                Message::SkinResolutionSelected(screen, choice.index)
+            })
+            .font(self.font)
+            .width(Length::Fill),
+        )
     }
 
     fn custom_option_view<'a>(
@@ -1278,6 +1316,15 @@ impl fmt::Display for SkinChoice {
         f.write_str(&self.label)
     }
 }
+
+/// `None`은 스킨 헤더의 `#RESOLUTION`을 따른다.
+const RESOLUTION_CHOICES: [Option<SkinResolutionChoice>; 5] = [
+    None,
+    Some(SkinResolutionChoice::Sd),
+    Some(SkinResolutionChoice::Hd),
+    Some(SkinResolutionChoice::Fullhd),
+    Some(SkinResolutionChoice::Uhd),
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LabelChoice {

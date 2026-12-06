@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use prismic_bga::{BgaImage, FrameUpdate, VideoFrames};
-use prismic_config::ScreenSkin;
+use prismic_config::{ScreenSkin, SkinResolutionChoice};
 use prismic_gpu::{ImageRgba8, TextureUploader};
 use prismic_library::{ChartEntry, Difficulty, Song};
 use prismic_record::{BestRecord, BestRecords, ClearLamp};
@@ -17,8 +17,8 @@ use prismic_render::{
 };
 use prismic_skin::{
     BAR_LAMP_KIND_COUNT, BAR_LAMP_NO_PLAY, BAR_RANK_KIND_COUNT, NoteChartKind, SceneTimes,
-    SelectSkin, SkinError, SkinImage, SkinOffset, SkinSettings, SystemImage, SystemOps,
-    load_decide_skin, load_result_skin, load_select_skin,
+    SelectSkin, SkinError, SkinImage, SkinOffset, SkinResolution, SkinSettings, SystemImage,
+    SystemOps, load_decide_skin, load_result_skin, load_select_skin,
 };
 use prismic_text::TextRenderer;
 
@@ -235,6 +235,18 @@ pub(crate) fn skin_settings(screen_skin: &ScreenSkin) -> SkinSettings {
                 (title.clone(), offset)
             })
             .collect(),
+        resolution_override: screen_skin.resolution.map(|choice| {
+            let (width_px, height_px) = match choice {
+                SkinResolutionChoice::Sd => (640, 480),
+                SkinResolutionChoice::Hd => (1280, 720),
+                SkinResolutionChoice::Fullhd => (1920, 1080),
+                SkinResolutionChoice::Uhd => (3840, 2160),
+            };
+            SkinResolution {
+                width_px,
+                height_px,
+            }
+        }),
     }
 }
 

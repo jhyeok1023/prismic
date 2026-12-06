@@ -109,6 +109,19 @@ pub struct ScreenSkin {
     pub files: BTreeMap<String, String>,
     /// 커스텀 오프셋 제목 → 값. `prismic_skin::SkinSettings::offsets`와 같은 뜻이다.
     pub offsets: BTreeMap<String, OffsetValue>,
+    /// 스킨의 `#RESOLUTION`을 덮어쓴다. 없으면 스킨 헤더 값을 쓴다.
+    /// `#RESOLUTION`을 안 적었는데 좌표가 HD 이상인 스킨을 위한 값이다.
+    pub resolution: Option<SkinResolutionChoice>,
+}
+
+/// `#RESOLUTION` 값 0~3과 같은 순서다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SkinResolutionChoice {
+    Sd,
+    Hd,
+    Fullhd,
+    Uhd,
 }
 
 /// 스킨 오브젝트 위치에 더하는 값(`#CUSTOMOFFSET`). x·y·w·h는 스킨 px이고 y는 위쪽이 양수, r은 도, a는 0~255 알파다.
@@ -144,6 +157,7 @@ impl From<RawSkinConfig> for SkinConfig {
             options: raw.option_choices,
             files: raw.file_choices,
             offsets: BTreeMap::new(),
+            resolution: None,
         });
         let theme = raw
             .theme
@@ -692,6 +706,16 @@ mod tests {
         assert_eq!(config.video.window_size, DEFAULT_RESOLUTION);
         assert_eq!(config.audio.quantum_frames, DEFAULT_QUANTUM_FRAMES);
         assert_eq!(config.play.green_number, DEFAULT_GREEN_NUMBER);
+    }
+
+    #[test]
+    fn skin_resolution_is_read_per_screen() {
+        let config = parse("[skin.play]\nresolution = \"fullhd\"\n").unwrap();
+        assert_eq!(
+            config.skin.play.resolution,
+            Some(SkinResolutionChoice::Fullhd)
+        );
+        assert_eq!(config.skin.select.resolution, None);
     }
 
     #[test]

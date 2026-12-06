@@ -47,6 +47,8 @@ pub(crate) enum Text {
     SelectTheme,
     SelectSkin,
     NotInTheme,
+    SkinResolution,
+    SkinResolutionAuto,
     NoFilesToChoose,
     AddFolder,
     Remove,
@@ -124,6 +126,14 @@ pub(crate) fn tr(language: Language, text: Text) -> &'static str {
             "Not in this theme",
             "このテーマにはありません",
             "此主题中没有",
+        ),
+        SkinResolution => pick(l, "해상도", "Resolution", "解像度", "分辨率"),
+        SkinResolutionAuto => pick(
+            l,
+            "스킨 설정 따름",
+            "Follow skin",
+            "スキンの設定に従う",
+            "跟随皮肤",
         ),
         NoFilesToChoose => pick(
             l,
@@ -598,7 +608,7 @@ pub(crate) fn launch_failed(language: Language, exe: &Path, error: &str) -> Stri
 mod tests {
     use super::*;
 
-    const ALL_TEXTS: [Text; 54] = {
+    const ALL_TEXTS: [Text; 56] = {
         use Text::*;
         [
             TabSkin,
@@ -618,6 +628,8 @@ mod tests {
             SelectTheme,
             SelectSkin,
             NotInTheme,
+            SkinResolution,
+            SkinResolutionAuto,
             NoFilesToChoose,
             AddFolder,
             Remove,
