@@ -1,0 +1,38 @@
+name: setup
+description: Fedora 컨테이너에 빌드 의존성과 Rust를 설치한다. Windows 교차 빌드면 mingw와 FFmpeg도 설치한다.
+inputs:
+  windows:
+    description: Windows 교차 빌드 환경을 함께 준비한다.
+    default: "false"
+  components:
+    description: rustup 컴포넌트
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: 시스템 패키지
+      shell: bash
+      run: |
+        dnf install -y "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
+        dnf install -y gcc pkgconf-pkg-config clang-devel SDL3-devel pipewire-devel ffmpeg-devel zip git
+    - name: Windows 교차 빌드 패키지
+      if: inputs.windows == 'true'
+      shell: bash
+      run: |
+        dnf install -y mingw64-gcc mingw64-binutils mingw64-filesystem mingw64-SDL3 mingw64-winpthreads-static mingw64-pkg-config
+        # ffmpeg 위치는 사람마다 달라 .cargo/config.toml이 아니라 셸 환경으로 지정한다(docs/adr/0022-windows-wasapi-and-raw-input.md).
+        ffmpeg_dir="$RUNNER_TEMP/ffmpeg"
+        mkdir -p "$ffmpeg_dir"
+        curl -fsSL -o "$RUNNER_TEMP/ffmpeg.zip" \
+          https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip
+        unzip -q "$RUNNER_TEMP/ffmpeg.zip" -d "$RUNNER_TEMP/ffmpeg-unpacked"
+        mv "$RUNNER_TEMP"/ffmpeg-unpacked/*/* "$ffmpeg_dir/"
+        echo "FFMPEG_DIR=$ffmpeg_dir" >> "$GITHUB_ENV"
+        echo "PKG_CONFIG_PATH_x86_64_pc_windows_gnu=$ffmpeg_dir/lib/pkgconfig" >> "$GITHUB_ENV"
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        components: ${{ inputs.components }}
+        targets: ${{ inputs.windows == 'true' && 'x86_64-pc-windows-gnu' || '' }}
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: ${{ inputs.windows == 'true' && 'windows' || 'linux' }}

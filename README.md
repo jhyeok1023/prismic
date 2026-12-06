@@ -38,6 +38,10 @@ PipeWire와 FFmpeg 바인딩을 빌드할 때 libclang으로 생성하기 때문
 - 빌드 후 `bin/`의 `avcodec`, `avformat`, `avutil`, `swscale`, `swresample` DLL을 `prismic.exe` 옆에 복사합니다.
 - Linux에서 교차 빌드하려면 `scripts/build-windows.sh`와 [docs/adr/0022-windows-wasapi-and-raw-input.md](docs/adr/0022-windows-wasapi-and-raw-input.md)를 참고하세요.
 
+### 배포 압축 파일
+
+태그 `vX.Y.Z`를 푸시하면 GitHub Actions가 Linux(tar.gz)와 Windows(zip) 압축 파일을 draft Release로 올립니다([docs/adr/0028-release-pipeline.md](docs/adr/0028-release-pipeline.md)). 압축 파일에는 빈 `Skins/` 폴더가 들어 있으니 스킨을 그 안에 넣으세요. Linux 압축 파일은 SDL3, PipeWire, FFmpeg 런타임 라이브러리를 시스템에서 찾습니다.
+
 ### 빌드와 실행
 
 ```sh

@@ -1,0 +1,75 @@
+name: Release
+
+# 검사(fmt, clippy, test)는 ci.yml이 PR에서 한다. 여기서는 빌드와 패키징만 하고 draft Release를 만든다.
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: fedora:45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+      - name: 태그와 Cargo 버전 일치 확인
+        if: github.ref_type == 'tag'
+        run: scripts/check-tag-version.sh "$GITHUB_REF_NAME"
+      - run: cargo build --release -p prismic -p prismic-launcher
+      - run: scripts/package-release.sh linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: target/dist/*.tar.gz
+          if-no-files-found: error
+
+  windows:
+    runs-on: ubuntu-latest
+    container: fedora:45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          windows: "true"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+      - name: 태그와 Cargo 버전 일치 확인
+        if: github.ref_type == 'tag'
+        run: scripts/check-tag-version.sh "$GITHUB_REF_NAME"
+      - run: scripts/build-windows.sh
+      - run: scripts/package-release.sh windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: target/dist/*.zip
+          if-no-files-found: error
+
+  release:
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: draft Release 만들기
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          gh release create "v$version" dist/* \
+            --draft \
+            --target "$GITHUB_SHA" \
+            --title "prismic $version" \
+            --generate-notes
