@@ -227,19 +227,45 @@ fn late_frames_are_summed_and_maxed() {
     assert_eq!(counters.late_plays, 2);
     assert_eq!(counters.total_late_frames, 5 + 2);
     assert_eq!(counters.max_late_frames, 5);
+    assert_eq!(counters.max_late_start_frame, 8);
+    assert_eq!(counters.late_histogram, [2, 0, 0, 0, 0, 0]);
 }
 
 #[test]
-fn output_latency_range_is_unknown_until_recorded() {
+fn late_histogram_puts_long_delays_in_the_last_bucket() {
+    let (mut control, _input, mut render) =
+        create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), Vec::new());
+    render_frames(&mut render, 2000);
+    control.send(MixerCommand::PlayAt {
+        keysound: 0,
+        frame: 1900,
+    });
+    control.send(MixerCommand::PlayAt {
+        keysound: 0,
+        frame: 0,
+    });
+    render_frames(&mut render, 4);
+    let counters = control.counters();
+    assert_eq!(counters.late_histogram, [0, 1, 0, 0, 0, 1]);
+    assert_eq!(counters.max_late_frames, 2000);
+}
+
+#[test]
+fn output_latency_summary_is_unknown_until_recorded() {
     let (control, _input, render) =
         create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), Vec::new());
-    assert_eq!(control.counters().min_output_latency_ns, None);
-    assert_eq!(control.counters().max_output_latency_ns, None);
+    assert_eq!(control.counters().output_latency, None);
     render.record_output_latency(9_000_000);
     render.record_output_latency(4_000_000);
-    render.record_output_latency(6_000_000);
-    assert_eq!(control.counters().min_output_latency_ns, Some(4_000_000));
-    assert_eq!(control.counters().max_output_latency_ns, Some(9_000_000));
+    render.record_output_latency(5_000_000);
+    assert_eq!(
+        control.counters().output_latency,
+        Some(NsSummary {
+            min_ns: 4_000_000,
+            max_ns: 9_000_000,
+            average_ns: 6_000_000,
+        })
+    );
 }
 
 #[test]

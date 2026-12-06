@@ -100,11 +100,28 @@ pub struct MixerCounters {
     /// 예약 자리가 없어 늦어진 재생은 0으로 센다.
     pub total_late_frames: u64,
     pub max_late_frames: u64,
-    /// 백엔드가 `record_output_latency`로 기록한 출력 지연(ns)의 최솟값과 최댓값. 기록 전에는 `None`이다.
-    pub min_output_latency_ns: Option<i64>,
-    pub max_output_latency_ns: Option<i64>,
+    /// 최대 지연이 난 재생을 시작한 믹서 프레임(`rendered_frames` 축). 늦은 재생이 없으면 0이다.
+    pub max_late_start_frame: u64,
+    /// 늦은 재생을 늦은 프레임 수로 나눈 분포. `i`번째 칸은 `LATE_BUCKET_UPPER_FRAMES[i]` 미만이고
+    /// 마지막 칸은 그 이상 전부다.
+    pub late_histogram: [u64; LATE_BUCKET_COUNT],
+    /// 백엔드가 `record_output_latency`로 기록한 출력 지연. 기록 전에는 `None`이다.
+    pub output_latency: Option<NsSummary>,
+    /// 백엔드가 `record_callback_lag`로 기록한 콜백 지연. 기록 전에는 `None`이다.
+    pub callback_lag: Option<NsSummary>,
     /// 가장 최근 사이클의 길이(프레임). 백엔드가 기록하기 전에는 0이다.
     pub last_cycle_frames: u32,
+}
+
+/// 늦은 재생 분포 칸의 상한(프레임, 미만). 48kHz에서 1, 3, 5, 10, 20ms다.
+pub const LATE_BUCKET_UPPER_FRAMES: [u64; 5] = [48, 144, 240, 480, 960];
+pub const LATE_BUCKET_COUNT: usize = LATE_BUCKET_UPPER_FRAMES.len() + 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NsSummary {
+    pub min_ns: i64,
+    pub max_ns: i64,
+    pub average_ns: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,39 +140,51 @@ struct SharedState {
     late_plays: AtomicU64,
     total_late_frames: AtomicU64,
     max_late_frames: AtomicU64,
-    output_latency: LatencyRange,
+    max_late_start_frame: AtomicU64,
+    late_histogram: [AtomicU64; LATE_BUCKET_COUNT],
+    output_latency: NsStats,
+    callback_lag: NsStats,
     last_cycle_frames: AtomicU32,
     timeline_state: AtomicU8,
     busy_voices: AtomicU32,
 }
 
-struct LatencyRange {
+struct NsStats {
     min_ns: AtomicI64,
     max_ns: AtomicI64,
+    total_ns: AtomicI64,
+    count: AtomicI64,
 }
 
-impl Default for LatencyRange {
+impl Default for NsStats {
     fn default() -> Self {
         Self {
             min_ns: AtomicI64::new(i64::MAX),
             max_ns: AtomicI64::new(i64::MIN),
+            total_ns: AtomicI64::new(0),
+            count: AtomicI64::new(0),
         }
     }
 }
 
-impl LatencyRange {
-    fn record(&self, latency_ns: i64) {
-        self.min_ns.fetch_min(latency_ns, Ordering::Relaxed);
-        self.max_ns.fetch_max(latency_ns, Ordering::Relaxed);
+impl NsStats {
+    fn record(&self, ns: i64) {
+        self.min_ns.fetch_min(ns, Ordering::Relaxed);
+        self.max_ns.fetch_max(ns, Ordering::Relaxed);
+        self.total_ns.fetch_add(ns, Ordering::Relaxed);
+        self.count.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn read(&self) -> (Option<i64>, Option<i64>) {
-        let min_ns = self.min_ns.load(Ordering::Relaxed);
-        let max_ns = self.max_ns.load(Ordering::Relaxed);
-        if min_ns > max_ns {
-            return (None, None);
+    fn summary(&self) -> Option<NsSummary> {
+        let count = self.count.load(Ordering::Relaxed);
+        if count == 0 {
+            return None;
         }
-        (Some(min_ns), Some(max_ns))
+        Some(NsSummary {
+            min_ns: self.min_ns.load(Ordering::Relaxed),
+            max_ns: self.max_ns.load(Ordering::Relaxed),
+            average_ns: self.total_ns.load(Ordering::Relaxed) / count,
+        })
     }
 }
 
@@ -244,15 +273,20 @@ impl MixerControl {
     }
 
     pub fn counters(&self) -> MixerCounters {
-        let (min_output_latency_ns, max_output_latency_ns) = self.shared.output_latency.read();
         MixerCounters {
             stolen_voices: self.shared.stolen_voices.load(Ordering::Relaxed),
             dropped_commands: self.shared.dropped_commands.load(Ordering::Relaxed),
             late_plays: self.shared.late_plays.load(Ordering::Relaxed),
             total_late_frames: self.shared.total_late_frames.load(Ordering::Relaxed),
             max_late_frames: self.shared.max_late_frames.load(Ordering::Relaxed),
-            min_output_latency_ns,
-            max_output_latency_ns,
+            max_late_start_frame: self.shared.max_late_start_frame.load(Ordering::Relaxed),
+            late_histogram: self
+                .shared
+                .late_histogram
+                .each_ref()
+                .map(|count| count.load(Ordering::Relaxed)),
+            output_latency: self.shared.output_latency.summary(),
+            callback_lag: self.shared.callback_lag.summary(),
             last_cycle_frames: self.shared.last_cycle_frames.load(Ordering::Relaxed),
         }
     }
@@ -349,6 +383,11 @@ impl MixerRender {
         self.shared.output_latency.record(latency_ns);
     }
 
+    /// 백엔드가 사이클 시각을 잰 순간부터 콜백이 실제로 돈 순간까지의 시간(ns).
+    pub fn record_callback_lag(&self, lag_ns: i64) {
+        self.shared.callback_lag.record(lag_ns);
+    }
+
     pub fn record_cycle_frames(&self, frames: u32) {
         self.shared
             .last_cycle_frames
@@ -396,14 +435,7 @@ impl MixerRender {
         match command {
             MixerCommand::PlayAt { keysound, frame } => {
                 if frame < cycle_start || self.pending_plays.len() == PENDING_PLAY_CAPACITY {
-                    self.shared.late_plays.fetch_add(1, Ordering::Relaxed);
-                    let late_frames = cycle_start.saturating_sub(frame);
-                    self.shared
-                        .total_late_frames
-                        .fetch_add(late_frames, Ordering::Relaxed);
-                    self.shared
-                        .max_late_frames
-                        .fetch_max(late_frames, Ordering::Relaxed);
+                    self.record_late_play(cycle_start.saturating_sub(frame), cycle_start);
                     self.start_voice(keysound, cycle_start, cycle_start);
                 } else {
                     self.pending_plays.push(PendingPlay { keysound, frame });
@@ -435,6 +467,26 @@ impl MixerRender {
                 self.pending_plays.clear();
             }
         }
+    }
+
+    // 이 카운터들은 콜백 하나만 쓰므로 최댓값과 그 위치를 load·store로 갱신해도 경쟁이 없다.
+    fn record_late_play(&self, late_frames: u64, start_frame: u64) {
+        let shared = &self.shared;
+        shared.late_plays.fetch_add(1, Ordering::Relaxed);
+        shared
+            .total_late_frames
+            .fetch_add(late_frames, Ordering::Relaxed);
+        if late_frames > shared.max_late_frames.load(Ordering::Relaxed) {
+            shared.max_late_frames.store(late_frames, Ordering::Relaxed);
+            shared
+                .max_late_start_frame
+                .store(start_frame, Ordering::Relaxed);
+        }
+        let bucket = LATE_BUCKET_UPPER_FRAMES
+            .iter()
+            .position(|&upper| late_frames < upper)
+            .unwrap_or(LATE_BUCKET_UPPER_FRAMES.len());
+        shared.late_histogram[bucket].fetch_add(1, Ordering::Relaxed);
     }
 
     /// 타임라인과 예약 재생 중 이번 사이클에 시작할 것을 프레임순으로 시작한다.

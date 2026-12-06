@@ -17,8 +17,9 @@ mod native {
     const LATE_PLAY_WARN_DENOMINATOR: u64 = 20;
 
     use prismic_audio::{
-        ClockSnapshot, DEFAULT_VOICE_COUNT, MIXER_SAMPLE_RATE_HZ, MixerCommand, MixerConfig,
-        MixerControl, MixerInput, chart_ns_from_frame, create_mixer, input_schedule_delay_ns,
+        ClockSnapshot, DEFAULT_VOICE_COUNT, LATE_BUCKET_COUNT, LATE_BUCKET_UPPER_FRAMES,
+        MIXER_SAMPLE_RATE_HZ, MixerCommand, MixerConfig, MixerControl, MixerCounters, MixerInput,
+        NsSummary, chart_ns_from_frame, create_mixer, input_schedule_delay_ns,
     };
     use prismic_bga::{BgaAsset, BgaLoadResult, FrameUpdate, VideoFrames};
     use prismic_bms::{Chart, Lane, Note, NoteKind};
@@ -668,22 +669,15 @@ mod native {
                 counters.late_plays,
                 counters.last_cycle_frames
             );
-            let average_late_frames = counters
-                .total_late_frames
-                .checked_div(counters.late_plays)
-                .unwrap_or(0);
-            log::log!(
+            log_audio_timing(
+                &counters,
+                self.scene.requested_quantum_frames,
+                self.scene.chart_zero_frame,
                 if has_audio_trouble {
                     log::Level::Warn
                 } else {
                     log::Level::Info
                 },
-                "audio: input schedule delay {:.2} ms, output latency min {} ms max {} ms, late avg {:.2} ms max {:.2} ms",
-                ms_from_ns(input_schedule_delay_ns(self.scene.requested_quantum_frames)),
-                optional_ms_text(counters.min_output_latency_ns),
-                optional_ms_text(counters.max_output_latency_ns),
-                ms_from_frames(average_late_frames),
-                ms_from_frames(counters.max_late_frames)
             );
             gpu.destroy_texture_set(self.set);
             self.started_at?;
@@ -750,8 +744,72 @@ mod native {
         frames as f64 * 1000.0 / f64::from(MIXER_SAMPLE_RATE_HZ)
     }
 
-    fn optional_ms_text(ns: Option<i64>) -> String {
-        ns.map_or_else(|| "n/a".to_owned(), |ns| format!("{:.2}", ms_from_ns(ns)))
+    fn summary_text(summary: Option<NsSummary>) -> String {
+        summary.map_or_else(
+            || "n/a".to_owned(),
+            |summary| {
+                format!(
+                    "min {:.2} avg {:.2} max {:.2} ms",
+                    ms_from_ns(summary.min_ns),
+                    ms_from_ns(summary.average_ns),
+                    ms_from_ns(summary.max_ns)
+                )
+            },
+        )
+    }
+
+    fn late_histogram_text(histogram: &[u64; LATE_BUCKET_COUNT]) -> String {
+        let mut text = String::new();
+        let mut lower_ms = 0.0;
+        for (index, count) in histogram.iter().enumerate() {
+            if index > 0 {
+                text.push_str(", ");
+            }
+            match LATE_BUCKET_UPPER_FRAMES.get(index) {
+                Some(&upper) => {
+                    let upper_ms = ms_from_frames(upper);
+                    text.push_str(&format!("{lower_ms:.0}-{upper_ms:.0} ms {count}"));
+                    lower_ms = upper_ms;
+                }
+                None => text.push_str(&format!("{lower_ms:.0}+ ms {count}")),
+            }
+        }
+        text
+    }
+
+    // 키음 지연 진단. 늦은 재생이 왜 생기는지 나눠 보려고 남긴다(docs/adr/0029-logging.md).
+    fn log_audio_timing(
+        counters: &MixerCounters,
+        quantum_frames: u32,
+        chart_zero_frame: Option<u64>,
+        level: log::Level,
+    ) {
+        let average_late_frames = counters
+            .total_late_frames
+            .checked_div(counters.late_plays)
+            .unwrap_or(0);
+        let max_late_chart_text = match chart_zero_frame {
+            Some(zero_frame) if counters.late_plays > 0 => format!(
+                "{:.3} s",
+                chart_ns_from_frame(counters.max_late_start_frame, zero_frame) as f64
+                    / 1_000_000_000.0
+            ),
+            _ => "n/a".to_owned(),
+        };
+        log::log!(
+            level,
+            "audio: input schedule delay {:.2} ms, output latency {}, callback lag {}",
+            ms_from_ns(input_schedule_delay_ns(quantum_frames)),
+            summary_text(counters.output_latency),
+            summary_text(counters.callback_lag)
+        );
+        log::log!(
+            level,
+            "audio: late avg {:.2} ms, max {:.2} ms at chart {max_late_chart_text}, histogram {}",
+            ms_from_frames(average_late_frames),
+            ms_from_frames(counters.max_late_frames),
+            late_histogram_text(&counters.late_histogram)
+        );
     }
 
     fn print_score(score: &ScoreBoard, gauge: &GrooveGauge, dropped_play_events: u64) {
@@ -849,6 +907,7 @@ mod native {
                 return;
             };
             let mut judge = Judge::new(chart);
+            let mut input_path = InputPathStats::default();
             let mixer = &mut mixer;
             let mut emit = |event: PlayEvent| {
                 if play_events.push(event).is_err() {
@@ -865,7 +924,7 @@ mod native {
                         Duration::from_nanos(wait_ns).min(MAX_INPUT_WAIT)
                     });
                 let mut on_lane = |lane_event: LaneEvent| {
-                    handle_lane_event(
+                    let keysound_chart_ns = handle_lane_event(
                         &mut judge,
                         mixer,
                         &clock,
@@ -874,6 +933,9 @@ mod native {
                         lane_event,
                         &mut emit,
                     );
+                    if let Some(chart_ns) = keysound_chart_ns {
+                        input_path.record(monotonic_now_ns() - lane_event.time_ns, chart_ns);
+                    }
                 };
                 let waited = keyboard.wait(Some(timeout), &mut on_lane);
                 // 마감 시각을 재기 전에 이미 찍힌 입력을 마저 읽는다. 놓침 판정보다 이른 입력이 늦게 처리되지 않게 하려는 것이다.
@@ -894,6 +956,54 @@ mod native {
                     shared.judge_complete.store(true, Ordering::Release);
                 }
             }
+            input_path.log();
+        }
+    }
+
+    // 입력 이벤트 시각(커널이 찍은 시각)부터 키음 명령을 큐에 넣은 순간까지. 입력 스레드 혼자 쓴다.
+    struct InputPathStats {
+        min_ns: i64,
+        max_ns: i64,
+        max_chart_ns: i64,
+        total_ns: i64,
+        count: i64,
+    }
+
+    impl Default for InputPathStats {
+        fn default() -> Self {
+            Self {
+                min_ns: i64::MAX,
+                max_ns: i64::MIN,
+                max_chart_ns: 0,
+                total_ns: 0,
+                count: 0,
+            }
+        }
+    }
+
+    impl InputPathStats {
+        fn record(&mut self, path_ns: i64, chart_ns: i64) {
+            self.min_ns = self.min_ns.min(path_ns);
+            if path_ns > self.max_ns {
+                self.max_ns = path_ns;
+                self.max_chart_ns = chart_ns;
+            }
+            self.total_ns += path_ns;
+            self.count += 1;
+        }
+
+        fn log(&self) {
+            if self.count == 0 {
+                return;
+            }
+            log::info!(
+                "audio: input path min {:.2} avg {:.2} max {:.2} ms (max at chart {:.3} s), keysound inputs {}",
+                ms_from_ns(self.min_ns),
+                ms_from_ns(self.total_ns / self.count),
+                ms_from_ns(self.max_ns),
+                self.max_chart_ns as f64 / 1_000_000_000.0,
+                self.count
+            );
         }
     }
 
@@ -932,6 +1042,7 @@ mod native {
         chart_ns_from_frame(clock.frame_at(mono_ns), chart_zero_frame)
     }
 
+    // 키음을 예약했으면 그 입력의 차트 시각(ns)을 돌려준다. 입력 경로 지연 진단용이다.
     fn handle_lane_event(
         judge: &mut Judge,
         mixer: &mut MixerInput,
@@ -940,7 +1051,7 @@ mod native {
         judge_offset_ns: i64,
         lane_event: LaneEvent,
         emit: &mut impl FnMut(PlayEvent),
-    ) {
+    ) -> Option<i64> {
         let chart_ns = chart_time_ns(clock, lane_event.time_ns, chart_zero_frame);
         emit(PlayEvent::Lane {
             lane: lane_event.lane,
@@ -950,7 +1061,7 @@ mod native {
             scratch_held: lane_event.scratch_held,
         });
         if !lane_event.lane_changed {
-            return;
+            return None;
         }
         let time_ns = chart_ns + judge_offset_ns;
         let mut emit_judge = |event| emit(PlayEvent::Judge(event));
@@ -959,9 +1070,9 @@ mod native {
         } else {
             judge.release(lane_event.lane, time_ns, &mut emit_judge)
         };
-        if let Some(keysound) = keysound {
-            mixer.play_for_input(keysound.0, lane_event.time_ns);
-        }
+        let keysound = keysound?;
+        mixer.play_for_input(keysound.0, lane_event.time_ns);
+        Some(chart_ns)
     }
 
     struct PlayScene {

@@ -18,8 +18,9 @@ use resolve::DirectoryIndex;
 pub use clock::ClockSnapshot;
 pub use command::MixerCommand;
 pub use mixer::{
-    MixerConfig, MixerControl, MixerCounters, MixerInput, MixerRender, TimelineEvent,
-    chart_ns_from_frame, create_mixer, frame_from_chart_ns,
+    LATE_BUCKET_COUNT, LATE_BUCKET_UPPER_FRAMES, MixerConfig, MixerControl, MixerCounters,
+    MixerInput, MixerRender, NsSummary, TimelineEvent, chart_ns_from_frame, create_mixer,
+    frame_from_chart_ns,
 };
 pub use tuning::{
     DEFAULT_QUANTUM_FRAMES, DEFAULT_VOICE_COUNT, MAX_QUANTUM_FRAMES, MAX_VOICE_COUNT,

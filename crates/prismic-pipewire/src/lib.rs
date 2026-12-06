@@ -191,6 +191,9 @@ fn process(stream: &Stream, state: &mut CallbackState) {
         state
             .mixer
             .record_output_latency(heard_ns.saturating_sub(time.now()));
+        state
+            .mixer
+            .record_callback_lag(monotonic_now_ns().saturating_sub(time.now()));
     }
 }
 
