@@ -4,6 +4,7 @@
 # 사용법: scripts/package-release.sh linux|windows
 #   linux    target/release의 prismic, prismic-launcher를 쓴다.
 #   windows  scripts/build-windows.sh가 모은 target/windows-dist를 쓴다.
+#   FFMPEG_DIR windows에서 필수. FFmpeg 라이선스 전문을 여기서 복사한다.
 #   DIST_DIR 압축 파일을 둘 폴더(기본 target/dist)
 set -eu
 
@@ -26,12 +27,8 @@ case "$PLATFORM" in
     windows)
         [ -d target/windows-dist ] || { echo "target/windows-dist가 없다. scripts/build-windows.sh를 먼저 실행한다" >&2; exit 1; }
         cp target/windows-dist/* "$STAGE/"
-        if [ -n "${FFMPEG_DIR:-}" ]; then
-            {
-                echo "FFmpeg LGPL shared build from BtbN FFmpeg-Builds (https://github.com/BtbN/FFmpeg-Builds)"
-                echo "libavcodec $(PKG_CONFIG_PATH="$FFMPEG_DIR/lib/pkgconfig" pkg-config --modversion libavcodec)"
-            } > "$STAGE/FFMPEG-BUILD.txt"
-        fi
+        # LGPL은 라이선스 사본을 함께 주도록 요구한다. 빠뜨린 채 배포하지 않도록 없으면 실패한다.
+        cp "${FFMPEG_DIR:?FFMPEG_DIR가 필요하다}/LICENSE.txt" "$STAGE/FFMPEG-LICENSE.txt"
         ;;
     *) echo "알 수 없는 플랫폼: $PLATFORM" >&2; exit 2 ;;
 esac

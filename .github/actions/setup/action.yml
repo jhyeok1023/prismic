@@ -23,8 +23,10 @@ runs:
         # ffmpeg 위치는 사람마다 달라 .cargo/config.toml이 아니라 셸 환경으로 지정한다(docs/adr/0022-windows-wasapi-and-raw-input.md).
         ffmpeg_dir="$RUNNER_TEMP/ffmpeg"
         mkdir -p "$ffmpeg_dir"
+        # latest는 빌드할 때마다 DLL이 바뀌어 LGPL 소스 제공 대상을 특정할 수 없다. 릴리스 태그로 고정한다.
+        # 올릴 때는 THIRD-PARTY-NOTICES.md의 FFmpeg 항목도 함께 고친다.
         curl -fsSL -o "$RUNNER_TEMP/ffmpeg.zip" \
-          https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip
+          https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-05-12-43/ffmpeg-n9.1-10-g918444b930-win64-lgpl-shared-9.1.zip
         unzip -q "$RUNNER_TEMP/ffmpeg.zip" -d "$RUNNER_TEMP/ffmpeg-unpacked"
         mv "$RUNNER_TEMP"/ffmpeg-unpacked/*/* "$ffmpeg_dir/"
         echo "FFMPEG_DIR=$ffmpeg_dir" >> "$GITHUB_ENV"
