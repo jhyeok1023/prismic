@@ -790,9 +790,15 @@ impl App {
     }
 
     /// 플레이가 끝났다. 결과가 있고 결과 화면을 쓸 수 있으면 결과 화면으로, 아니면 곡 선택(CLI는 종료)으로 간다.
+    /// 오토플레이 결과는 저장하지 않고 이전 최고 기록과 비교만 한다.
     fn show_result(&mut self, mut result: Option<PlayResult>) {
         if let Some(result) = &mut result {
-            self.save_record(result);
+            if result.is_autoplay() {
+                let previous = self.best_records.get(result.chart_sha256()).copied();
+                result.set_previous_best(previous);
+            } else {
+                self.save_record(result);
+            }
         }
         match result {
             Some(result)

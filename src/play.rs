@@ -18,7 +18,7 @@ mod native {
         chart_ns_from_frame, create_mixer,
     };
     use prismic_bga::{BgaAsset, BgaLoadResult, FrameUpdate, VideoFrames};
-    use prismic_bms::{Chart, Lane, NoteKind};
+    use prismic_bms::{Chart, Lane, Note, NoteKind};
     use prismic_config::AudioConfig;
     use prismic_gpu::{ImageRgba8, TextureSetId, TextureUploader};
     use prismic_input::{KeyboardInput, LaneEvent};
@@ -61,6 +61,10 @@ mod native {
     const START_DOUBLE_TAP: Duration = Duration::from_millis(300);
     /// START+스크래치 한 번에 SUD+를 내리는 흰 숫자. IIDX 자료가 없어 사용자가 정했다.
     const COVER_STEP_WHITE: u32 = 50;
+    /// 오토플레이가 노트를 친 뒤 키를 누르고 있는 최소 시간. 키빔·키 눌림 연출용이다.
+    /// beatoraja `JudgeManager.auto_minduration`(80ms)을 따른다.
+    /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/play/JudgeManager.java
+    const AUTOPLAY_MIN_PRESS_NS: i64 = 80 * NANOS_PER_MILLI;
 
     /// 매 프레임 `PlaySession::update`의 결과.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -352,7 +356,7 @@ mod native {
                 play_events: play_event_receiver,
                 score: ScoreBoard::default(),
                 gauge,
-                autoplay_cursor: 0,
+                autoplay_driver: AutoplayDriver::default(),
                 bga,
                 warned_cycle: false,
                 requested_quantum_frames: mixer_config.quantum_frames(),
@@ -471,6 +475,9 @@ mod native {
             let Some(now_ns) = self.scene.display_now_ns() else {
                 return Ok(PlayStatus::Playing);
             };
+            if self.scene.autoplay && !self.aborted {
+                self.scene.step_autoplay(now_ns);
+            }
             // 중단한 플레이는 중단한 곳까지만 기록한다(결과 그래프에서 그 뒤를 그리지 않는다. 사용자 결정).
             if !self.aborted {
                 self.scene.log.record_gauge(
@@ -479,7 +486,13 @@ mod native {
                     self.scene.gauge.value_percent(),
                 );
             }
-            let judge_complete = self.shared.judge_complete.load(Ordering::Acquire);
+            let judge_complete = if self.scene.autoplay {
+                self.scene
+                    .autoplay_driver
+                    .is_complete(self.scene.chart.notes.len())
+            } else {
+                self.shared.judge_complete.load(Ordering::Acquire)
+            };
             if self.ending.is_none() {
                 if std::mem::take(&mut self.escape_pending) {
                     self.begin_ending_on_escape(judge_complete, now_ns);
@@ -569,7 +582,7 @@ mod native {
         }
 
         /// 입력 스레드와 오디오를 멈추고 결과를 출력한 뒤 플레이 세트를 지운다.
-        /// 판정한 플레이였으면 결과를 돌려준다(오토플레이나 시작하지 않은 세션은 `None`). ESC로 끝냈으면 FAILED다.
+        /// 시작한 플레이였으면 결과를 돌려준다(시작하지 않은 세션은 `None`). ESC로 끝냈으면 FAILED다.
         pub(crate) fn finish(mut self, gpu: &mut Gpu<'_>) -> Option<PlayResult> {
             self.stop_threads();
             self.scene.drain_play_events();
@@ -592,21 +605,22 @@ mod native {
                 counters.last_cycle_frames
             );
             gpu.destroy_texture_set(self.set);
-            if self.scene.autoplay || self.started_at.is_none() {
-                return None;
-            }
+            self.started_at?;
             print_score(
                 &self.scene.score,
                 &self.scene.gauge,
                 self.shared.dropped_play_events.load(Ordering::Relaxed),
             );
-            Some(PlayResult::new(
-                &self.scene.chart,
-                &self.scene.score,
-                &self.scene.gauge,
-                self.aborted,
-                std::mem::take(&mut self.scene.log),
-            ))
+            Some(
+                PlayResult::new(
+                    &self.scene.chart,
+                    &self.scene.score,
+                    &self.scene.gauge,
+                    self.aborted,
+                    std::mem::take(&mut self.scene.log),
+                )
+                .with_autoplay(self.scene.autoplay),
+            )
         }
 
         fn stop_threads(&mut self) {
@@ -853,8 +867,7 @@ mod native {
         log: PlayLog,
         /// 스킨 노트 분포 그래프. 판정할 때마다 칸만 옮긴다.
         distribution: NoteDistribution,
-        /// 오토플레이에서 아직 `Done`이 아닌 첫 노트.
-        autoplay_cursor: usize,
+        autoplay_driver: AutoplayDriver,
         bga: Option<BgaPlayback>,
         warned_cycle: bool,
         requested_quantum_frames: u32,
@@ -869,6 +882,141 @@ mod native {
         judge_offset_ns: i64,
         display_offset_ns: i64,
         autoplay: bool,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum AutoplayAction {
+        Press {
+            lane: Lane,
+            time_ns: i64,
+        },
+        Release {
+            lane: Lane,
+            time_ns: i64,
+        },
+        /// 노트 시각(CN 끝은 끝 시각)에 친 PGREAT.
+        Judge {
+            note_index: u32,
+            part: NotePart,
+        },
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    struct AutoplayHold {
+        note_index: u32,
+        end_time_ns: i64,
+        release_ns: i64,
+    }
+
+    /// 오토플레이 입력을 차트 시각 순서대로 만든다. 지뢰는 밟지 않는다.
+    /// 레인을 누르고 있는데 다음 노트가 오면 떼었다가 다시 눌러 키빔을 새로 켠다.
+    #[derive(Debug, Default)]
+    struct AutoplayDriver {
+        next_note: usize,
+        holds: [Option<AutoplayHold>; Lane::COUNT],
+        release_ns: [Option<i64>; Lane::COUNT],
+    }
+
+    impl AutoplayDriver {
+        /// `notes`는 시각 순서다. 같은 프레임에 여러 동작이 생기면 시각이 이른 것부터 낸다.
+        fn step(&mut self, notes: &[Note], now_ns: i64, mut emit: impl FnMut(AutoplayAction)) {
+            loop {
+                let release = earliest_due(&self.release_ns, now_ns, |time_ns| *time_ns);
+                let tail = earliest_due(&self.holds, now_ns, |hold| hold.end_time_ns);
+                let head = notes
+                    .get(self.next_note)
+                    .filter(|note| note.time_ns <= now_ns)
+                    .map(|note| note.time_ns);
+                let release_ns = release.map_or(i64::MAX, |(_, time_ns)| time_ns);
+                let tail_ns = tail.map_or(i64::MAX, |(_, time_ns)| time_ns);
+                let head_ns = head.unwrap_or(i64::MAX);
+                if let Some((lane, time_ns)) = release
+                    && release_ns <= tail_ns
+                    && release_ns <= head_ns
+                {
+                    self.release_ns[lane] = None;
+                    emit(AutoplayAction::Release {
+                        lane: Lane::ALL[lane],
+                        time_ns,
+                    });
+                } else if let Some((lane, time_ns)) = tail
+                    && tail_ns <= head_ns
+                {
+                    if let Some(hold) = self.holds[lane].take() {
+                        emit(AutoplayAction::Judge {
+                            note_index: hold.note_index,
+                            part: NotePart::Tail,
+                        });
+                        self.release_ns[lane] = Some(hold.release_ns.max(time_ns));
+                    }
+                } else if head.is_some() {
+                    let note_index = self.next_note;
+                    self.next_note += 1;
+                    self.hit_head(&notes[note_index], note_index as u32, &mut emit);
+                } else {
+                    return;
+                }
+            }
+        }
+
+        fn hit_head(
+            &mut self,
+            note: &Note,
+            note_index: u32,
+            emit: &mut impl FnMut(AutoplayAction),
+        ) {
+            let lane = note.lane.index();
+            let end_time_ns = match note.kind {
+                NoteKind::Mine { .. } => return,
+                NoteKind::Normal => None,
+                NoteKind::Long { end_time_ns, .. } => Some(end_time_ns),
+            };
+            if self.release_ns[lane].take().is_some() || self.holds[lane].is_some() {
+                emit(AutoplayAction::Release {
+                    lane: note.lane,
+                    time_ns: note.time_ns,
+                });
+            }
+            emit(AutoplayAction::Press {
+                lane: note.lane,
+                time_ns: note.time_ns,
+            });
+            emit(AutoplayAction::Judge {
+                note_index,
+                part: NotePart::Head,
+            });
+            let min_release_ns = note.time_ns + AUTOPLAY_MIN_PRESS_NS;
+            match end_time_ns {
+                Some(end_time_ns) => {
+                    // CN 끝에서 떼는데, 짧은 CN도 최소 누름 시간은 지킨다.
+                    self.holds[lane] = Some(AutoplayHold {
+                        note_index,
+                        end_time_ns,
+                        release_ns: min_release_ns.max(end_time_ns),
+                    });
+                }
+                None => self.release_ns[lane] = Some(min_release_ns),
+            }
+        }
+
+        /// 모든 노트를 쳤고 CN도 다 끝났다.
+        fn is_complete(&self, note_count: usize) -> bool {
+            self.next_note >= note_count && self.holds.iter().all(Option::is_none)
+        }
+    }
+
+    /// 레인별 예정 중 `now_ns`까지 된 가장 이른 것의 (레인, 시각).
+    fn earliest_due<T>(
+        slots: &[Option<T>; Lane::COUNT],
+        now_ns: i64,
+        time_of: impl Fn(&T) -> i64,
+    ) -> Option<(usize, i64)> {
+        slots
+            .iter()
+            .enumerate()
+            .filter_map(|(lane, slot)| slot.as_ref().map(|value| (lane, time_of(value))))
+            .filter(|&(_, time_ns)| time_ns <= now_ns)
+            .min_by_key(|&(_, time_ns)| time_ns)
     }
 
     /// 시스템 폰트가 없을 때(폰트를 찾지 못한 CLI 경로) 쓴다. 글자를 그리지 않는다.
@@ -922,7 +1070,9 @@ mod native {
         fn drain_play_events(&mut self) {
             while let Ok(event) = self.play_events.pop() {
                 match event {
-                    PlayEvent::Judge(event) => self.apply_judge_event(&event),
+                    PlayEvent::Judge(event) => {
+                        self.apply_judge_event(&event, self.judge_offset_ns);
+                    }
                     PlayEvent::Lane {
                         lane,
                         pressed,
@@ -998,7 +1148,8 @@ mod native {
             );
         }
 
-        fn apply_judge_event(&mut self, event: &JudgeEvent) {
+        /// `judge_offset_ns`는 `event.offset_ns`에 들어 있는 판정 오프셋이다.
+        fn apply_judge_event(&mut self, event: &JudgeEvent, judge_offset_ns: i64) {
             self.log.record_judge(event);
             self.score.apply(event);
             self.gauge.apply(event);
@@ -1011,7 +1162,7 @@ mod native {
                 _ => (note.time_ns, false),
             };
             // 판정 시각에는 판정 오프셋이 들어 있으므로 빼서 화면 시계(차트 시각)에 맞춘다.
-            let time_ns = note_time_ns + event.offset_ns - self.judge_offset_ns;
+            let time_ns = note_time_ns + event.offset_ns - judge_offset_ns;
             let lane = note.lane.index();
             self.skin_state.on_judge(
                 lane,
@@ -1048,26 +1199,29 @@ mod native {
             }
         }
 
-        /// 오토플레이는 판정이 없으므로 시각으로 노트를 지운다.
-        fn update_autoplay_progress(&mut self, now_ns: i64) {
-            let mut index = self.autoplay_cursor;
-            while let Some(note) = self.chart.notes.get(index)
-                && note.time_ns <= now_ns
-            {
-                let finished = match note.kind {
-                    NoteKind::Long { end_time_ns, .. } => end_time_ns <= now_ns,
-                    NoteKind::Normal | NoteKind::Mine { .. } => true,
-                };
-                self.progress[index] = if finished {
-                    NoteProgress::Done
-                } else {
-                    NoteProgress::Holding
-                };
-                if finished && index == self.autoplay_cursor {
-                    self.autoplay_cursor += 1;
+        /// 오토플레이는 판정 윈도우를 계산하지 않고 노트마다 PGREAT를 낸다. 입력 스레드가 없으므로
+        /// 메인 스레드가 일반 플레이와 같은 경로(`apply_judge_event`, `on_key`)로 넘긴다.
+        fn step_autoplay(&mut self, now_ns: i64) {
+            let chart = Arc::clone(&self.chart);
+            let mut driver = std::mem::take(&mut self.autoplay_driver);
+            driver.step(&chart.notes, now_ns, |action| match action {
+                AutoplayAction::Press { lane, time_ns } => {
+                    self.skin_state.on_key(lane.index(), true, time_ns);
                 }
-                index += 1;
-            }
+                AutoplayAction::Release { lane, time_ns } => {
+                    self.skin_state.on_key(lane.index(), false, time_ns);
+                }
+                AutoplayAction::Judge { note_index, part } => {
+                    let event = JudgeEvent {
+                        note_index,
+                        part,
+                        judgment: Judgment::PGreat,
+                        offset_ns: 0,
+                    };
+                    self.apply_judge_event(&event, 0);
+                }
+            });
+            self.autoplay_driver = driver;
         }
 
         /// 지금 화면에 보이는 차트 시각(디스플레이 오프셋 포함). 타임라인을 시작하기 전이면 `None`.
@@ -1088,9 +1242,6 @@ mod native {
             let Some(now_ns) = self.display_now_ns() else {
                 return;
             };
-            if self.autoplay {
-                self.update_autoplay_progress(now_ns);
-            }
             if let Some(bga) = &mut self.bga {
                 bga.update(now_ns, uploader);
             }
@@ -1133,6 +1284,148 @@ mod native {
                 current_beat,
                 sprites,
             );
+        }
+    }
+
+    #[cfg(test)]
+    mod autoplay_tests {
+        use super::*;
+
+        const MS: i64 = NANOS_PER_MILLI;
+
+        fn note(lane: Lane, time_ns: i64, kind: NoteKind) -> Note {
+            Note {
+                lane,
+                time_ns,
+                beat: 0.0,
+                keysound: None,
+                kind,
+            }
+        }
+
+        fn long(lane: Lane, time_ns: i64, end_time_ns: i64) -> Note {
+            note(
+                lane,
+                time_ns,
+                NoteKind::Long {
+                    end_time_ns,
+                    end_beat: 0.0,
+                    end_keysound: None,
+                },
+            )
+        }
+
+        fn step(driver: &mut AutoplayDriver, notes: &[Note], now_ns: i64) -> Vec<AutoplayAction> {
+            let mut actions = Vec::new();
+            driver.step(notes, now_ns, |action| actions.push(action));
+            actions
+        }
+
+        #[test]
+        fn normal_note_presses_judges_and_releases_after_min_press() {
+            let notes = [note(Lane::Key1, 100 * MS, NoteKind::Normal)];
+            let mut driver = AutoplayDriver::default();
+            assert!(step(&mut driver, &notes, 99 * MS).is_empty());
+            assert_eq!(
+                step(&mut driver, &notes, 100 * MS),
+                [
+                    AutoplayAction::Press {
+                        lane: Lane::Key1,
+                        time_ns: 100 * MS
+                    },
+                    AutoplayAction::Judge {
+                        note_index: 0,
+                        part: NotePart::Head
+                    },
+                ]
+            );
+            assert!(driver.is_complete(notes.len()));
+            assert!(step(&mut driver, &notes, 179 * MS).is_empty());
+            assert_eq!(
+                step(&mut driver, &notes, 500 * MS),
+                [AutoplayAction::Release {
+                    lane: Lane::Key1,
+                    time_ns: 180 * MS
+                }]
+            );
+        }
+
+        #[test]
+        fn long_note_judges_tail_at_end_and_releases_there() {
+            let notes = [long(Lane::Scratch, 0, 500 * MS)];
+            let mut driver = AutoplayDriver::default();
+            step(&mut driver, &notes, 0);
+            assert!(!driver.is_complete(notes.len()));
+            assert!(step(&mut driver, &notes, 499 * MS).is_empty());
+            assert_eq!(
+                step(&mut driver, &notes, 1000 * MS),
+                [
+                    AutoplayAction::Judge {
+                        note_index: 0,
+                        part: NotePart::Tail
+                    },
+                    AutoplayAction::Release {
+                        lane: Lane::Scratch,
+                        time_ns: 500 * MS
+                    },
+                ]
+            );
+            assert!(driver.is_complete(notes.len()));
+        }
+
+        #[test]
+        fn short_long_note_keeps_min_press() {
+            let notes = [long(Lane::Key2, 0, 10 * MS)];
+            let mut driver = AutoplayDriver::default();
+            let actions = step(&mut driver, &notes, 1000 * MS);
+            assert_eq!(
+                actions.last(),
+                Some(&AutoplayAction::Release {
+                    lane: Lane::Key2,
+                    time_ns: AUTOPLAY_MIN_PRESS_NS
+                })
+            );
+        }
+
+        #[test]
+        fn repeated_note_releases_before_pressing_again_in_time_order() {
+            let notes = [
+                note(Lane::Key3, 0, NoteKind::Normal),
+                note(Lane::Key3, 50 * MS, NoteKind::Normal),
+                note(Lane::Key4, 60 * MS, NoteKind::Mine { damage_raw: 1 }),
+            ];
+            let mut driver = AutoplayDriver::default();
+            let actions = step(&mut driver, &notes, 200 * MS);
+            assert_eq!(
+                actions,
+                [
+                    AutoplayAction::Press {
+                        lane: Lane::Key3,
+                        time_ns: 0
+                    },
+                    AutoplayAction::Judge {
+                        note_index: 0,
+                        part: NotePart::Head
+                    },
+                    AutoplayAction::Release {
+                        lane: Lane::Key3,
+                        time_ns: 50 * MS
+                    },
+                    AutoplayAction::Press {
+                        lane: Lane::Key3,
+                        time_ns: 50 * MS
+                    },
+                    AutoplayAction::Judge {
+                        note_index: 1,
+                        part: NotePart::Head
+                    },
+                    AutoplayAction::Release {
+                        lane: Lane::Key3,
+                        time_ns: 130 * MS
+                    },
+                ]
+            );
+            assert!(driver.is_complete(notes.len()));
         }
     }
 }

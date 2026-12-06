@@ -368,6 +368,7 @@ pub(crate) struct PlayResult {
     chart_sha256: ChartSha256,
     random_seed: u64,
     aborted: bool,
+    autoplay: bool,
     lamp: ClearLamp,
     played_at_unix_ms: i64,
     /// 이 플레이를 더하기 전의 최고 기록. 기록이 없으면 `None`이다.
@@ -427,6 +428,7 @@ impl PlayResult {
             chart_sha256: meta.sha256,
             random_seed: chart.random_seed,
             aborted,
+            autoplay: false,
             lamp: ClearLamp::of_play(aborted, gauge_cleared, &counts),
             played_at_unix_ms,
             previous_best: None,
@@ -437,6 +439,16 @@ impl PlayResult {
             song_length_ms: song_length_ns / NANOS_PER_MILLI,
             finished_at: LocalDateTime::now(),
         }
+    }
+
+    /// 오토플레이 결과는 기록하지 않는다.
+    pub(crate) fn with_autoplay(mut self, autoplay: bool) -> Self {
+        self.autoplay = autoplay;
+        self
+    }
+
+    pub(crate) fn is_autoplay(&self) -> bool {
+        self.autoplay
     }
 
     pub(crate) fn chart_sha256(&self) -> &ChartSha256 {
