@@ -3074,6 +3074,7 @@ dependencies = [
  "iced",
  "log",
  "prismic-config",
+ "prismic-input",
  "prismic-pipewire",
  "prismic-skin",
  "prismic-windows",

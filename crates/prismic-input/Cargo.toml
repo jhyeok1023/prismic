@@ -4,12 +4,12 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+log = "0.4"
 prismic-bms = { path = "../prismic-bms" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 input-linux = "0.7"
 libc = "0.2"
-log = "0.4"
 rustix = { version = "1", features = ["event", "fs"] }
 
 [target.'cfg(windows)'.dependencies]

@@ -2,13 +2,17 @@
 
 #[cfg(target_os = "linux")]
 mod evdev;
+mod key;
 mod mapper;
 #[cfg(windows)]
 mod raw_input;
 
 #[cfg(target_os = "linux")]
 pub use evdev::{EvdevInput, OpenError};
-pub use mapper::{DEFAULT_KEYBOARD_BINDINGS, Key, KeyBinding, LaneEvent};
+pub use key::Key;
+pub use mapper::{
+    DEFAULT_KEYBOARD_BINDINGS, KeyBinding, LaneEvent, SCRATCH_KEY_COUNT, bindings_from_names,
+};
 #[cfg(windows)]
 pub use raw_input::{RawInput, RawInputListener};
 

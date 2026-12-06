@@ -497,6 +497,7 @@ pub(crate) struct App {
     play_options: PlayOptions,
     /// START, SELECT 순서의 옵션 패널 키.
     panel_keys: [Keycode; 2],
+    key_bindings: Vec<prismic_input::KeyBinding>,
     option_panel: OptionPanel,
     /// 옵션 패널로 바꾼 값을 아직 `config.toml`에 쓰지 않았다.
     panel_changes_unsaved: bool,
@@ -556,7 +557,8 @@ impl App {
             green_number: GreenNumber::new(config.play.green_number),
             lane_cover: lane_cover_of(&config.play),
             play_options: PlayOptions::of(&config.play),
-            panel_keys: panel_keys(&config.play),
+            panel_keys: panel_keys(&config.keys),
+            key_bindings: prismic_input::bindings_from_names(config.keys.lane_names()),
             option_panel: OptionPanel::default(),
             panel_changes_unsaved: false,
             result_screens: ResultScreens::start(&config.skin.result, &skins_dir),
@@ -586,6 +588,7 @@ impl App {
             skins_dir: skins_dir.clone(),
             skin_settings: config.skin.play.clone(),
             options: PlayOptions::of(&config.play),
+            key_bindings: prismic_input::bindings_from_names(config.keys.lane_names()),
             // 곡 하나만 바로 읽으므로 미리 읽어 둘 것이 없다.
             image_cache: Arc::default(),
         });
@@ -604,7 +607,8 @@ impl App {
             green_number: GreenNumber::new(config.play.green_number),
             lane_cover: lane_cover_of(&config.play),
             play_options: PlayOptions::of(&config.play),
-            panel_keys: panel_keys(&config.play),
+            panel_keys: panel_keys(&config.keys),
+            key_bindings: prismic_input::bindings_from_names(config.keys.lane_names()),
             option_panel: OptionPanel::default(),
             panel_changes_unsaved: false,
             skins_dir,
@@ -681,6 +685,7 @@ impl App {
             skins_dir: self.skins_dir.clone(),
             skin_settings: self.play_skin.clone(),
             options: self.play_options,
+            key_bindings: self.key_bindings.clone(),
             image_cache: self.play_skin_textures.cache(),
         });
         let title = chart.title.clone();
@@ -879,24 +884,26 @@ impl App {
     }
 }
 
-/// 설정의 SDL 키 이름을 읽는다. 모르는 이름이면 기본 키를 쓴다.
-fn panel_keys(play: &prismic_config::PlayConfig) -> [Keycode; 2] {
-    let key = |name: &str, default: &str, fallback: Keycode| {
-        Keycode::from_name(name).unwrap_or_else(|| {
+/// 설정의 키 이름(`prismic_input::Key`)을 SDL 키로 바꾼다. 모르는 이름이면 기본 키를 쓴다.
+fn panel_keys(keys: &prismic_config::KeysConfig) -> [Keycode; 2] {
+    let key = |name: &str, default: &str| {
+        let sdl_key = |name: &str| {
+            prismic_input::Key::from_name(name).and_then(|key| Keycode::from_name(key.sdl_name()))
+        };
+        sdl_key(name).unwrap_or_else(|| {
             log::warn!("unknown option panel key {name:?}; using {default}");
-            Keycode::from_name(default).unwrap_or(fallback)
+            sdl_key(default).unwrap_or(Keycode::Unknown)
         })
     };
+    let defaults = prismic_config::DEFAULT_KEY_NAMES;
     [
         key(
-            &play.panel_start_key,
-            prismic_config::DEFAULT_PANEL_START_KEY,
-            Keycode::Tab,
+            &keys.panel_start,
+            defaults[prismic_config::KeysConfig::PANEL_START_SLOT],
         ),
         key(
-            &play.panel_select_key,
-            prismic_config::DEFAULT_PANEL_SELECT_KEY,
-            Keycode::Q,
+            &keys.panel_select,
+            defaults[prismic_config::KeysConfig::PANEL_SELECT_SLOT],
         ),
     ]
 }
@@ -1250,7 +1257,8 @@ impl App {
         if self.option_panel.panel() == 0 {
             return false;
         }
-        let action = menu::lane_of_key(key).and_then(|lane| self.option_panel.action(lane));
+        let action = menu::lane_of_key(&self.key_bindings, key)
+            .and_then(|lane| self.option_panel.action(lane));
         let Some(action) = action.filter(|_| pressed) else {
             return true;
         };

@@ -749,7 +749,7 @@ pub(crate) struct OptionPanel {
     select_held: bool,
 }
 
-/// 옵션 패널 키. `[play] panel_start_key`, `panel_select_key`다.
+/// 옵션 패널 키. `[keys] panel_start`, `panel_select`다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PanelKey {
     Start,
@@ -811,28 +811,12 @@ impl OptionPanel {
     }
 }
 
-/// 곡 선택은 evdev·Raw Input을 열지 않으므로, 플레이 기본 키 배치(`DEFAULT_KEYBOARD_BINDINGS`)를 SDL 키로 읽는다.
-pub(crate) fn lane_of_key(key: Keycode) -> Option<Lane> {
-    prismic_input::DEFAULT_KEYBOARD_BINDINGS
+/// 곡 선택은 evdev·Raw Input을 열지 않으므로, 플레이 키 배치를 SDL 키로 읽는다.
+pub(crate) fn lane_of_key(bindings: &[prismic_input::KeyBinding], key: Keycode) -> Option<Lane> {
+    bindings
         .iter()
-        .find(|binding| sdl_keycode(binding.key) == key)
+        .find(|binding| Keycode::from_name(binding.key.sdl_name()) == Some(key))
         .map(|binding| binding.lane)
-}
-
-fn sdl_keycode(key: prismic_input::Key) -> Keycode {
-    use prismic_input::Key;
-    match key {
-        Key::LeftShift => Keycode::LShift,
-        Key::LeftCtrl => Keycode::LCtrl,
-        Key::Q => Keycode::Q,
-        Key::S => Keycode::S,
-        Key::D => Keycode::D,
-        Key::F => Keycode::F,
-        Key::Space => Keycode::Space,
-        Key::J => Keycode::J,
-        Key::K => Keycode::K,
-        Key::L => Keycode::L,
-    }
 }
 
 #[cfg(test)]
@@ -1104,9 +1088,21 @@ mod tests {
 
     #[test]
     fn select_lanes_follow_the_default_play_keys() {
-        assert_eq!(lane_of_key(Keycode::LShift), Some(Lane::Scratch));
-        assert_eq!(lane_of_key(Keycode::Space), Some(Lane::Key4));
-        assert_eq!(lane_of_key(Keycode::L), Some(Lane::Key7));
-        assert_eq!(lane_of_key(Keycode::Tab), None);
+        let bindings = prismic_input::DEFAULT_KEYBOARD_BINDINGS;
+        assert_eq!(lane_of_key(bindings, Keycode::LShift), Some(Lane::Scratch));
+        assert_eq!(lane_of_key(bindings, Keycode::Space), Some(Lane::Key4));
+        assert_eq!(lane_of_key(bindings, Keycode::L), Some(Lane::Key7));
+        assert_eq!(lane_of_key(bindings, Keycode::Tab), None);
+    }
+
+    #[test]
+    fn default_config_keys_match_the_default_bindings() {
+        let keys = prismic_config::KeysConfig::default();
+        let bindings = prismic_input::bindings_from_names(keys.lane_names());
+        assert_eq!(bindings, prismic_input::DEFAULT_KEYBOARD_BINDINGS);
+        assert_eq!(
+            prismic_input::Key::from_name(&keys.panel_start),
+            Some(prismic_input::Key::Tab)
+        );
     }
 }

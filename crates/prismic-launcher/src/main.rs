@@ -7,13 +7,15 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use iced::keyboard::{self, key::Physical};
 use iced::widget::{
     button, checkbox, column, container, pick_list, row, rule, scrollable, space, text, text_input,
 };
-use iced::{Element, Font, Length, Size, Task};
+use iced::{Element, Font, Length, Size, Subscription, Task};
 use prismic_config::{
-    Config, GREEN_NUMBER_RANGE, MAX_FPS_CHOICES, OFFSET_MS_RANGE, OffsetValue, PresentModeSetting,
-    QUANTUM_FRAME_CHOICES, Resolution, STANDARD_RESOLUTIONS, ScreenSkin, WHITE_NUMBER_RANGE,
+    Config, GREEN_NUMBER_RANGE, KeysConfig, MAX_FPS_CHOICES, OFFSET_MS_RANGE, OffsetValue,
+    PresentModeSetting, QUANTUM_FRAME_CHOICES, Resolution, STANDARD_RESOLUTIONS, ScreenSkin,
+    WHITE_NUMBER_RANGE,
 };
 
 use skins::{Screen, SkinEntry};
@@ -25,12 +27,27 @@ const MIXER_SAMPLE_RATE_HZ: f64 = 48_000.0;
 const SPACING: f32 = 8.0;
 const PADDING: f32 = 16.0;
 const LABEL_WIDTH: f32 = 160.0;
+const KEY_SLOT_LABELS: [&str; KeysConfig::COUNT] = [
+    "스크래치 1",
+    "스크래치 2",
+    "1번 건반",
+    "2번 건반",
+    "3번 건반",
+    "4번 건반",
+    "5번 건반",
+    "6번 건반",
+    "7번 건반",
+    "START (곡 선택 옵션 패널)",
+    "SELECT (곡 선택 옵션 패널)",
+];
+const PANEL_SLOT_START: usize = KeysConfig::PANEL_START_SLOT;
 
 fn main() -> iced::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     iced::application(Launcher::boot, Launcher::update, Launcher::view)
         .title(WINDOW_TITLE)
         .window_size(WINDOW_SIZE)
+        .subscription(Launcher::subscription)
         .default_font(Font::with_name(ui_font::family()))
         .run()
 }
@@ -51,6 +68,8 @@ struct Launcher {
     display_offset_text: String,
     /// 입력 중인 스킨 오프셋 글자. 키는 (화면, 오프셋 제목, 축)이고, 정수일 때만 `config`에 넣는다.
     offset_texts: BTreeMap<(&'static str, String, usize), String>,
+    /// 키 입력을 기다리는 `KeysConfig::names` 위치.
+    capturing_key: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -78,10 +97,18 @@ enum Tab {
     Video,
     Audio,
     Play,
+    Keys,
 }
 
 impl Tab {
-    const ALL: [Self; 5] = [Self::Skin, Self::Bms, Self::Video, Self::Audio, Self::Play];
+    const ALL: [Self; 6] = [
+        Self::Skin,
+        Self::Bms,
+        Self::Video,
+        Self::Audio,
+        Self::Play,
+        Self::Keys,
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -90,6 +117,7 @@ impl Tab {
             Self::Video => "화면",
             Self::Audio => "오디오",
             Self::Play => "플레이",
+            Self::Keys => "키설정",
         }
     }
 }
@@ -135,6 +163,9 @@ enum Message {
     DisplayOffsetEdited(String),
     AutoplayToggled(bool),
     BgaToggled(bool),
+    KeyCaptureStarted(usize),
+    KeyEvent(keyboard::Event),
+    KeysReset,
     Save,
     Launch,
 }
@@ -175,6 +206,7 @@ impl Launcher {
             display_offset_text: config.play.display_offset_ms.to_string(),
             offset_texts: BTreeMap::new(),
             tab: Tab::Skin,
+            capturing_key: None,
             config,
             paths,
             skins: SkinList::Scanning,
@@ -315,6 +347,15 @@ impl Launcher {
             }
             Message::AutoplayToggled(on) => self.config.play.autoplay = on,
             Message::BgaToggled(on) => self.config.play.bga = on,
+            Message::KeyCaptureStarted(slot) => {
+                self.capturing_key = Some(slot);
+                self.status = None;
+            }
+            Message::KeyEvent(event) => self.capture_key(&event),
+            Message::KeysReset => {
+                self.config.keys = KeysConfig::default();
+                self.capturing_key = None;
+            }
             Message::Save => {
                 self.status = Some(match self.save() {
                     Ok(path) => format!("저장함: {}", path.display()),
@@ -393,6 +434,37 @@ impl Launcher {
         self.offset_texts.clear();
     }
 
+    fn subscription(&self) -> Subscription<Message> {
+        if self.capturing_key.is_some() {
+            keyboard::listen().map(Message::KeyEvent)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    fn capture_key(&mut self, event: &keyboard::Event) {
+        let (Some(slot), keyboard::Event::KeyPressed { physical_key, .. }) =
+            (self.capturing_key, event)
+        else {
+            return;
+        };
+        let Physical::Code(code) = physical_key else {
+            self.status = Some("지원하지 않는 키".to_owned());
+            return;
+        };
+        if *code == keyboard::key::Code::Escape {
+            self.capturing_key = None;
+            return;
+        }
+        match assign_key(&mut self.config.keys, slot, &format!("{code:?}")) {
+            Ok(()) => {
+                self.capturing_key = None;
+                self.status = None;
+            }
+            Err(error) => self.status = Some(error),
+        }
+    }
+
     fn save(&self) -> Result<PathBuf, String> {
         let paths = self.paths()?;
         prismic_config::save(&paths.config, &self.config)
@@ -440,6 +512,7 @@ impl Launcher {
             Tab::Video => scrollable(self.video_view()).height(Length::Fill).into(),
             Tab::Audio => scrollable(self.audio_view()).height(Length::Fill).into(),
             Tab::Play => scrollable(self.play_view()).height(Length::Fill).into(),
+            Tab::Keys => scrollable(self.keys_view()).height(Length::Fill).into(),
         };
         let footer = row![
             text(self.status.as_deref().unwrap_or("")).width(Length::Fill),
@@ -815,6 +888,35 @@ impl Launcher {
         .into()
     }
 
+    fn keys_view(&self) -> Element<'_, Message> {
+        let mut content = column![].spacing(SPACING);
+        let names = self.config.keys.names();
+        for (slot, (label, name)) in KEY_SLOT_LABELS.into_iter().zip(names).enumerate() {
+            if slot == PANEL_SLOT_START {
+                content = content.push(rule::horizontal(1));
+            }
+            let caption = if self.capturing_key == Some(slot) {
+                "키를 누르세요 (Esc: 취소)".to_owned()
+            } else {
+                name.to_owned()
+            };
+            content = content.push(labeled(
+                label,
+                button(text(caption))
+                    .on_press(Message::KeyCaptureStarted(slot))
+                    .width(Length::Fill)
+                    .style(button::secondary),
+            ));
+        }
+        content
+            .push(
+                text("키 이름은 키보드 배열과 상관없는 물리 위치다(US 배열 기준). 스크래치는 키 둘 중 어느 쪽을 쳐도 입력이다. 같은 키를 두 곳에 쓸 수 없다. 바꾼 키는 게임을 다시 실행해야 적용된다.")
+                    .size(12),
+            )
+            .push(button("기본값으로").on_press(Message::KeysReset).style(button::secondary))
+            .into()
+    }
+
     fn play_view(&self) -> Element<'_, Message> {
         column![
             labeled(
@@ -866,6 +968,24 @@ impl Launcher {
         .spacing(SPACING)
         .into()
     }
+}
+
+/// `slot`(`KeysConfig::names` 위치)에 키를 지정한다. 레인 키끼리, 패널 키끼리, 레인 키와 패널 키 사이에
+/// 같은 키를 쓸 수 없고 게임이 모르는 키도 받지 않는다.
+fn assign_key(keys: &mut KeysConfig, slot: usize, name: &str) -> Result<(), String> {
+    if prismic_input::Key::from_name(name).is_none() {
+        return Err(format!("{name}은(는) 지정할 수 없는 키"));
+    }
+    let names = keys.names();
+    if let Some(other) = (0..KeysConfig::COUNT).find(|&other| other != slot && names[other] == name)
+    {
+        return Err(format!(
+            "{name}은(는) 이미 {}에 쓰는 키",
+            KEY_SLOT_LABELS[other]
+        ));
+    }
+    name.clone_into(keys.names_mut()[slot]);
+    Ok(())
 }
 
 /// 흰 숫자 입력을 받아 `target`에 넣는다. 다른 덮개(`other_white`)와 합쳐 레인을 다 가리면 넣지 않는다.
@@ -1115,6 +1235,18 @@ impl fmt::Display for DeviceChoice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assign_key_rejects_duplicates_and_unknown_keys() {
+        let mut keys = KeysConfig::default();
+        assert!(assign_key(&mut keys, 2, "KeyA").is_ok());
+        assert_eq!(keys.key1, "KeyA");
+        assert!(assign_key(&mut keys, 3, "KeyA").is_err());
+        assert!(assign_key(&mut keys, PANEL_SLOT_START, "KeyA").is_err());
+        assert!(assign_key(&mut keys, 3, "Escape").is_err());
+        assert_eq!(keys.key2, "KeyD");
+        assert!(assign_key(&mut keys, 2, "KeyA").is_ok());
+    }
 
     #[test]
     fn quantum_choice_shows_frames_and_milliseconds() {

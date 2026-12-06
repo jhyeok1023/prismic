@@ -8,6 +8,7 @@ env_logger = "0.11"
 iced = "0.14"
 log = "0.4"
 prismic-config = { path = "../prismic-config" }
+prismic-input = { path = "../prismic-input" }
 prismic-skin = { path = "../prismic-skin" }
 rfd = "0.18"
 

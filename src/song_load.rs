@@ -47,6 +47,7 @@ pub(crate) struct SongRequest {
     /// 플레이 스킨의 커스텀 옵션과 파일.
     pub skin_settings: ScreenSkin,
     pub options: PlayOptions,
+    pub key_bindings: Vec<prismic_input::KeyBinding>,
     /// 부팅 때 디코딩한 플레이 스킨 이미지. 여기 있는 이미지는 디코딩하지 않는다.
     pub image_cache: Arc<SkinImageCache>,
 }
@@ -173,8 +174,10 @@ fn load(request: &SongRequest) -> Result<LoadedSong, String> {
     let keyboard = if autoplay {
         None
     } else {
-        let bindings = prismic_input::DEFAULT_KEYBOARD_BINDINGS;
-        Some(prismic_input::KeyboardInput::open(bindings).map_err(|error| error.to_string())?)
+        Some(
+            prismic_input::KeyboardInput::open(&request.key_bindings)
+                .map_err(|error| error.to_string())?,
+        )
     };
     Ok(LoadedSong {
         chart,

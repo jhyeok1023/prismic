@@ -7,7 +7,8 @@ use input_linux::{EvdevHandle, EventKind};
 use rustix::event::{Timespec, epoll};
 use rustix::fs::{Mode, OFlags};
 
-use crate::mapper::{Key, KeyBinding, LaneEvent, LaneMapper};
+use crate::key::Key;
+use crate::mapper::{KeyBinding, LaneEvent, LaneMapper};
 
 const INPUT_DIR: &str = "/dev/input";
 const EVENT_DEVICE_PREFIX: &str = "event";
@@ -223,7 +224,8 @@ impl EvdevInput {
             _ => return,
         };
         let Some(key) = Key::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|key| key.evdev_key() as u16 == event.code)
         else {
             return;

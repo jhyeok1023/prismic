@@ -2560,8 +2560,7 @@ fn turntable_angle_deg(state: &SkinState) -> f32 {
 }
 
 #[test]
-fn turntable_turns_every_update_and_faster_while_scratch_is_held() {
-    const SCRATCH_LANE: usize = 0;
+fn turntable_turns_by_the_held_scratch_key() {
     let mut state = skin_state();
     state.update(ms(-1000), 0.0);
     assert_eq!(turntable_angle_deg(&state), 0.0);
@@ -2569,13 +2568,21 @@ fn turntable_turns_every_update_and_faster_while_scratch_is_held() {
     state.update(ms(-400), 0.0);
     assert!((turntable_angle_deg(&state) - 260.0).abs() < 1e-3);
 
-    state.on_key(SCRATCH_LANE, true, ms(-400));
+    state.set_scratch_keys([true, false]);
     state.update(ms(200), 0.0);
     assert!((turntable_angle_deg(&state) - 320.0).abs() < 1e-3);
 
-    state.on_key(SCRATCH_LANE, false, ms(200));
+    state.set_scratch_keys([false, false]);
     state.update(ms(800), 0.0);
     assert!((turntable_angle_deg(&state) - 220.0).abs() < 1e-3);
+
+    state.set_scratch_keys([false, true]);
+    state.update(ms(1400), 0.0);
+    assert!((turntable_angle_deg(&state) - 320.0).abs() < 1e-3);
+
+    state.set_scratch_keys([true, true]);
+    state.update(ms(2000), 0.0);
+    assert!((turntable_angle_deg(&state) - 20.0).abs() < 1e-3);
 }
 
 #[test]

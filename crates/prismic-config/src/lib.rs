@@ -49,6 +49,7 @@ pub struct Config {
     pub video: VideoConfig,
     pub audio: AudioConfig,
     pub play: PlayConfig,
+    pub keys: KeysConfig,
 }
 
 /// 테마 하나(`Skins/` 아래 폴더)를 모든 화면에 쓰고, 화면마다 그 테마의 스킨 파일 하나를 고른다.
@@ -251,16 +252,125 @@ pub struct PlayConfig {
     pub autoplay: bool,
     /// 거짓이면 BGA를 읽지도 그리지도 않는다. 곡 선택 옵션 패널에서 바꾸면 곡이 끝날 때 다시 쓴다.
     pub bga: bool,
-    /// 곡 선택 옵션 패널을 여는 키(SDL 키 이름). 누르고 있는 동안 열린다.
-    pub panel_start_key: String,
-    pub panel_select_key: String,
 }
 
 /// 판정·디스플레이 오프셋 범위(ms).
 pub const OFFSET_MS_RANGE: std::ops::RangeInclusive<i32> = -99..=99;
-/// 레인 키(LShift, S, D, F, Space, J, K, L)와 겹치지 않는 키를 고른다.
-pub const DEFAULT_PANEL_START_KEY: &str = "Tab";
-pub const DEFAULT_PANEL_SELECT_KEY: &str = "Q";
+
+/// 키 이름은 물리 키 위치를 뜻하는 W3C `KeyboardEvent.code` 이름이다(`prismic_input::Key::name`).
+/// 이름이 맞는지는 이 크레이트가 아니라 입력 크레이트가 확인한다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeysConfig {
+    pub scratch: String,
+    /// 스크래치를 위·아래로 돌릴 때 번갈아 치도록 두 번째 키를 둔다. 어느 쪽이든 스크래치 입력이다.
+    pub scratch2: String,
+    pub key1: String,
+    pub key2: String,
+    pub key3: String,
+    pub key4: String,
+    pub key5: String,
+    pub key6: String,
+    pub key7: String,
+    /// 곡 선택 옵션 패널을 여는 키. 누르고 있는 동안 열린다.
+    pub panel_start: String,
+    pub panel_select: String,
+}
+
+/// 스크래치 둘, 1~7번 건반, START, SELECT 순서. 앞 8개는 `prismic_input::DEFAULT_KEYBOARD_BINDINGS`와 같아야 한다
+/// (입력 크레이트 테스트가 확인한다). 패널 키는 레인 키와 겹치지 않는 키를 고른다.
+pub const DEFAULT_KEY_NAMES: [&str; KeysConfig::COUNT] = [
+    "ShiftLeft",
+    "ControlLeft",
+    "KeyS",
+    "KeyD",
+    "KeyF",
+    "Space",
+    "KeyJ",
+    "KeyK",
+    "KeyL",
+    "Tab",
+    "KeyQ",
+];
+
+impl KeysConfig {
+    pub const COUNT: usize = 11;
+    pub const LANE_COUNT: usize = 9;
+    pub const PANEL_START_SLOT: usize = Self::LANE_COUNT;
+    pub const PANEL_SELECT_SLOT: usize = Self::LANE_COUNT + 1;
+
+    /// `DEFAULT_KEY_NAMES` 순서로 돌려준다.
+    pub fn names(&self) -> [&str; Self::COUNT] {
+        [
+            &self.scratch,
+            &self.scratch2,
+            &self.key1,
+            &self.key2,
+            &self.key3,
+            &self.key4,
+            &self.key5,
+            &self.key6,
+            &self.key7,
+            &self.panel_start,
+            &self.panel_select,
+        ]
+    }
+
+    /// `DEFAULT_KEY_NAMES` 순서로 고칠 수 있게 돌려준다.
+    pub fn names_mut(&mut self) -> [&mut String; Self::COUNT] {
+        [
+            &mut self.scratch,
+            &mut self.scratch2,
+            &mut self.key1,
+            &mut self.key2,
+            &mut self.key3,
+            &mut self.key4,
+            &mut self.key5,
+            &mut self.key6,
+            &mut self.key7,
+            &mut self.panel_start,
+            &mut self.panel_select,
+        ]
+    }
+
+    pub fn lane_names(&self) -> [&str; Self::LANE_COUNT] {
+        let [
+            scratch,
+            scratch2,
+            key1,
+            key2,
+            key3,
+            key4,
+            key5,
+            key6,
+            key7,
+            ..,
+        ] = self.names();
+        [scratch, scratch2, key1, key2, key3, key4, key5, key6, key7]
+    }
+}
+
+impl Default for KeysConfig {
+    fn default() -> Self {
+        let mut keys = Self {
+            scratch: String::new(),
+            scratch2: String::new(),
+            key1: String::new(),
+            key2: String::new(),
+            key3: String::new(),
+            key4: String::new(),
+            key5: String::new(),
+            key6: String::new(),
+            key7: String::new(),
+            panel_start: String::new(),
+            panel_select: String::new(),
+        };
+        for (name, default) in keys.names_mut().into_iter().zip(DEFAULT_KEY_NAMES) {
+            default.clone_into(name);
+        }
+        keys
+    }
+}
 
 impl Default for PlayConfig {
     fn default() -> Self {
@@ -273,8 +383,6 @@ impl Default for PlayConfig {
             display_offset_ms: 0,
             autoplay: false,
             bga: true,
-            panel_start_key: DEFAULT_PANEL_START_KEY.to_owned(),
-            panel_select_key: DEFAULT_PANEL_SELECT_KEY.to_owned(),
         }
     }
 }
@@ -424,13 +532,10 @@ impl Config {
                 *offset_ms = 0;
             }
         }
-        for (key, default) in [
-            (&mut self.play.panel_start_key, DEFAULT_PANEL_START_KEY),
-            (&mut self.play.panel_select_key, DEFAULT_PANEL_SELECT_KEY),
-        ] {
+        for (key, default) in self.keys.names_mut().into_iter().zip(DEFAULT_KEY_NAMES) {
             if key.trim().is_empty() {
-                log::warn!("empty option panel key; using {default}");
-                *key = default.to_owned();
+                log::warn!("empty key name; using {default}");
+                default.clone_into(key);
             }
         }
     }
@@ -503,6 +608,22 @@ mod tests {
     }
 
     #[test]
+    fn keys_default_to_the_previous_layout_and_empty_names_are_restored() {
+        assert_eq!(parse("").unwrap().keys.names(), DEFAULT_KEY_NAMES);
+        let config =
+            parse("[keys]\nscratch = \"ShiftRight\"\nkey1 = \" \"\npanel_start = \"F1\"\n")
+                .unwrap();
+        let names = config.keys.names();
+        assert_eq!(names[0], "ShiftRight");
+        assert_eq!(names[2], DEFAULT_KEY_NAMES[2]);
+        assert_eq!(names[KeysConfig::PANEL_START_SLOT], "F1");
+        assert_eq!(
+            names[KeysConfig::PANEL_SELECT_SLOT],
+            DEFAULT_KEY_NAMES[KeysConfig::PANEL_SELECT_SLOT]
+        );
+    }
+
+    #[test]
     fn xwayland_is_read_from_video() {
         let config = parse("[video]\nxwayland = true\n").unwrap();
         assert!(config.video.xwayland);
@@ -528,7 +649,7 @@ mod tests {
     #[test]
     fn play_options_and_skin_offsets_are_read_and_checked() {
         let config = parse(
-            "[play]\njudge_offset_ms = -12\ndisplay_offset_ms = 150\nbga = false\npanel_start_key = \" \"\n\
+            "[play]\njudge_offset_ms = -12\ndisplay_offset_ms = 150\nbga = false\n\
              [skin.play.offsets]\n\"Notes offset\" = { h = 4 }\n",
         )
         .unwrap();
@@ -536,8 +657,6 @@ mod tests {
         assert_eq!(config.play.display_offset_ms, 0);
         assert!(!config.play.bga);
         assert!(!config.play.autoplay);
-        assert_eq!(config.play.panel_start_key, DEFAULT_PANEL_START_KEY);
-        assert_eq!(config.play.panel_select_key, DEFAULT_PANEL_SELECT_KEY);
         assert_eq!(
             config.skin.play.offsets["Notes offset"],
             OffsetValue {

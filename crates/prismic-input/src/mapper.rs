@@ -1,68 +1,6 @@
 use prismic_bms::Lane;
 
-/// 바인딩할 수 있는 키. 키보드 배열과 상관없는 물리 위치(US 배열 이름)다.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Key {
-    LeftShift,
-    LeftCtrl,
-    Q,
-    S,
-    D,
-    F,
-    Space,
-    J,
-    K,
-    L,
-}
-
-impl Key {
-    pub const ALL: [Self; 10] = [
-        Self::LeftShift,
-        Self::LeftCtrl,
-        Self::Q,
-        Self::S,
-        Self::D,
-        Self::F,
-        Self::Space,
-        Self::J,
-        Self::K,
-        Self::L,
-    ];
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn evdev_key(self) -> input_linux::Key {
-        use input_linux::Key as Evdev;
-        match self {
-            Self::LeftShift => Evdev::LeftShift,
-            Self::LeftCtrl => Evdev::LeftCtrl,
-            Self::Q => Evdev::Q,
-            Self::S => Evdev::S,
-            Self::D => Evdev::D,
-            Self::F => Evdev::F,
-            Self::Space => Evdev::Space,
-            Self::J => Evdev::J,
-            Self::K => Evdev::K,
-            Self::L => Evdev::L,
-        }
-    }
-
-    /// Raw Input이 주는 세트 1 스캔코드.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub(crate) fn scancode(self) -> u16 {
-        match self {
-            Self::LeftShift => 0x2A,
-            Self::LeftCtrl => 0x1D,
-            Self::Q => 0x10,
-            Self::S => 0x1F,
-            Self::D => 0x20,
-            Self::F => 0x21,
-            Self::Space => 0x39,
-            Self::J => 0x24,
-            Self::K => 0x25,
-            Self::L => 0x26,
-        }
-    }
-}
+use crate::key::Key;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyBinding {
@@ -70,22 +8,26 @@ pub struct KeyBinding {
     pub lane: Lane,
 }
 
-/// 설정 파일 형식이 정해지기 전까지 쓰는 키보드 배치.
+/// `[keys]` 기본값과 같다(`prismic_config::KeysConfig::default`).
 pub const DEFAULT_KEYBOARD_BINDINGS: &[KeyBinding] = &[
     KeyBinding {
-        key: Key::LeftShift,
+        key: Key::ShiftLeft,
         lane: Lane::Scratch,
     },
     KeyBinding {
-        key: Key::S,
+        key: Key::ControlLeft,
+        lane: Lane::Scratch,
+    },
+    KeyBinding {
+        key: Key::KeyS,
         lane: Lane::Key1,
     },
     KeyBinding {
-        key: Key::D,
+        key: Key::KeyD,
         lane: Lane::Key2,
     },
     KeyBinding {
-        key: Key::F,
+        key: Key::KeyF,
         lane: Lane::Key3,
     },
     KeyBinding {
@@ -93,18 +35,41 @@ pub const DEFAULT_KEYBOARD_BINDINGS: &[KeyBinding] = &[
         lane: Lane::Key4,
     },
     KeyBinding {
-        key: Key::J,
+        key: Key::KeyJ,
         lane: Lane::Key5,
     },
     KeyBinding {
-        key: Key::K,
+        key: Key::KeyK,
         lane: Lane::Key6,
     },
     KeyBinding {
-        key: Key::L,
+        key: Key::KeyL,
         lane: Lane::Key7,
     },
 ];
+
+/// `DEFAULT_KEYBOARD_BINDINGS`와 같은 순서(스크래치 둘, 1~7번 건반)로 둔 키 이름으로 바인딩을 만든다.
+/// 모르는 이름은 그 자리의 기본 키를 쓴다.
+pub fn bindings_from_names(names: [&str; DEFAULT_KEYBOARD_BINDINGS.len()]) -> Vec<KeyBinding> {
+    DEFAULT_KEYBOARD_BINDINGS
+        .iter()
+        .zip(names)
+        .map(|(default, name)| {
+            let key = Key::from_name(name).unwrap_or_else(|| {
+                log::warn!(
+                    "unknown key {name:?} for {:?}; using {}",
+                    default.lane,
+                    default.key.name()
+                );
+                default.key
+            });
+            KeyBinding {
+                key,
+                lane: default.lane,
+            }
+        })
+        .collect()
+}
 
 /// 레인 입력. `time_ns`는 믹서 시계와 같은 단조 시계다(Linux CLOCK_MONOTONIC, Windows QPC).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,7 +77,14 @@ pub struct LaneEvent {
     pub lane: Lane,
     pub pressed: bool,
     pub time_ns: i64,
+    /// 거짓이면 레인 상태는 그대로이고 `scratch_held`만 바뀌었다(스크래치 키 둘 중 하나를 뗐지만 다른 키가 눌려 있음).
+    /// 판정은 이 이벤트를 무시해야 한다.
+    pub lane_changed: bool,
+    /// 스크래치 첫째·둘째 키를 지금 누르고 있는지(장치 상관없이). 턴테이블 회전 방향에 쓴다.
+    pub scratch_held: [bool; SCRATCH_KEY_COUNT],
 }
+
+pub const SCRATCH_KEY_COUNT: usize = 2;
 
 /// 장치별 키 상태를 레인 누름·뗌으로 바꾼다.
 /// 한 레인에 키가 여럿이면 키를 누를 때마다 누름을 내고, 모든 키를 뗐을 때만 뗌을 낸다.
@@ -171,13 +143,35 @@ impl LaneMapper {
         } else {
             *held -= 1;
             if *held > 0 {
-                return None;
+                // 턴테이블 방향은 키마다 달라서 레인이 계속 눌려 있어도 알려야 한다.
+                return (lane == Lane::Scratch).then(|| LaneEvent {
+                    lane,
+                    pressed: true,
+                    time_ns,
+                    lane_changed: false,
+                    scratch_held: self.scratch_held(),
+                });
             }
         }
         Some(LaneEvent {
             lane,
             pressed,
             time_ns,
+            lane_changed: true,
+            scratch_held: self.scratch_held(),
         })
+    }
+
+    fn scratch_held(&self) -> [bool; SCRATCH_KEY_COUNT] {
+        let mut held = [false; SCRATCH_KEY_COUNT];
+        let scratch_bindings = (0..self.bindings.len())
+            .filter(|&binding| self.bindings[binding].lane == Lane::Scratch);
+        for (slot, binding) in held.iter_mut().zip(scratch_bindings) {
+            *slot = self
+                .key_down
+                .chunks_exact(self.bindings.len())
+                .any(|device| device[binding]);
+        }
+        held
     }
 }

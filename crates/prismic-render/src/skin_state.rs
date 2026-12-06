@@ -45,10 +45,12 @@ const NANOS_PER_MILLI: i64 = 1_000_000;
 
 /// 턴테이블 회전 속도(도/ms, 음수가 1P 기본 방향). beatoraja는 매 갱신 `scratch`(0~2159, 각도 = `scratch / 6`)에서
 /// 지난 ms를 빼고, `scratchKeyAssign[0][0]`(기본 LShift)을 누르면 2배를 더 빼고 `[0][1]`(기본 LCtrl)이면 2배를 더한다.
-/// prismic 스크래치는 키 하나라 LShift 쪽(같은 방향으로 3배)만 쓴다. IIDX 회전 속도 자료가 없어 beatoraja를 따른다.
+/// 첫째 스크래치 키는 같은 방향으로 3배, 둘째는 반대 방향으로 1배다(가만히 둔 속도에 2배를 더한다). 둘 다 누르면
+/// 첫째가 이긴다. IIDX 회전 속도 자료가 없어 beatoraja를 따른다.
 /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/play/KeyInputProccessor.java (input)
 const SCRATCH_IDLE_DEG_PER_MS: f64 = -1.0 / 6.0;
-const SCRATCH_HELD_DEG_PER_MS: f64 = -3.0 / 6.0;
+const SCRATCH_FIRST_KEY_DEG_PER_MS: f64 = -3.0 / 6.0;
+const SCRATCH_SECOND_KEY_DEG_PER_MS: f64 = 1.0 / 6.0;
 const FULL_TURN_DEG: f64 = 360.0;
 
 // 숫자 값 번호. beatoraja `SkinProperty`의 NUMBER_* 상수와 같다.
@@ -126,6 +128,8 @@ pub struct SkinState {
     recent_offset_next: usize,
     recent_offset_count: usize,
     scratch_angle_deg: f64,
+    /// 스크래치 첫째·둘째 키를 누르고 있는지. 턴테이블 회전 방향을 정한다.
+    scratch_keys_held: [bool; 2],
     /// 직전 `update`의 `now_ns`. 턴테이블 각도를 그 사이 시간만큼 돌린다.
     last_update_ns: Option<i64>,
 }
@@ -168,6 +172,7 @@ impl SkinState {
             recent_offset_next: 0,
             recent_offset_count: 0,
             scratch_angle_deg: 0.0,
+            scratch_keys_held: [false; 2],
             last_update_ns: None,
         }
     }
@@ -201,6 +206,11 @@ impl SkinState {
             self.timers_ns[off] = Some(time_ns);
             self.timers_ns[on] = None;
         }
+    }
+
+    /// 스크래치 첫째·둘째 키의 눌림 상태를 반영한다. 턴테이블이 돌 방향과 속도가 바뀐다.
+    pub fn set_scratch_keys(&mut self, held: [bool; 2]) {
+        self.scratch_keys_held = held;
     }
 
     /// 판정 하나를 반영한다. 판정 타이머(46)는 판정마다 다시 시작한다.
@@ -301,10 +311,10 @@ impl SkinState {
     fn turn_scratch(&mut self, now_ns: i64) {
         if let Some(last_ns) = self.last_update_ns {
             let elapsed_ms = (now_ns - last_ns).max(0) as f64 / NANOS_PER_MILLI as f64;
-            let deg_per_ms = if self.timers_ns[TIMER_KEY_ON_1P_SCRATCH].is_some() {
-                SCRATCH_HELD_DEG_PER_MS
-            } else {
-                SCRATCH_IDLE_DEG_PER_MS
+            let deg_per_ms = match self.scratch_keys_held {
+                [true, _] => SCRATCH_FIRST_KEY_DEG_PER_MS,
+                [false, true] => SCRATCH_SECOND_KEY_DEG_PER_MS,
+                [false, false] => SCRATCH_IDLE_DEG_PER_MS,
             };
             self.scratch_angle_deg =
                 (self.scratch_angle_deg + deg_per_ms * elapsed_ms).rem_euclid(FULL_TURN_DEG);

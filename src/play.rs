@@ -96,6 +96,9 @@ mod native {
             lane: Lane,
             pressed: bool,
             time_ns: i64,
+            /// 거짓이면 스크래치 키 둘 중 하나만 뗐고 레인은 계속 눌려 있다. 레인 커버·키빔은 건드리지 않는다.
+            lane_changed: bool,
+            scratch_held: [bool; prismic_input::SCRATCH_KEY_COUNT],
         },
     }
 
@@ -881,7 +884,12 @@ mod native {
             lane: lane_event.lane,
             pressed: lane_event.pressed,
             time_ns: chart_ns,
+            lane_changed: lane_event.lane_changed,
+            scratch_held: lane_event.scratch_held,
         });
+        if !lane_event.lane_changed {
+            return;
+        }
         let time_ns = chart_ns + judge_offset_ns;
         let mut emit_judge = |event| emit(PlayEvent::Judge(event));
         let keysound = if lane_event.pressed {
@@ -1125,7 +1133,15 @@ mod native {
                         lane,
                         pressed,
                         time_ns,
+                        lane_changed,
+                        scratch_held,
                     } => {
+                        if lane == Lane::Scratch {
+                            self.skin_state.set_scratch_keys(scratch_held);
+                        }
+                        if !lane_changed {
+                            continue;
+                        }
                         self.skin_state.on_key(lane.index(), pressed, time_ns);
                         if pressed && self.start_held {
                             if lane == Lane::Scratch {

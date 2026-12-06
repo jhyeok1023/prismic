@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use prismic_windows::{RawKeyEvent, RawKeyboard, is_scancode_down};
 
-use crate::mapper::{Key, KeyBinding, LaneEvent, LaneMapper};
+use crate::key::Key;
+use crate::mapper::{KeyBinding, LaneEvent, LaneMapper};
 
 /// Raw Input은 키를 누른 장치와 뗀 장치를 열 때의 상태와 맞출 방법이 없어서, 모든 키보드를 한 장치로 센다.
 const KEYBOARD_SLOT: usize = 0;
@@ -69,7 +70,8 @@ impl RawInputListener {
         let Self { keyboard, mapper } = self;
         keyboard.wait(timeout, &mut |event: RawKeyEvent| {
             let Some(key) = Key::ALL
-                .into_iter()
+                .iter()
+                .copied()
                 .find(|key| key.scancode() == event.scancode)
             else {
                 return;
