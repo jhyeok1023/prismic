@@ -1,10 +1,14 @@
 [workspace]
 members = ["crates/prismic-audio", "crates/prismic-bga", "crates/prismic-bms", "crates/prismic-config", "crates/prismic-gpu", "crates/prismic-input", "crates/prismic-judge", "crates/prismic-launcher", "crates/prismic-library", "crates/prismic-pipewire", "crates/prismic-record", "crates/prismic-render", "crates/prismic-skin", "crates/prismic-text", "crates/prismic-windows"]
 
-[package]
-name = "prismic"
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+
+[package]
+name = "prismic"
+version.workspace = true
+edition.workspace = true
 
 [dependencies]
 prismic-audio = { path = "crates/prismic-audio" }
