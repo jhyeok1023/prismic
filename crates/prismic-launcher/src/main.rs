@@ -383,7 +383,7 @@ impl Launcher {
         Task::none()
     }
 
-    /// 테마를 바꾸면 화면마다 그 테마의 첫 스킨을 고른다. 그 화면의 스킨이 테마에 없으면 비운다.
+    /// 테마를 바꾸면 화면마다 그 테마의 첫 스킨을 고른다. 그 화면의 스킨이 테마에 없으면 그대로 둔다.
     /// 같은 테마를 다시 고르면 빈 화면만 채운다.
     fn select_theme(&mut self, theme: String) {
         let SkinList::Ready(skins) = &self.skins else {
@@ -394,17 +394,21 @@ impl Launcher {
             self.fill_empty_screens();
             return;
         }
-        let firsts: Vec<(Screen, Option<PathBuf>)> = Screen::ALL
+        // 한 화면 스킨만 든 폴더가 있으므로, 테마에 없는 화면은 다른 폴더에서 고른 스킨을 지키려고 건드리지 않는다.
+        let firsts: Vec<(Screen, PathBuf)> = Screen::ALL
             .iter()
-            .map(|&screen| (screen, first_skin_of(skins, &theme, screen)))
+            .filter_map(|&screen| Some((screen, first_skin_of(skins, &theme, screen)?)))
             .collect();
         self.config.skin.theme = Some(theme);
         self.offset_texts.clear();
         for (screen, path) in firsts {
-            *screen_skin_mut(&mut self.config, screen) = ScreenSkin {
-                path,
-                ..ScreenSkin::default()
-            };
+            let current = screen_skin_mut(&mut self.config, screen);
+            if current.path.as_ref() != Some(&path) {
+                *current = ScreenSkin {
+                    path: Some(path),
+                    ..ScreenSkin::default()
+                };
+            }
         }
     }
 
@@ -591,33 +595,25 @@ impl Launcher {
         let mut content = column![labeled(
             self.font,
             tr(language, Text::Theme),
-            pick_list(themes, theme.clone(), Message::ThemeSelected)
+            pick_list(themes, theme, Message::ThemeSelected)
                 .font(self.font)
                 .placeholder(tr(language, Text::SelectTheme))
                 .width(Length::Fill),
         )]
         .spacing(SPACING);
-        let Some(theme) = theme else {
-            return content.into();
-        };
         for screen in Screen::ALL {
             content = content.push(rule::horizontal(1));
-            content = content.push(self.screen_skin_view(skins, &theme, screen));
+            content = content.push(self.screen_skin_view(skins, screen));
         }
         content.into()
     }
 
-    fn screen_skin_view<'a>(
-        &self,
-        skins: &'a [SkinEntry],
-        theme: &str,
-        screen: Screen,
-    ) -> Element<'a, Message> {
+    fn screen_skin_view<'a>(&self, skins: &'a [SkinEntry], screen: Screen) -> Element<'a, Message> {
         let language = self.language();
         let choices: Vec<SkinChoice> = skins
             .iter()
             .enumerate()
-            .filter(|(_, skin)| skin.screen == screen && skin.theme.as_deref() == Some(theme))
+            .filter(|(_, skin)| skin.screen == screen)
             .map(|(index, skin)| SkinChoice::new(index, skin))
             .collect();
         let configured = &screen_skin(&self.config, screen).path;
@@ -630,7 +626,11 @@ impl Launcher {
             .and_then(|index| choices.iter().find(|choice| choice.index == index).cloned());
         let label = i18n::skin_label(language, screen.label(language));
         if choices.is_empty() && selected.is_none() {
-            return labeled(self.font, &label, self.txt(tr(language, Text::NotInTheme)));
+            return labeled(
+                self.font,
+                &label,
+                self.txt(tr(language, Text::NoSkinForScreen)),
+            );
         }
         let mut content = column![labeled(
             self.font,
@@ -1302,11 +1302,14 @@ struct SkinChoice {
 
 impl SkinChoice {
     fn new(index: usize, skin: &SkinEntry) -> Self {
-        let label = if skin.maker.is_empty() {
-            skin.title.clone()
-        } else {
-            format!("{} — {}", skin.title, skin.maker)
+        let mut label = match &skin.theme {
+            Some(folder) => format!("{folder} / {}", skin.title),
+            None => skin.title.clone(),
         };
+        if !skin.maker.is_empty() {
+            label.push_str(" — ");
+            label.push_str(&skin.maker);
+        }
         Self { index, label }
     }
 }

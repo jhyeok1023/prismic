@@ -83,12 +83,13 @@ impl Language {
     ];
 }
 
-/// 테마 하나(`Skins/` 아래 폴더)를 모든 화면에 쓰고, 화면마다 그 테마의 스킨 파일 하나를 고른다.
+/// 화면마다 `Skins/` 아래 아무 폴더의 스킨 파일 하나를 고른다.
 /// 스킨 형식(LR2, 나중에 beatoraja)은 파일 확장자로 구분하므로 이 구조는 형식에 의존하지 않는다.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, from = "RawSkinConfig")]
 pub struct SkinConfig {
-    /// `skins_dir()` 바로 아래 폴더 이름.
+    /// 런처에서 마지막으로 모든 화면에 한 번에 적용한 `skins_dir()` 바로 아래 폴더 이름.
+    /// 화면별 스킨이 이 폴더 밖에 있을 수 있고, 게임은 이 값을 읽지 않는다.
     pub theme: Option<String>,
     pub play: ScreenSkin,
     pub select: ScreenSkin,
