@@ -7,52 +7,66 @@ A BMS player.
 ## Features
 
 - Platforms: Linux, Windows
-  - The Windows build has only been cross-compiled on Linux. Audio, input, and latency have not yet been tested on real Windows.
 - Chart formats: `.bms`, `.bme`, `.bml` (7K SP)
 - Automatic text encoding detection: Shift_JIS, EUC-KR (CP949), UTF-8
 - `#RANDOM`/`#IF`, long notes (`#LNTYPE 1`, `#LNOBJ`), mine notes
-- BGA images and videos (FFmpeg)
+- BGA images and videos
 - Judgment, gauge (NORMAL) and scoring modeled on beatmania IIDX
 - Hi-speed, SUD+, LIFT, judgment and display offsets, autoplay
-- LR2 skins (play, song select, decide, result)
+- LR2 skins (song select, decide, play, result)
 - Song select: folders, option panel, song preview
-- Result screen and play records (SQLite)
-- Low-latency audio output (PipeWire on Linux, WASAPI on Windows) with a custom keysound mixer
-- Launcher (`prismic-launcher`): settings, key config, skin selection, launcher language (Korean, English, Japanese, Simplified Chinese)
+- Play records
+- Low-latency audio output (PipeWire on Linux, WASAPI on Windows)
+- Settings launcher: key config, skin selection, launcher language (Korean, English, Japanese, Simplified Chinese)
 
-## Building locally
+> [!NOTE]
+> The Windows build has only been cross-compiled on Linux. Audio, input, and latency have not yet been tested on real Windows.
 
-You need the [Rust](https://rustup.rs/) toolchain (a recent stable release that supports edition 2024) and the dependencies below.
+## Installation
+
+Download the Linux (`.tar.gz`) or Windows (`.zip`) archive from [Releases](https://github.com/jhyeok1023/prismic/releases) and extract it.
+The Linux archive requires the SDL3, PipeWire, and FFmpeg runtime libraries to be installed on the system.
+
+## Usage
+
+1. Put skins in the `Skins` folder next to the executable.
+2. Run `prismic-launcher` to set your song folders, key config, and skins.
+3. Run `prismic`. It starts at the song select screen.
+
+The settings (`config.toml`) and play records (`records.db`) are stored next to the executable.
+
+### Reporting problems
+
+Attach `Logs/prismic_rCURRENT.log` from next to the executable. For more detail, run with the environment variable `RUST_LOG=debug`.
+
+## Building from source
+
+You need a recent stable [Rust](https://rustup.rs/) toolchain (edition 2024) and the dependencies below.
 
 ### Linux
 
-You need SDL3 (found via `pkg-config`), the PipeWire development headers, the FFmpeg development files, and libclang.
-The PipeWire and FFmpeg bindings are generated with libclang at build time.
+Install SDL3, the PipeWire development headers, the FFmpeg development files, and libclang (for generating bindings).
 
-- Fedora: `sudo dnf install SDL3-devel pipewire-devel clang-devel ffmpeg-devel` (`ffmpeg-devel` is from RPM Fusion)
-- Debian/Ubuntu: `sudo apt install libsdl3-dev libpipewire-0.3-dev libclang-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev`
-- Arch: `sudo pacman -S sdl3 pipewire clang ffmpeg`
+| Distribution | Command |
+|---|---|
+| Fedora | `sudo dnf install SDL3-devel pipewire-devel clang-devel ffmpeg-devel` (`ffmpeg-devel` is from RPM Fusion) |
+| Debian/Ubuntu | `sudo apt install libsdl3-dev libpipewire-0.3-dev libclang-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev` |
+| Arch | `sudo pacman -S sdl3 pipewire clang ffmpeg` |
+
+```sh
+cargo run --release                       # game
+cargo run --release -p prismic-launcher   # settings launcher
+```
 
 ### Windows
 
-- Download an FFmpeg **LGPL shared** build (it ships `include/`, `lib/` and `bin/`), set `FFMPEG_DIR` to its root, and install LLVM (for libclang).
-- After building, copy the `avcodec`, `avformat`, `avutil`, `swscale` and `swresample` DLLs from `bin/` next to `prismic.exe`.
-- To cross-compile from Linux, see `scripts/build-windows.sh` and [docs/adr/0022-windows-wasapi-and-raw-input.md](docs/adr/0022-windows-wasapi-and-raw-input.md).
+1. Download an FFmpeg **LGPL shared** build (it ships `include/`, `lib/` and `bin/`) and set the environment variable `FFMPEG_DIR` to its root.
+2. Install LLVM (libclang).
+3. After building, copy the `avcodec`, `avformat`, `avutil`, `swscale` and `swresample` DLLs from FFmpeg's `bin/` next to `prismic.exe`.
 
-### Build and run
+To cross-compile from Linux, see `scripts/build-windows.sh` and [ADR 0022](docs/adr/0022-windows-wasapi-and-raw-input.md).
 
-```sh
-cargo build --release
-cargo run --release                          # starts at the song select screen
-cargo run --release -p prismic-launcher      # settings launcher
-```
-
-The settings (`config.toml`) and play records (`records.db`) are stored next to the executable, and skins go in the `Skins` folder next to it.
-Set your song folders in the launcher.
-
-If something goes wrong, attach `prismic_rCURRENT.log` from the `Logs` folder next to the executable when you report it. For more detail, run with the environment variable `RUST_LOG=debug`.
-
-During development, check your changes with:
+### Development checks
 
 ```sh
 cargo test --workspace
