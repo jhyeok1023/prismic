@@ -7,6 +7,7 @@ mod decode;
 mod id;
 mod lex;
 mod parse;
+mod pattern;
 mod rng;
 mod timing;
 
@@ -18,6 +19,12 @@ pub use chart::{
     BgaEvent, BgaImageId, BgaLayer, BgmEvent, Chart, ChartMeta, InvisibleNote, KeysoundId, Lane,
     Note, NoteKind, SpeedChange, StopEvent, TimingSegment,
 };
+pub use pattern::{LaneOption, apply_lane_option};
+
+/// 플랫폼 난수로 만든 새 시드. `load_chart_with_seed`·`apply_lane_option`에 넘긴다.
+pub fn fresh_seed() -> u64 {
+    rng::fresh_seed()
+}
 
 #[derive(Debug)]
 pub enum LoadError {

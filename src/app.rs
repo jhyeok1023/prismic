@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use prismic_config::{AudioConfig, Config, ScreenSkin};
 use prismic_gpu::{GpuError, ImageRgba8, TextureSetId, TextureUploader};
 use prismic_record::{BestRecord, BestRecords, RecordStore};
-use prismic_render::{GreenNumber, LaneCover, SpriteList, step_hi_speed};
+use prismic_render::{GreenNumber, LaneCover, SpriteList};
 use prismic_text::{ATLAS_SIZE_PX, TextRenderer};
 use sdl3::keyboard::Keycode;
 
@@ -925,6 +925,10 @@ fn save_play_settings(
     config.play.sudden_white = lane_cover.sudden_white;
     config.play.judge_offset_ms = options.judge_offset_ms;
     config.play.bga = options.bga;
+    options
+        .lane_option
+        .name()
+        .clone_into(&mut config.play.lane_option);
     prismic_config::save(&path, &config)?;
     Ok(())
 }
@@ -1263,18 +1267,14 @@ impl App {
             return true;
         };
         match action {
-            PanelAction::HiSpeed { faster } => {
-                let Some(base_bpm) = select
-                    .chart_entry()
-                    .map(|chart| chart.initial_bpm)
-                    .filter(|bpm| *bpm > 0.0)
-                else {
-                    return true;
+            PanelAction::LaneOption { forward } => {
+                let option = &mut self.play_options.lane_option;
+                *option = if forward {
+                    option.next()
+                } else {
+                    option.previous()
                 };
-                let green_number =
-                    step_hi_speed(self.green_number, base_bpm, self.lane_cover, faster);
-                self.panel_changes_unsaved |= green_number != self.green_number;
-                self.green_number = green_number;
+                self.panel_changes_unsaved = true;
             }
             PanelAction::ToggleBga => {
                 self.play_options.bga = !self.play_options.bga;
@@ -1299,6 +1299,7 @@ impl App {
             lane_cover: self.lane_cover,
             judge_offset_ms: self.play_options.judge_offset_ms,
             bga: self.play_options.bga,
+            lane_option: self.play_options.lane_option,
         }
     }
 

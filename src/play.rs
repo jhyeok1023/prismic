@@ -193,7 +193,7 @@ mod native {
                 bga,
                 keyboard,
             } = loaded;
-            let info = PlayInfo::new(&chart, best);
+            let info = PlayInfo::new(&chart, best).with_lane_option(options.lane_option);
             gpu.ensure_sprite_capacity(crate::skin_budget::sprite_capacity(
                 skin.as_ref(),
                 crate::NOTE_SPRITE_CAPACITY,
@@ -694,7 +694,8 @@ mod native {
                     self.aborted,
                     std::mem::take(&mut self.scene.log),
                 )
-                .with_autoplay(self.scene.autoplay),
+                .with_autoplay(self.scene.autoplay)
+                .with_lane_option(self.scene.info.lane_option()),
             )
         }
 

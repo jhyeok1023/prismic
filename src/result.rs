@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{Datelike, Timelike};
-use prismic_bms::{Chart, NoteKind};
+use prismic_bms::{Chart, LaneOption, NoteKind};
 use prismic_judge::{GrooveGauge, JudgeEvent, Judgment, NotePart, ScoreBoard, judged_note_count};
 use prismic_library::{
     Difficulty, NOTE_TYPE_COUNT, NoteTypeColumn, note_types_per_second, song_length_ns,
@@ -369,6 +369,7 @@ pub(crate) struct PlayResult {
     random_seed: u64,
     aborted: bool,
     autoplay: bool,
+    lane_option: LaneOption,
     lamp: ClearLamp,
     played_at_unix_ms: i64,
     /// 이 플레이를 더하기 전의 최고 기록. 기록이 없으면 `None`이다.
@@ -429,6 +430,7 @@ impl PlayResult {
             random_seed: chart.random_seed,
             aborted,
             autoplay: false,
+            lane_option: LaneOption::Off,
             lamp: ClearLamp::of_play(aborted, gauge_cleared, &counts),
             played_at_unix_ms,
             previous_best: None,
@@ -444,6 +446,11 @@ impl PlayResult {
     /// 오토플레이 결과는 기록하지 않는다.
     pub(crate) fn with_autoplay(mut self, autoplay: bool) -> Self {
         self.autoplay = autoplay;
+        self
+    }
+
+    pub(crate) fn with_lane_option(mut self, lane_option: LaneOption) -> Self {
+        self.lane_option = lane_option;
         self
     }
 
@@ -724,8 +731,9 @@ impl ScreenValues for PlayResult {
             NUMBER_TIMING_STDDEV_AFTERDOT => {
                 return Some(whole_and_hundredths(self.timing?.std_dev_ms).1);
             }
-            // 랜덤·DP 옵션 버튼 그림. 레인 옵션이 없으므로 늘 OFF(0번 칸)다.
-            BUTTON_RANDOM_1P | BUTTON_RANDOM_2P | BUTTON_DPOPTION => return Some(0),
+            BUTTON_RANDOM_1P => return Some(self.lane_option.skin_index()),
+            // 7K SP라 2P 배치·DP 옵션은 늘 OFF(0번 칸)다.
+            BUTTON_RANDOM_2P | BUTTON_DPOPTION => return Some(0),
             _ => return None,
         };
         i32::try_from(value).ok()
@@ -1082,6 +1090,9 @@ mod tests {
         assert_eq!(result.number(property::BUTTON_RANDOM_1P), Some(0));
         let month = result.number(property::NUMBER_CURRENT_MONTH).unwrap();
         assert!((1..=12).contains(&month));
+        let mirrored = result.with_lane_option(LaneOption::Mirror);
+        assert_eq!(mirrored.number(property::BUTTON_RANDOM_1P), Some(1));
+        assert_eq!(mirrored.number(property::BUTTON_RANDOM_2P), Some(0));
 
         let empty = PlayResult::new(
             &chart,

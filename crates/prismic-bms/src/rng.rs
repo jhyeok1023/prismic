@@ -25,6 +25,11 @@ impl SplitMix64 {
     pub(crate) fn next_in_one_to(&mut self, max: u64) -> u64 {
         1 + self.next_u64() % max
     }
+
+    /// 0..bound 중 하나. `bound`는 0이 아니어야 한다. 나머지 연산의 치우침은 bound가 작아서 무시한다.
+    pub(crate) fn next_below(&mut self, bound: usize) -> usize {
+        (self.next_u64() % bound as u64) as usize
+    }
 }
 
 pub(crate) fn fresh_seed() -> u64 {

@@ -33,6 +33,7 @@
 | `#RANDOM`, `#IF` | 지원 |
 | 롱노트(`#LNTYPE 1`, `#LNOBJ`) | 지원 |
 | 지뢰 노트 | 지원 |
+| 배치 옵션 | OFF, RANDOM, R-RANDOM, S-RANDOM, MIRROR(스크래치 고정) |
 | BGA(이미지, 동영상) | 지원 |
 | 텍스트 인코딩 | Shift_JIS 기본, EUC-KR(CP949)과 UTF-8은 자동 감지 |
 

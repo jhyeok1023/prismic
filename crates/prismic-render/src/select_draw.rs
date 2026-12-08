@@ -13,8 +13,8 @@ use prismic_skin::{
 
 use crate::layout::{ImageSize, SpriteList, image_sizes};
 use crate::result_graph::{
-    BpmChartDraw, BpmGraph, GaugeChartDraw, GaugeHistory, ImageIndexDraw, NoteChartDraw,
-    NoteColumn, StretchedImageDraw,
+    BpmChartDraw, BpmGraph, GaugeChartDraw, GaugeHistory, ImageIndexDraw, ImageSetDraw,
+    NoteChartDraw, NoteColumn, StretchedImageDraw,
 };
 use crate::skin_draw::{Animated, DstOffset, Motion, Placement, SliderDraw};
 use crate::skin_parts::{BarGraphDraw, NumberDraw, SystemFont, TextContext, TextDraw, motion_of};
@@ -234,6 +234,7 @@ enum DrawObject {
     GaugeChart(GaugeChartDraw),
     NoteChart(NoteChartDraw),
     ImageIndex(ImageIndexDraw),
+    ImageSet(ImageSetDraw),
     BpmChart(BpmChartDraw),
     Slider(SliderDraw),
     Bars,
@@ -727,6 +728,19 @@ impl SelectRenderer {
                     &sizes,
                 )
                 .map(DrawObject::ImageIndex),
+                SelectObject::ImageSet(set) => {
+                    let elements: Vec<Element> = set
+                        .sources
+                        .iter()
+                        .map(|&source| {
+                            map.element(&Element {
+                                source,
+                                ..set.element.clone()
+                            })
+                        })
+                        .collect();
+                    ImageSetDraw::new(&elements, set.value_id, &sizes).map(DrawObject::ImageSet)
+                }
                 SelectObject::BpmChart(chart) => BpmChartDraw::new(
                     &BpmChart {
                         element: map.element(&chart.element),
@@ -788,6 +802,9 @@ impl SelectRenderer {
                 ),
                 DrawObject::ImageIndex(index) => {
                     index.draw(&clock, now_ns, source.button(index.value_id()), out);
+                }
+                DrawObject::ImageSet(set) => {
+                    set.draw(&clock, now_ns, source.button(set.value_id()), out);
                 }
                 DrawObject::BpmChart(chart) => {
                     chart.draw(&clock, now_ns, source.bpm_graph(), out);

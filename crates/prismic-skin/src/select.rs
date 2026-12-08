@@ -42,6 +42,8 @@ pub const BAR_LAMP_NO_PLAY: usize = 0;
 /// `#SRC_BAR_GRAPH` 1번 열. 0은 램프 분포, 1은 DJ LEVEL(스코어 랭크) 분포다.
 const BAR_GRAPH_KIND_LAMP: i32 = 0;
 const BAR_GRAPH_KIND_RANK: i32 = 1;
+/// `#SRC_IMAGESET`에서 `#IMAGESET` 인덱스가 시작하는 열.
+const IMAGE_SET_FIRST_INDEX_COLUMN: usize = 5;
 /// 스코어 랭크 분포 칸 수. beatoraja `DirectoryBar.ranks`처럼 점수율을 27등분한 0~27이다.
 pub const BAR_RANK_KIND_COUNT: usize = 28;
 
@@ -228,6 +230,19 @@ pub struct ImageIndex {
     pub cells_per_value: u32,
 }
 
+/// `#SRC_IMAGESET`. 값(`value_id`)으로 `#IMAGESET` 소스 하나를 고르는 그림이다. 값이 음수거나 없으면 그리지 않고,
+/// `sources` 수 이상이면 첫 소스를 쓴다. 모든 소스의 `cycle_ms`·`timer`는 `#SRC_IMAGESET` 줄 값이다.
+/// `element.source`는 `sources[0]`이고 DST 키프레임은 `element`에 붙는다.
+/// 해석은 beatoraja `LR2SkinCSVLoader`의 `#SRC_IMAGESET`과 `SkinSourceImage.getImageIndex`를 따른다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/lr2/LR2SkinCSVLoader.java
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageSet {
+    pub element: Element,
+    /// 비어 있지 않다.
+    pub sources: Vec<Source>,
+    pub value_id: i32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectObject {
     Image(Element),
@@ -237,6 +252,7 @@ pub enum SelectObject {
     GaugeChart(GaugeChart),
     NoteChart(NoteChart),
     ImageIndex(ImageIndex),
+    ImageSet(ImageSet),
     BpmChart(BpmChart),
     Slider(Slider),
     /// 곡 바 레이어 자리. 첫 `#DST_BAR_BODY_*` 자리에 하나만 생긴다.
@@ -316,6 +332,8 @@ const SELECT_SYSTEM_IMAGES: [SystemImage; 3] = [
 struct Assembler<'a> {
     resolver: &'a PathResolver<'a>,
     images: ImageTable,
+    /// `#IMAGESET` 줄의 소스. `#SRC_IMAGESET`이 인덱스로 가리킨다.
+    image_sets: Vec<Source>,
     system_images: SystemImages,
     fonts: Vec<Option<crate::lr2font::LoadedFont>>,
     objects: Vec<SelectObject>,
@@ -337,6 +355,7 @@ pub(crate) fn assemble(
     let mut assembler = Assembler {
         resolver,
         images: ImageTable::new(true),
+        image_sets: Vec::new(),
         system_images: SystemImages::default(),
         fonts: Vec::new(),
         objects: Vec::new(),
@@ -396,6 +415,8 @@ impl Assembler<'_> {
             "SRC_SLIDER" => self.add_slider(line, false),
             "SRC_SLIDER_REFNUMBER" => self.add_slider(line, true),
             "SRC_BUTTON" => self.add_image_index(line),
+            "IMAGESET" => self.add_image_set_source(line),
+            "SRC_IMAGESET" => self.add_image_set(line),
             "STRETCH" => self.stretch = StretchType::from_lr2(line.int(1)),
             "DST_IMAGE" | "DST_NUMBER" | "DST_TEXT" | "DST_BARGRAPH" | "DST_GAUGECHART_1P"
             | "DST_NOTECHART_1P" | "DST_NOTECHART" | "DST_BPMCHART" | "DST_SLIDER"
@@ -558,6 +579,51 @@ impl Assembler<'_> {
         }
     }
 
+    /// 읽지 못한 소스는 목록에 넣지 않는다. beatoraja와 같게 뒤 `#IMAGESET`의 인덱스가 하나씩 당겨진다.
+    fn add_image_set_source(&mut self, line: &Line) {
+        if let Some(source) = self.source(line) {
+            self.image_sets.push(source);
+        }
+    }
+
+    /// `#SRC_IMAGESET,cycle,timer,value_id,count,index…`.
+    fn add_image_set(&mut self, line: &Line) {
+        self.current = None;
+        let count = usize::try_from(line.int(4)).unwrap_or(0);
+        let mut sources = Vec::with_capacity(count);
+        for column in IMAGE_SET_FIRST_INDEX_COLUMN..IMAGE_SET_FIRST_INDEX_COLUMN + count {
+            let Some(&source) = usize::try_from(line.int(column))
+                .ok()
+                .and_then(|index| self.image_sets.get(index))
+            else {
+                log::warn!(
+                    "{}:{}: #SRC_IMAGESET column {column} is not a defined #IMAGESET; dropping it",
+                    line.file.display(),
+                    line.line_number,
+                );
+                return;
+            };
+            sources.push(Source {
+                cycle_ms: line.int(1),
+                timer: line.int(2),
+                ops: [0; 3],
+                ..source
+            });
+        }
+        let Some(&first) = sources.first() else {
+            self.unsupported.mark("#SRC_IMAGESET without sources");
+            return;
+        };
+        self.push_object(SelectObject::ImageSet(ImageSet {
+            element: Element {
+                source: first,
+                ..Element::default()
+            },
+            sources,
+            value_id: line.int(3),
+        }));
+    }
+
     fn add_keyframe(&mut self, line: &Line) {
         let Some(index) = self.current else {
             return;
@@ -568,6 +634,12 @@ impl Assembler<'_> {
             ("DST_IMAGE", SelectObject::Image(element)) => {
                 // beatoraja도 `#DST_IMAGE`에서만 `#STRETCH`를 붙인다.
                 element.stretch = stretch;
+                (&mut element.keyframes, &mut element.offset_ids)
+            }
+            ("DST_IMAGE", SelectObject::ImageSet(ImageSet { element, .. })) => {
+                if stretch != StretchType::Stretch {
+                    self.unsupported.mark("#STRETCH on #SRC_IMAGESET");
+                }
                 (&mut element.keyframes, &mut element.offset_ids)
             }
             ("DST_NUMBER", SelectObject::Number(NumberElement { element, .. }))
@@ -791,6 +863,10 @@ impl Assembler<'_> {
                 SelectObject::ImageIndex(mut index) => {
                     index.element = finalize_element(index.element, ops)?;
                     Some(SelectObject::ImageIndex(index))
+                }
+                SelectObject::ImageSet(mut set) => {
+                    set.element = finalize_element(set.element, ops)?;
+                    Some(SelectObject::ImageSet(set))
                 }
                 SelectObject::BpmChart(mut chart) => {
                     chart.element = finalize_chart(chart.element, ops)?;

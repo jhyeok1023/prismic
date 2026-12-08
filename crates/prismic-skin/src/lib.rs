@@ -37,9 +37,9 @@ pub use select::{
     BAR_TITLE_KIND_COUNT, BAR_TITLE_NORMAL, BAR_TITLE_SONG, BPM_CHART_COLOR_COUNT,
     BPM_CHART_COLOR_MAIN, BPM_CHART_COLOR_MAX, BPM_CHART_COLOR_MIN, BPM_CHART_COLOR_OTHER,
     BPM_CHART_COLOR_STOP, BPM_CHART_COLOR_TRANSITION, BarGraph, BarGraphDirection, BarGraphKind,
-    BarSkin, BarSlot, BpmChart, GaugeChart, ImageIndex, NoteChart, NoteChartKind, NumberElement,
-    NumberPadding, SelectObject, SelectSkin, SystemImage, SystemImageSlot, TextAlign, TextElement,
-    Track,
+    BarSkin, BarSlot, BpmChart, GaugeChart, ImageIndex, ImageSet, NoteChart, NoteChartKind,
+    NumberElement, NumberPadding, SelectObject, SelectSkin, SystemImage, SystemImageSlot,
+    TextAlign, TextElement, Track,
 };
 
 /// LR2 `#INFORMATION`에서 7K 플레이 스킨을 뜻하는 종류 번호(`SkinHeader::skin_type`).

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use prismic_bms::{Chart, SpeedChange};
+use prismic_bms::{Chart, LaneOption, SpeedChange};
 use prismic_judge::{Judgment, ScoreBoard, judged_note_count};
 use prismic_library::ChartDetails;
 use prismic_record::BestRecord;
@@ -60,6 +60,7 @@ pub(crate) struct PlayInfo {
     speed_changes: Vec<SpeedChange>,
     /// 이 플레이 전 최고 기록.
     best: Option<BestRecord>,
+    lane_option: LaneOption,
 }
 
 impl PlayInfo {
@@ -88,11 +89,21 @@ impl PlayInfo {
             main_bpm: details.main_bpm,
             speed_changes: details.speed_changes,
             best,
+            lane_option: LaneOption::Off,
         }
     }
 
     pub(crate) fn song_length_ns(&self) -> i64 {
         self.song_length_ns
+    }
+
+    pub(crate) fn with_lane_option(mut self, lane_option: LaneOption) -> Self {
+        self.lane_option = lane_option;
+        self
+    }
+
+    pub(crate) fn lane_option(&self) -> LaneOption {
+        self.lane_option
     }
 
     /// 플레이 스킨 글자(`text`가 내는 문자열)에 나오는 문자. 이 곡의 글자는 플레이 중에 바뀌지 않으므로
@@ -260,6 +271,7 @@ impl PlaySource for PlayView<'_> {
     fn button(&self, id: i32) -> Option<i32> {
         match id {
             BUTTON_HSFIX => Some(HSFIX_START_BPM),
+            BUTTON_RANDOM_1P => Some(self.info.lane_option.skin_index()),
             _ => self.number(id),
         }
     }

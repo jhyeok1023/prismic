@@ -2104,7 +2104,7 @@ fn lane_cover_ops_follow_start_and_cover_state() {
 
 mod result_graphs {
     use prismic_skin::{
-        BarSkin, Element, GaugeChart, ImageIndex, NoteChart, NoteChartKind, SelectObject,
+        BarSkin, Element, GaugeChart, ImageIndex, ImageSet, NoteChart, NoteChartKind, SelectObject,
         SelectSkin, StretchType,
     };
 
@@ -2390,6 +2390,38 @@ mod result_graphs {
 
         assert!(draw(vec![lamp(0, 10, 1)], &number(None), 10).is_empty());
         assert!(draw(vec![lamp(100, 10, 2)], &number(Some(5)), 10).is_empty());
+    }
+
+    fn image_set() -> SelectObject {
+        let upper = Source {
+            w: 20,
+            h: 50,
+            ..source(0)
+        };
+        let lower = Source { y: 50, ..upper };
+        SelectObject::ImageSet(ImageSet {
+            element: Element {
+                source: upper,
+                keyframes: vec![at(5, 5, 20, 10)],
+                ..Element::default()
+            },
+            sources: vec![upper, lower],
+            value_id: 42,
+        })
+    }
+
+    #[test]
+    fn image_set_picks_the_value_set_and_falls_back_to_the_first() {
+        let number = |number| Values { number, ..empty() };
+        let top_v = |value| {
+            let sprites = draw(vec![image_set()], &number(value), 10);
+            sprites.first().map(|sprite| sprite.uv[1])
+        };
+        assert_eq!(top_v(Some(0)), Some(0.0));
+        assert_eq!(top_v(Some(1)), Some(0.5));
+        assert_eq!(top_v(Some(2)), Some(0.0), "세트 수 이상이면 첫 세트");
+        assert_eq!(top_v(Some(-1)), None);
+        assert_eq!(top_v(None), None);
     }
 
     #[test]

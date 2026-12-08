@@ -768,9 +768,9 @@ pub(crate) enum PanelKey {
 /// 패널이 열린 동안 건반으로 바꾸는 값.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PanelAction {
-    /// 플레이 중 START+건반과 같은 하이스피드 변경(ADR 0012).
-    HiSpeed {
-        faster: bool,
+    /// 참이면 `LaneOption::next`, 거짓이면 `previous`.
+    LaneOption {
+        forward: bool,
     },
     ToggleBga,
     JudgeOffset {
@@ -798,16 +798,13 @@ impl OptionPanel {
         }
     }
 
-    /// 패널 1은 검은 건반이 HS +0.25, 흰 건반이 −0.25다. 패널 3은 1번 건반이 BGA 켬/끔, 3번·5번 건반이 판정 오프셋
-    /// −1ms·+1ms다(사용자 결정). 패널 2에 붙인 기능은 없다.
+    /// 패널 1은 IIDX 옵션 화면처럼 SW1(흰 건반)이 배치 옵션을 아래(다음)로, SW2(검은 건반)가 위(이전)로 옮긴다.
+    /// https://p.eagate.573.jp/game/2dx/31/howto/play/option.html
+    /// 패널 3은 1번 건반이 BGA 켬/끔, 3번·5번 건반이 판정 오프셋 −1ms·+1ms다(사용자 결정). 패널 2에 붙인 기능은 없다.
     pub(crate) fn action(self, lane: Lane) -> Option<PanelAction> {
         match (self.panel(), lane) {
-            (1, Lane::Key2 | Lane::Key4 | Lane::Key6) => {
-                Some(PanelAction::HiSpeed { faster: true })
-            }
-            (1, Lane::Key1 | Lane::Key3 | Lane::Key5 | Lane::Key7) => {
-                Some(PanelAction::HiSpeed { faster: false })
-            }
+            (1, Lane::Key1) => Some(PanelAction::LaneOption { forward: true }),
+            (1, Lane::Key2) => Some(PanelAction::LaneOption { forward: false }),
             (3, Lane::Key1) => Some(PanelAction::ToggleBga),
             (3, Lane::Key3) => Some(PanelAction::JudgeOffset {
                 step_ms: -JUDGE_OFFSET_STEP_MS,
@@ -1069,13 +1066,15 @@ mod tests {
         panel.set_held(PanelKey::Start, true);
         assert_eq!(panel.panel(), 1);
         assert_eq!(
-            panel.action(Lane::Key2),
-            Some(PanelAction::HiSpeed { faster: true })
+            panel.action(Lane::Key1),
+            Some(PanelAction::LaneOption { forward: true })
         );
         assert_eq!(
-            panel.action(Lane::Key7),
-            Some(PanelAction::HiSpeed { faster: false })
+            panel.action(Lane::Key2),
+            Some(PanelAction::LaneOption { forward: false })
         );
+        assert_eq!(panel.action(Lane::Key3), None);
+        assert_eq!(panel.action(Lane::Key7), None);
         assert_eq!(panel.action(Lane::Scratch), None);
         panel.set_held(PanelKey::Select, true);
         assert_eq!(panel.panel(), 3);
