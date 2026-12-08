@@ -485,12 +485,21 @@ impl Select {
         }
     }
 
-    /// 텍스트 화면 목록의 바 하나: (제목, 아티스트).
+    /// 텍스트 화면 목록의 바 하나: (제목, 아티스트). 곡 바면 그 바가 보여주는 차트의 값이다.
     fn bar_text(&self, index: usize) -> (&str, Option<&str>) {
         match self.open {
             Some(_) => {
-                let song = &self.songs[self.entries[index].song];
-                (&song.title, song.artist.as_deref())
+                let entry = &self.entries[index];
+                let song = &self.songs[entry.song];
+                let chart = if index == self.cursor {
+                    self.chart
+                } else {
+                    select_skin::preferred_chart(song, &entry.charts, self.preferred)
+                };
+                match song.charts.get(chart) {
+                    Some(chart) => (&chart.title, chart.artist.as_deref()),
+                    None => (&song.title, song.artist.as_deref()),
+                }
             }
             None => (&self.folders[index].title, None),
         }
