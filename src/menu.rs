@@ -159,8 +159,8 @@ fn progress_label(path: &Path) -> String {
 
 pub(crate) struct Select {
     pub songs: Vec<Song>,
-    /// 곡마다 들어 있는 설정 루트(`config.bms.folders`)의 인덱스.
-    song_roots: Vec<Option<usize>>,
+    /// 곡마다 들어 있는 디스크 폴더(`song_folder::disk_folders`)의 인덱스.
+    song_disk_folders: Vec<Option<usize>>,
     folders: Vec<Folder>,
     /// 열린 폴더(`folders` 인덱스). `None`이면 최상위라 바는 `folders`다.
     open: Option<usize>,
@@ -241,11 +241,11 @@ pub(crate) type SelectPosition = (Option<usize>, usize, usize);
 impl Select {
     /// `roots`는 `config.bms.folders`다. 처음에는 최상위 첫 폴더 바를 고른다.
     pub(crate) fn new(songs: Vec<Song>, roots: &[PathBuf], best_records: &BestRecords) -> Self {
-        let song_roots = song_folder::song_roots(&songs, roots);
-        let folders = song_folder::build_folders(&songs, &song_roots, roots);
+        let (disk_folders, song_disk_folders) = song_folder::disk_folders(&songs, roots);
+        let folders = song_folder::build_folders(&songs, &disk_folders);
         let mut select = Self {
             songs,
-            song_roots,
+            song_disk_folders,
             folders,
             open: None,
             entries: Vec::new(),
@@ -416,7 +416,7 @@ impl Select {
         song_folder::write_entries(
             kind,
             &self.songs,
-            &self.song_roots,
+            &self.song_disk_folders,
             best_records,
             &mut self.entries,
         );
@@ -448,7 +448,7 @@ impl Select {
         song_folder::refresh_lamp_counts(
             &mut self.folders,
             &self.songs,
-            &self.song_roots,
+            &self.song_disk_folders,
             best_records,
         );
         let Some(open) = self.open else {
@@ -463,7 +463,7 @@ impl Select {
         song_folder::write_entries(
             kind,
             &self.songs,
-            &self.song_roots,
+            &self.song_disk_folders,
             best_records,
             &mut self.entries,
         );

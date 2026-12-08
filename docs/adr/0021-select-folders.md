@@ -22,6 +22,7 @@
 
 - **구성.** 최상위 바는 모두 폴더 바다(`src/song_folder.rs`). 순서:
   1. 디스크 루트: `config.bms.folders` 순서, 곡이 있는 루트만. 제목은 디렉터리 이름. 곡은 가장 깊은 루트에 속한다(`prismic_library::root_index`).
+     루트 바로 아래 팩 폴더를 바로 나누도록 ADR 0032에서 바꿨다.
   2. `ALL SONGS`
   3. `LEVEL n`: 차트가 있는 `#PLAYLEVEL`만 오름차순. `#PLAYLEVEL`이 없는 차트는 레벨 폴더에 넣지 않는다.
   4. 램프 폴더 `FULL COMBO`, `CLEAR`, `FAILED`, `NO PLAY`. IIDX 30 선곡 화면처럼 높은 램프부터 놓는다. 비어 있어도 바는 보인다.

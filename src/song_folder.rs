@@ -19,8 +19,8 @@ const LAMP_FOLDER_ORDER: [ClearLamp; 4] = [
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FolderKind {
-    /// `config.bms.folders`의 인덱스.
-    Root(usize),
+    /// `disk_folders`가 돌려준 디스크 폴더 목록의 인덱스.
+    Disk(usize),
     AllSongs,
     Level(u8),
     Lamp(ClearLamp),
@@ -65,25 +65,53 @@ pub(crate) struct FolderEntry {
     pub charts: Vec<usize>,
 }
 
-/// 곡마다 그 곡이 들어 있는 설정 루트의 인덱스.
-pub(crate) fn song_roots(songs: &[Song], roots: &[PathBuf]) -> Vec<Option<usize>> {
-    songs
+/// 디스크 폴더 바의 경로 목록과 곡마다 그 목록의 인덱스(ADR 0032).
+/// 곡 폴더가 설정 루트 자신이거나 루트 바로 아래면 디스크 폴더는 그 루트이고,
+/// 더 깊으면 루트 바로 아래 디렉터리(팩)다. 목록은 `roots` 순서이고, 루트마다 루트 자신 다음에 팩이 경로순이다.
+/// 곡이 없는 디스크 폴더는 목록에 없다.
+pub(crate) fn disk_folders(
+    songs: &[Song],
+    roots: &[PathBuf],
+) -> (Vec<PathBuf>, Vec<Option<usize>>) {
+    let song_folders: Vec<Option<(usize, PathBuf)>> = songs
         .iter()
-        .map(|song| prismic_library::root_index(&song.folder, roots))
-        .collect()
+        .map(|song| {
+            let root = prismic_library::root_index(&song.folder, roots)?;
+            Some((root, disk_folder_of(&song.folder, &roots[root])))
+        })
+        .collect();
+    let mut folders: Vec<(usize, PathBuf)> = song_folders.iter().flatten().cloned().collect();
+    folders.sort();
+    folders.dedup();
+    let song_indices = song_folders
+        .iter()
+        .map(|folder| {
+            let folder = folder.as_ref()?;
+            folders.binary_search(folder).ok()
+        })
+        .collect();
+    let paths = folders.into_iter().map(|(_, path)| path).collect();
+    (paths, song_indices)
 }
 
-/// 최상위 폴더 바 목록. 램프 수는 비어 있으므로 `refresh_lamp_counts`로 채운다.
-pub(crate) fn build_folders(
-    songs: &[Song],
-    song_roots: &[Option<usize>],
-    roots: &[PathBuf],
-) -> Vec<Folder> {
-    let mut folders: Vec<Folder> = roots
+fn disk_folder_of(song_folder: &Path, root: &Path) -> PathBuf {
+    let Ok(relative) = song_folder.strip_prefix(root) else {
+        return root.to_path_buf();
+    };
+    let mut components = relative.components();
+    match (components.next(), components.next()) {
+        (Some(pack), Some(_)) => root.join(pack),
+        _ => root.to_path_buf(),
+    }
+}
+
+/// 최상위 폴더 바 목록. `disk_folders`는 `disk_folders`가 돌려준 경로다.
+/// 램프 수는 비어 있으므로 `refresh_lamp_counts`로 채운다.
+pub(crate) fn build_folders(songs: &[Song], disk_folders: &[PathBuf]) -> Vec<Folder> {
+    let mut folders: Vec<Folder> = disk_folders
         .iter()
         .enumerate()
-        .filter(|(index, _)| song_roots.contains(&Some(*index)))
-        .map(|(index, root)| Folder::new(FolderKind::Root(index), root_title(root)))
+        .map(|(index, path)| Folder::new(FolderKind::Disk(index), folder_title(path)))
         .collect();
     folders.push(Folder::new(FolderKind::AllSongs, "ALL SONGS".to_owned()));
     let mut levels: Vec<u8> = songs
@@ -105,10 +133,10 @@ pub(crate) fn build_folders(
     folders
 }
 
-fn root_title(root: &Path) -> String {
-    root.file_name()
+fn folder_title(path: &Path) -> String {
+    path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| root.display().to_string())
+        .unwrap_or_else(|| path.display().to_string())
 }
 
 fn lamp_title(lamp: ClearLamp) -> &'static str {
@@ -141,25 +169,28 @@ fn chart_lamp(song: &Song, chart: usize, best_records: &BestRecords) -> ClearLam
 fn contains_chart(
     kind: FolderKind,
     songs: &[Song],
-    song_roots: &[Option<usize>],
+    song_disk_folders: &[Option<usize>],
     best_records: &BestRecords,
     song: usize,
     chart: usize,
 ) -> bool {
-    folder_contains(kind, song_roots[song], &songs[song].charts[chart], || {
-        chart_lamp(&songs[song], chart, best_records)
-    })
+    folder_contains(
+        kind,
+        song_disk_folders[song],
+        &songs[song].charts[chart],
+        || chart_lamp(&songs[song], chart, best_records),
+    )
 }
 
 /// `lamp`는 램프 폴더일 때만 부른다(기록 조회를 피하려고).
 fn folder_contains(
     kind: FolderKind,
-    song_root: Option<usize>,
+    song_disk_folder: Option<usize>,
     chart: &ChartEntry,
     lamp: impl FnOnce() -> ClearLamp,
 ) -> bool {
     match kind {
-        FolderKind::Root(root) => song_root == Some(root),
+        FolderKind::Disk(folder) => song_disk_folder == Some(folder),
         FolderKind::AllSongs => true,
         FolderKind::Level(level) => chart.play_level == Some(level),
         FolderKind::Lamp(folder_lamp) => lamp() == folder_lamp,
@@ -170,7 +201,7 @@ fn folder_contains(
 pub(crate) fn write_entries(
     kind: FolderKind,
     songs: &[Song],
-    song_roots: &[Option<usize>],
+    song_disk_folders: &[Option<usize>],
     best_records: &BestRecords,
     out: &mut Vec<FolderEntry>,
 ) {
@@ -178,7 +209,14 @@ pub(crate) fn write_entries(
     for (song_index, song) in songs.iter().enumerate() {
         let charts: Vec<usize> = (0..song.charts.len())
             .filter(|&chart| {
-                contains_chart(kind, songs, song_roots, best_records, song_index, chart)
+                contains_chart(
+                    kind,
+                    songs,
+                    song_disk_folders,
+                    best_records,
+                    song_index,
+                    chart,
+                )
             })
             .collect();
         if !charts.is_empty() {
@@ -196,21 +234,21 @@ pub(crate) fn write_entries(
 pub(crate) fn refresh_lamp_counts(
     folders: &mut [Folder],
     songs: &[Song],
-    song_roots: &[Option<usize>],
+    song_disk_folders: &[Option<usize>],
     best_records: &BestRecords,
 ) {
     for folder in folders.iter_mut() {
         folder.lamp_counts = [0; BAR_LAMP_KIND_COUNT];
         folder.rank_counts = [0; BAR_RANK_KIND_COUNT];
     }
-    for (song, root) in songs.iter().zip(song_roots) {
+    for (song, disk_folder) in songs.iter().zip(song_disk_folders) {
         for chart in &song.charts {
             let best = best_records.get(&chart.sha256);
             let lamp = best.map_or(ClearLamp::NoPlay, |best| best.lamp);
             let lamp_cell = bar_lamp(lamp);
             let rank = rank_cell(best);
             for folder in folders.iter_mut() {
-                if folder_contains(folder.kind, *root, chart, || lamp) {
+                if folder_contains(folder.kind, *disk_folder, chart, || lamp) {
                     folder.lamp_counts[lamp_cell] += 1;
                     folder.rank_counts[rank] += 1;
                 }
@@ -281,10 +319,10 @@ mod tests {
     }
 
     #[test]
-    fn folders_are_roots_with_songs_then_all_songs_levels_and_lamps() {
+    fn folders_are_disk_folders_with_songs_then_all_songs_levels_and_lamps() {
         let (songs, roots) = library();
-        let song_roots = song_roots(&songs, &roots);
-        let titles: Vec<String> = build_folders(&songs, &song_roots, &roots)
+        let (disk_folders, _) = disk_folders(&songs, &roots);
+        let titles: Vec<String> = build_folders(&songs, &disk_folders)
             .into_iter()
             .map(|folder| folder.title)
             .collect();
@@ -307,18 +345,18 @@ mod tests {
     #[test]
     fn entries_keep_only_matching_charts() {
         let (songs, roots) = library();
-        let song_roots = song_roots(&songs, &roots);
+        let (_, song_disk_folders) = disk_folders(&songs, &roots);
         let mut records = BestRecords::new();
         records.insert([2; 32], best(ClearLamp::Clear));
         let mut entries = Vec::new();
         let mut entries_of = |kind| {
-            write_entries(kind, &songs, &song_roots, &records, &mut entries);
+            write_entries(kind, &songs, &song_disk_folders, &records, &mut entries);
             entries
                 .iter()
                 .map(|entry| (entry.song, entry.charts.clone()))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(entries_of(FolderKind::Root(0)), [(1, vec![0, 1])]);
+        assert_eq!(entries_of(FolderKind::Disk(0)), [(1, vec![0, 1])]);
         assert_eq!(
             entries_of(FolderKind::Level(7)),
             [(0, vec![0]), (1, vec![0])]
@@ -350,11 +388,11 @@ mod tests {
         assert_eq!(rank_cell(Some(&scored(300, 100))), 27);
 
         let (songs, roots) = library();
-        let song_roots = song_roots(&songs, &roots);
-        let mut folders = build_folders(&songs, &song_roots, &roots);
+        let (disk_folders, song_disk_folders) = disk_folders(&songs, &roots);
+        let mut folders = build_folders(&songs, &disk_folders);
         let mut records = BestRecords::new();
         records.insert([1; 32], scored(200, 100));
-        refresh_lamp_counts(&mut folders, &songs, &song_roots, &records);
+        refresh_lamp_counts(&mut folders, &songs, &song_disk_folders, &records);
         let all = &folders[2];
         assert_eq!(all.rank_counts[27], 1);
         assert_eq!(
@@ -366,22 +404,60 @@ mod tests {
     #[test]
     fn lamp_counts_count_each_chart_and_folder_lamp_is_the_lowest() {
         let (songs, roots) = library();
-        let song_roots = song_roots(&songs, &roots);
-        let mut folders = build_folders(&songs, &song_roots, &roots);
+        let (disk_folders, song_disk_folders) = disk_folders(&songs, &roots);
+        let mut folders = build_folders(&songs, &disk_folders);
         let mut records = BestRecords::new();
         records.insert([1; 32], best(ClearLamp::FullCombo));
         records.insert([2; 32], best(ClearLamp::Clear));
-        refresh_lamp_counts(&mut folders, &songs, &song_roots, &records);
-        let root_b = &folders[1];
-        assert_eq!(root_b.lamp_counts[3], 1);
-        assert_eq!(root_b.lamp_counts[6], 1);
-        assert_eq!(root_b.lamp_counts.iter().sum::<u32>(), 2);
-        assert_eq!(root_b.lamp(), 3);
+        refresh_lamp_counts(&mut folders, &songs, &song_disk_folders, &records);
+        let folder_b = &folders[1];
+        assert_eq!(folder_b.lamp_counts[3], 1);
+        assert_eq!(folder_b.lamp_counts[6], 1);
+        assert_eq!(folder_b.lamp_counts.iter().sum::<u32>(), 2);
+        assert_eq!(folder_b.lamp(), 3);
         let all = &folders[2];
         assert_eq!(all.lamp_counts[BAR_LAMP_NO_PLAY], 2);
         assert_eq!(all.lamp(), BAR_LAMP_NO_PLAY);
         let full_combo = &folders[5];
         assert_eq!(full_combo.lamp_counts.iter().sum::<u32>(), 1);
         assert_eq!(full_combo.lamp(), 6);
+    }
+
+    fn disk_folder_paths(folders: &[&str], roots: &[&str]) -> (Vec<PathBuf>, Vec<Option<usize>>) {
+        let songs: Vec<Song> = folders
+            .iter()
+            .enumerate()
+            .map(|(id, folder)| song(folder, vec![chart(None, id as u8)]))
+            .collect();
+        let roots: Vec<PathBuf> = roots.iter().map(PathBuf::from).collect();
+        disk_folders(&songs, &roots)
+    }
+
+    #[test]
+    fn packs_below_a_root_become_disk_folders() {
+        let (paths, indices) =
+            disk_folder_paths(&["/bms/p2/s", "/bms/p1/s", "/bms/p1/deep/s"], &["/bms"]);
+        assert_eq!(paths, [PathBuf::from("/bms/p1"), PathBuf::from("/bms/p2")]);
+        assert_eq!(indices, [Some(1), Some(0), Some(0)]);
+    }
+
+    #[test]
+    fn songs_right_below_a_root_stay_in_the_root_folder() {
+        let (paths, indices) = disk_folder_paths(&["/bms/p/s", "/bms/s", "/bms"], &["/bms"]);
+        assert_eq!(paths, [PathBuf::from("/bms"), PathBuf::from("/bms/p")]);
+        assert_eq!(indices, [Some(1), Some(0), Some(0)]);
+    }
+
+    #[test]
+    fn nested_roots_keep_root_order_and_unrooted_songs_have_no_folder() {
+        let (paths, indices) = disk_folder_paths(
+            &["/bms/new/p/s", "/bms/old/s", "/other/s"],
+            &["/bms/new", "/bms"],
+        );
+        assert_eq!(
+            paths,
+            [PathBuf::from("/bms/new/p"), PathBuf::from("/bms/old")]
+        );
+        assert_eq!(indices, [Some(0), Some(1), None]);
     }
 }
