@@ -4,9 +4,9 @@
 use prismic_bms::SpeedChange;
 use prismic_skin::{
     BPM_CHART_COLOR_COUNT, BPM_CHART_COLOR_MAIN, BPM_CHART_COLOR_MAX, BPM_CHART_COLOR_MIN,
-    BPM_CHART_COLOR_OTHER, BPM_CHART_COLOR_STOP, BPM_CHART_COLOR_TRANSITION, BpmChart, GaugeChart,
-    ImageIndex, NoteChart, NoteChartKind, StretchType, TIMING_COLOR_CENTER, TIMING_COLOR_COUNT,
-    TIMING_COLOR_LINE, TIMING_COLOR_PGREAT, TimingChart,
+    BPM_CHART_COLOR_OTHER, BPM_CHART_COLOR_STOP, BPM_CHART_COLOR_TRANSITION, BpmChart, Element,
+    GaugeChart, ImageIndex, NoteChart, NoteChartKind, StretchType, TIMING_COLOR_CENTER,
+    TIMING_COLOR_COUNT, TIMING_COLOR_LINE, TIMING_COLOR_PGREAT, TimingChart,
 };
 
 use crate::layout::{ImageSize, SpriteInstance, SpriteList};
@@ -464,6 +464,56 @@ impl ImageIndexDraw {
             return;
         };
         self.animated.push(&placement, placement.rect_px, cell, out);
+    }
+}
+
+/// `#SRC_IMAGESET`. 소스마다 그림을 하나씩 만들어 두고 값으로 고른다.
+#[derive(Debug, Clone)]
+pub(crate) struct ImageSetDraw {
+    sets: Vec<Animated>,
+    value_id: i32,
+}
+
+impl ImageSetDraw {
+    /// `elements`는 `ImageSet::sources` 순서로 소스만 다른 요소들이다. 하나라도 그릴 수 없으면 `None`이다
+    /// (값마다 다른 세트를 그리므로 일부만 남기면 칸이 어긋난다).
+    pub(crate) fn new(elements: &[Element], value_id: i32, sizes: &[ImageSize]) -> Option<Self> {
+        let sets = elements
+            .iter()
+            .map(|element| Animated::new(element, sizes))
+            .collect::<Option<Vec<_>>>()?;
+        if sets.is_empty() {
+            return None;
+        }
+        Some(Self { sets, value_id })
+    }
+
+    pub(crate) fn value_id(&self) -> i32 {
+        self.value_id
+    }
+
+    /// beatoraja `SkinSourceImage.getImageIndex`처럼 값이 없거나 음수면 그리지 않고, 세트 수 이상이면 첫 세트를 쓴다.
+    /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinSourceImage.java
+    pub(crate) fn draw(
+        &self,
+        clock: &dyn SkinClock,
+        now_ns: i64,
+        value: Option<i32>,
+        out: &mut SpriteList,
+    ) {
+        let Some(set) = self.set_for(value) else {
+            return;
+        };
+        let Some(placement) = set.place(clock, now_ns) else {
+            return;
+        };
+        let cell = set.source_frame(clock, now_ns, set.sprite.cell_count());
+        set.push(&placement, placement.rect_px, cell, out);
+    }
+
+    fn set_for(&self, value: Option<i32>) -> Option<&Animated> {
+        let index = usize::try_from(value?).ok()?;
+        self.sets.get(index).or(self.sets.first())
     }
 }
 

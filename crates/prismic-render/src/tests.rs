@@ -1234,11 +1234,19 @@ mod select {
     }
 
     fn draw_bar_graph(direction: BarGraphDirection, rate: f32) -> Vec<SpriteInstance> {
+        draw_bar_graph_with_height(direction, 10, rate)
+    }
+
+    fn draw_bar_graph_with_height(
+        direction: BarGraphDirection,
+        height_px: i32,
+        rate: f32,
+    ) -> Vec<SpriteInstance> {
         let mut skin = select_skin();
         skin.objects = vec![SelectObject::BarGraph(BarGraph {
             element: Element {
                 source: source(0),
-                keyframes: vec![at(0, 10, 20, 40, 10)],
+                keyframes: vec![at(0, 10, 20, 40, height_px)],
                 draw_ops: Vec::new(),
                 ..Element::default()
             },
@@ -1270,6 +1278,11 @@ mod select {
         let down = draw_bar_graph(BarGraphDirection::Down, 0.5);
         assert_eq!(down[0].dst_px, [10.0, 20.0, 40.0, 5.0]);
         assert_eq!(down[0].uv, [0.0, 0.1, 0.2, 0.05]);
+
+        // 높이가 음수면 DST y에서 위로 자라고 SRC 아래쪽 절반이 바로 선다(LITONE5 스코어 그래프).
+        let up = draw_bar_graph_with_height(BarGraphDirection::Down, -10, 0.5);
+        assert_eq!(up[0].dst_px, [10.0, 15.0, 40.0, 5.0]);
+        assert_eq!(up[0].uv, [0.0, 0.05, 0.2, 0.1]);
 
         assert!(draw_bar_graph(BarGraphDirection::Right, 0.0).is_empty());
         assert_eq!(
@@ -2104,7 +2117,7 @@ fn lane_cover_ops_follow_start_and_cover_state() {
 
 mod result_graphs {
     use prismic_skin::{
-        BarSkin, Element, GaugeChart, ImageIndex, NoteChart, NoteChartKind, SelectObject,
+        BarSkin, Element, GaugeChart, ImageIndex, ImageSet, NoteChart, NoteChartKind, SelectObject,
         SelectSkin, StretchType,
     };
 
@@ -2390,6 +2403,38 @@ mod result_graphs {
 
         assert!(draw(vec![lamp(0, 10, 1)], &number(None), 10).is_empty());
         assert!(draw(vec![lamp(100, 10, 2)], &number(Some(5)), 10).is_empty());
+    }
+
+    fn image_set() -> SelectObject {
+        let upper = Source {
+            w: 20,
+            h: 50,
+            ..source(0)
+        };
+        let lower = Source { y: 50, ..upper };
+        SelectObject::ImageSet(ImageSet {
+            element: Element {
+                source: upper,
+                keyframes: vec![at(5, 5, 20, 10)],
+                ..Element::default()
+            },
+            sources: vec![upper, lower],
+            value_id: 42,
+        })
+    }
+
+    #[test]
+    fn image_set_picks_the_value_set_and_falls_back_to_the_first() {
+        let number = |number| Values { number, ..empty() };
+        let top_v = |value| {
+            let sprites = draw(vec![image_set()], &number(value), 10);
+            sprites.first().map(|sprite| sprite.uv[1])
+        };
+        assert_eq!(top_v(Some(0)), Some(0.0));
+        assert_eq!(top_v(Some(1)), Some(0.5));
+        assert_eq!(top_v(Some(2)), Some(0.0), "세트 수 이상이면 첫 세트");
+        assert_eq!(top_v(Some(-1)), None);
+        assert_eq!(top_v(None), None);
     }
 
     #[test]

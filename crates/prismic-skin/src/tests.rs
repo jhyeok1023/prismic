@@ -495,6 +495,29 @@ fn play_numbers_keep_value_id_cells_and_gauge_full_op() {
 }
 
 #[test]
+fn signed_number_with_empty_zeropadding_column_pins_sign_to_the_left() {
+    let skin = TempSkin::new();
+    skin.write_cim("parts.cim", 100, 100);
+    let loaded = skin.load(&format!(
+        "{HEADER}#IMAGE,.\\LR2files\\Theme\\T\\parts.cim\n\
+         #SRC_NUMBER,0,0,0,0,96,20,12,2,0,0,153,0,4,,\n#DST_NUMBER,0,0,0,0,8,10,0,255,255,255,255\n\
+         #SRC_NUMBER,0,0,0,0,96,20,12,2,0,0,153,0,4,0\n#DST_NUMBER,0,0,0,0,8,10,0,255,255,255,255\n"
+    ));
+    let paddings: Vec<_> = loaded
+        .objects
+        .iter()
+        .filter_map(|object| match object {
+            SkinObject::Number(number) => Some((number.digits, number.padding)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        paddings,
+        [(5, NumberPadding::FillerCell), (5, NumberPadding::Blank)]
+    );
+}
+
+#[test]
 fn play_skin_reads_text_graph_slider_covers_and_system_images() {
     let skin = TempSkin::new();
     skin.write_cim("parts.cim", 100, 100);
@@ -659,6 +682,41 @@ fn select_skin_reads_bar_slots_parts_and_center() {
             .len(),
         1
     );
+}
+
+#[test]
+fn select_skin_image_sets_pick_listed_sources_and_skip_unreadable_ones() {
+    let skin = TempSkin::new();
+    skin.write_cim("a.cim", 40, 40);
+    // 두 번째 #IMAGESET은 없는 이미지(gr 5)라 건너뛰고, 세 번째가 인덱스 1이 된다(beatoraja와 같다).
+    let text = format!(
+        "{SELECT_HEADER}#IMAGE,.\\LR2files\\Theme\\T\\a.cim\n\
+         #IMAGESET,0,0,0,0,10,10,1,1\n\
+         #IMAGESET,0,5,0,10,10,10,1,1\n\
+         #IMAGESET,0,0,0,20,10,20,1,2\n\
+         #SRC_IMAGESET,100,21,42,2,1,0\n\
+         #DST_IMAGE,0,0,5,6,10,10,0,255,255,255,255\n\
+         #SRC_IMAGESET,0,0,40,2,0,7\n\
+         #DST_IMAGE,0,0,5,6,10,10,0,255,255,255,255\n"
+    );
+    let select = load_select(&skin, &text);
+    let [SelectObject::ImageSet(set)] = select.objects.as_slice() else {
+        panic!("{:?}", select.objects);
+    };
+    assert_eq!(set.value_id, 42);
+    let positions: Vec<(i32, i32, i32)> = set
+        .sources
+        .iter()
+        .map(|source| (source.y, source.h, source.div_y))
+        .collect();
+    assert_eq!(positions, [(20, 20, 2), (0, 10, 1)]);
+    assert!(
+        set.sources
+            .iter()
+            .all(|source| (source.cycle_ms, source.timer) == (100, 21))
+    );
+    assert_eq!(set.element.source, set.sources[0]);
+    assert_eq!(set.element.keyframes.len(), 1);
 }
 
 #[test]

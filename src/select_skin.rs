@@ -7,6 +7,7 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use prismic_bga::{BgaImage, FrameUpdate, VideoFrames};
+use prismic_bms::LaneOption;
 use prismic_config::{ScreenSkin, SkinResolutionChoice};
 use prismic_gpu::{ImageRgba8, TextureUploader};
 use prismic_library::{ChartEntry, Difficulty, Song};
@@ -22,6 +23,7 @@ use prismic_skin::{
 };
 use prismic_text::TextRenderer;
 
+use crate::pacemaker::Target;
 use crate::result::{
     BASIS_POINTS_PER_PERCENT, dj_level, points_to_next_dj_level, rate_basis_points, signed,
 };
@@ -106,8 +108,14 @@ mod property {
     pub const NUMBER_FOLDER_TOTALSONGS: i32 = 300;
     pub const NUMBER_MISS: i32 = 420;
     pub const NUMBER_COMBOBREAK: i32 = 425;
+    pub const BUTTON_GAUGE_1P: i32 = 40;
+    pub const BUTTON_RANDOM_1P: i32 = 42;
+    pub const BUTTON_RANDOM_2P: i32 = 43;
+    pub const BUTTON_DPOPTION: i32 = 54;
     pub const BUTTON_HSFIX: i32 = 55;
     pub const BUTTON_BGA: i32 = 72;
+    /// 숫자 77(플레이 횟수)과 번호가 같지만 버튼은 페이스메이커 타깃이다.
+    pub const BUTTON_TARGET: i32 = 77;
     pub const NUMBER_JUDGETIMING: i32 = 12;
     pub const NUMBER_HISPEED: i32 = 310;
     pub const NUMBER_HISPEED_AFTERDOT: i32 = 311;
@@ -564,6 +572,8 @@ pub(crate) struct SelectSettings {
     pub lane_cover: LaneCover,
     pub judge_offset_ms: i32,
     pub bga: bool,
+    pub lane_option: LaneOption,
+    pub target: Target,
 }
 
 /// `BestRecord::ex_score_counts` 인덱스(`prismic_record::JUDGMENT_KIND_COUNT` 순서).
@@ -573,6 +583,9 @@ const EMPTY_POOR_INDEX: usize = 5;
 /// beatoraja `PlayConfig`의 HS 고정 번호 1(FIX_HISPEED_STARTBPM). IIDX FHS는 곡 시작 BPM으로 녹색 숫자를 맞춘다(ADR 0012).
 /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/PlayConfig.java
 const HSFIX_START_BPM: i32 = 1;
+/// beatoraja `GrooveGauge.NORMAL`(ASSIST EASY 0, EASY 1, NORMAL 2…). 게이지는 IIDX NORMAL만 구현한다.
+/// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/play/GrooveGauge.java
+const GAUGE_NORMAL: i32 = 2;
 const BGA_ON: i32 = 0;
 const BGA_OFF: i32 = 2;
 /// 녹색 숫자 1 = 1/600초이므로 ms는 녹색 × 5 / 3이다(플레이 화면 `NUMBER_DURATION`과 같다).
@@ -867,6 +880,11 @@ impl ScreenValues for SelectView<'_> {
             // beatoraja `Config.BGA_ON`(0), `BGA_OFF`(2). 오토플레이에서만 켜는 1(BGA_AUTO)은 없다.
             // https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/Config.java
             property::BUTTON_BGA => Some(if self.settings.bga { BGA_ON } else { BGA_OFF }),
+            property::BUTTON_RANDOM_1P => Some(self.settings.lane_option.skin_index()),
+            // 7K SP라 2P 배치·DP 옵션은 늘 OFF(0번 칸)다.
+            property::BUTTON_RANDOM_2P | property::BUTTON_DPOPTION => Some(0),
+            property::BUTTON_GAUGE_1P => Some(GAUGE_NORMAL),
+            property::BUTTON_TARGET => i32::try_from(self.settings.target.skin_index()).ok(),
             _ => self.number(id),
         }
     }
@@ -1274,6 +1292,8 @@ mod tests {
                 lane_cover: LaneCover::default(),
                 judge_offset_ms: -7,
                 bga: false,
+                lane_option: LaneOption::RRandom,
+                target: Target::AaMinus,
             },
         }
     }
@@ -1347,6 +1367,14 @@ mod tests {
         assert_eq!(played.button(BUTTON_HSFIX), Some(HSFIX_START_BPM));
         // 버튼 72는 BGA, 숫자 72는 최대 점수다.
         assert_eq!(played.button(BUTTON_BGA), Some(BGA_OFF));
+        assert_eq!(
+            played.button(BUTTON_RANDOM_1P),
+            Some(3),
+            "beatoraja R-RANDOM 칸"
+        );
+        assert_eq!(played.button(BUTTON_GAUGE_1P), Some(GAUGE_NORMAL));
+        // 버튼 77은 타깃 목록 칸, 숫자 77은 플레이 횟수다.
+        assert_eq!(played.button(BUTTON_TARGET), Some(3));
         assert_eq!(played.number(NUMBER_JUDGETIMING), Some(-7));
         assert_eq!(played.number(NUMBER_DURATION_GREEN), Some(300));
         assert_eq!(played.number(NUMBER_DURATION), Some(500));

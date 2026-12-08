@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use prismic_bms::{Chart, SpeedChange};
+use prismic_bms::{Chart, LaneOption, SpeedChange};
 use prismic_judge::{Judgment, ScoreBoard, judged_note_count};
 use prismic_library::ChartDetails;
 use prismic_record::BestRecord;
@@ -13,6 +13,7 @@ use prismic_render::{
 };
 use prismic_skin::NoteChartKind;
 
+use crate::pacemaker::{Target, TargetScore, all_target_names};
 use crate::result::{
     BASIS_POINTS_PER_PERCENT, NoteDistribution, SKIN_JUDGMENT_ORDER, dj_level, join_nonempty,
     points_to_next_dj_level, rate_basis_points, signed,
@@ -60,6 +61,10 @@ pub(crate) struct PlayInfo {
     speed_changes: Vec<SpeedChange>,
     /// 이 플레이 전 최고 기록.
     best: Option<BestRecord>,
+    lane_option: LaneOption,
+    target: TargetScore,
+    /// 버튼 77(`Target::skin_index`).
+    target_skin_index: i32,
 }
 
 impl PlayInfo {
@@ -71,6 +76,7 @@ impl PlayInfo {
         let artist = text(&meta.artist);
         let sub_artist = text(&meta.sub_artist);
         let details = ChartDetails::of(chart, false);
+        let note_count = judged_note_count(chart);
         Self {
             full_title: join_nonempty(&title, &subtitle),
             full_artist: join_nonempty(&artist, &sub_artist),
@@ -83,11 +89,14 @@ impl PlayInfo {
             min_bpm: details.min_bpm,
             max_bpm: details.max_bpm,
             initial_bpm: meta.initial_bpm,
-            note_count: judged_note_count(chart),
+            note_count,
             song_length_ns: details.length_ns,
             main_bpm: details.main_bpm,
             speed_changes: details.speed_changes,
             best,
+            lane_option: LaneOption::Off,
+            target: Target::default().score(best.map(|best| best.ex_score), note_count * 2),
+            target_skin_index: Target::default().skin_index() as i32,
         }
     }
 
@@ -95,8 +104,28 @@ impl PlayInfo {
         self.song_length_ns
     }
 
+    pub(crate) fn with_lane_option(mut self, lane_option: LaneOption) -> Self {
+        self.lane_option = lane_option;
+        self
+    }
+
+    pub(crate) fn lane_option(&self) -> LaneOption {
+        self.lane_option
+    }
+
+    /// 타깃 점수는 이 플레이 전 최고 기록으로 정한다.
+    pub(crate) fn with_target(mut self, target: Target) -> Self {
+        self.target = target.score(self.best.map(|best| best.ex_score), self.max_ex_score());
+        self.target_skin_index = target.skin_index() as i32;
+        self
+    }
+
+    pub(crate) fn target(&self) -> TargetScore {
+        self.target
+    }
+
     /// 플레이 스킨 글자(`text`가 내는 문자열)에 나오는 문자. 이 곡의 글자는 플레이 중에 바뀌지 않으므로
-    /// LR2 폰트 텍스처를 이 문자가 든 것만 읽는다.
+    /// LR2 폰트 텍스처를 이 문자가 든 것만 읽는다. 스킨은 최고 기록을 읽기 전에 읽으므로 타깃 이름은 모두 넣는다.
     pub(crate) fn skin_text_chars(&self) -> BTreeSet<char> {
         [
             &self.title,
@@ -109,6 +138,7 @@ impl PlayInfo {
         ]
         .into_iter()
         .flat_map(|text| text.chars())
+        .chain(all_target_names().flat_map(str::chars))
         .collect()
     }
 
@@ -162,14 +192,26 @@ impl PlayView<'_> {
 
     /// 지금까지 판정한 노트 기준 최고 기록 EX 점수(beatoraja `getNowBestScore`). 기록이 없으면 0이다.
     fn best_ex_score_now(&self) -> u32 {
-        let Some(best) = self.info.best else {
-            return 0;
-        };
+        self.pro_rated(self.best_ex_score())
+    }
+
+    /// 지금까지 판정한 노트 기준 타깃 EX 점수. IIDX 자료가 없어 beatoraja `nowrivalscore`(내림)를 따른다.
+    /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/ScoreDataProperty.java
+    fn target_ex_score_now(&self) -> u32 {
+        self.pro_rated(self.info.target.ex_score)
+    }
+
+    /// 곡 전체 점수 `ex_score`를 판정한 노트 비율만큼 줄인다.
+    fn pro_rated(&self, ex_score: u32) -> u32 {
         if self.info.note_count == 0 {
             return 0;
         }
-        (u64::from(best.ex_score) * u64::from(self.judged_notes())
-            / u64::from(self.info.note_count)) as u32
+        (u64::from(ex_score) * u64::from(self.judged_notes()) / u64::from(self.info.note_count))
+            as u32
+    }
+
+    fn target_rate_basis_points(&self) -> u64 {
+        rate_basis_points(self.info.target.ex_score, self.info.max_ex_score())
     }
 
     fn best_ex_score(&self) -> u32 {
@@ -260,6 +302,8 @@ impl PlaySource for PlayView<'_> {
     fn button(&self, id: i32) -> Option<i32> {
         match id {
             BUTTON_HSFIX => Some(HSFIX_START_BPM),
+            BUTTON_RANDOM_1P => Some(self.info.lane_option.skin_index()),
+            BUTTON_TARGET => Some(self.info.target_skin_index),
             _ => self.number(id),
         }
     }
@@ -293,6 +337,16 @@ impl PlaySource for PlayView<'_> {
             NUMBER_HIGHSCORE => to_i32(self.best_ex_score()),
             NUMBER_DIFF_HIGHSCORE => {
                 signed(i64::from(self.score.ex_score()) - i64::from(self.best_ex_score_now()))
+            }
+            NUMBER_TARGET_SCORE | NUMBER_TARGET_SCORE2 => to_i32(self.info.target.ex_score),
+            NUMBER_DIFF_TARGETSCORE => {
+                signed(i64::from(self.score.ex_score()) - i64::from(self.target_ex_score_now()))
+            }
+            NUMBER_TARGET_SCORE_RATE | NUMBER_TARGET_SCORE_RATE2 => {
+                Some((self.target_rate_basis_points() / BASIS_POINTS_PER_PERCENT) as i32)
+            }
+            NUMBER_TARGET_SCORE_RATE_AFTERDOT | NUMBER_TARGET_SCORE_RATE_AFTERDOT2 => {
+                Some((self.target_rate_basis_points() % BASIS_POINTS_PER_PERCENT) as i32)
             }
             NUMBER_DIFF_NEXTRANK => signed(points_to_next_dj_level(
                 self.score.ex_score(),
@@ -358,6 +412,7 @@ impl PlaySource for PlayView<'_> {
             STRING_ARTIST => &info.artist,
             STRING_SUBARTIST => &info.sub_artist,
             STRING_FULLARTIST => &info.full_artist,
+            STRING_RIVAL => info.target.name,
             _ => "",
         }
     }
@@ -371,16 +426,22 @@ impl PlaySource for PlayView<'_> {
                 }
                 (self.now_ns.max(0) as f64 / self.info.song_length_ns as f64).min(1.0) as f32
             }
-            RATE_SCORE => Self::rate_of(self.now_rate_basis_points()),
-            RATE_SCORE_FINAL | RATE_EXSCORE => Self::rate_of(self.total_rate_basis_points()),
+            // beatoraja `RateType`는 110이 곡 전체 최대 EX 기준(`getRate`), 111이 판정한 노트 기준(`getNowRate`)이다.
+            // 이름과 반대라서 헷갈리기 쉽다. 110을 판정한 노트 기준으로 주면 첫 PGREAT에서 스코어 그래프가 천장까지 찬다.
+            // https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/property/FloatPropertyFactory.java
+            RATE_SCORE | RATE_EXSCORE => Self::rate_of(self.total_rate_basis_points()),
+            RATE_SCORE_FINAL => Self::rate_of(self.now_rate_basis_points()),
             RATE_BESTSCORE_NOW => Self::rate_of(rate_basis_points(
                 self.best_ex_score_now(),
                 self.info.max_ex_score(),
             )),
-            RATE_BESTSCORE => Self::rate_of(rate_basis_points(
-                self.best_ex_score(),
+            RATE_TARGETSCORE_NOW => Self::rate_of(rate_basis_points(
+                self.target_ex_score_now(),
                 self.info.max_ex_score(),
             )),
+            // IIDX 스코어 그래프는 판정한 만큼만 올라가므로, 곡 끝 값을 처음부터 그리는 최종값 막대는 그리지 않는다
+            // (사용자 결정, ADR 0034). beatoraja는 최고 기록·타깃 최종 비율을 준다.
+            RATE_BESTSCORE | RATE_TARGETSCORE => 0.0,
             RATE_PGREAT..=RATE_POOR => {
                 let count = self.count((id - RATE_PGREAT) as usize, None).unwrap_or(0);
                 ratio(count, self.info.note_count)
@@ -488,8 +549,57 @@ mod tests {
         assert_eq!(view.number(NUMBER_DIFF_HIGHSCORE), Some(-1));
         assert_eq!(view.number(NUMBER_HIGHSCORE), Some(6));
         assert_eq!(view.number(NUMBER_TOTALNOTES2), Some(4));
-        assert_eq!(view.rate(RATE_SCORE), 0.5);
+        // 내 점수 막대는 곡 전체 최대 EX 기준(2/8), 111은 판정한 노트 기준(2/4)이다.
+        assert_eq!(view.rate(RATE_SCORE), 0.25);
+        assert_eq!(view.rate(RATE_SCORE_FINAL), 0.5);
+        // 최고 기록 막대는 판정한 만큼만 그린다: 6점 × 2/4 = 3점 → 3/8. 최종값 막대는 그리지 않는다.
+        assert_eq!(view.rate(RATE_BESTSCORE_NOW), 0.375);
+        assert_eq!(view.rate(RATE_BESTSCORE), 0.0);
         assert_eq!(view.now_dj_level(), dj_level(2, 4));
+        // 기본 타깃 NEXT: 최대 8점에서 A·A+는 6점이라 최고 6점보다 높은 첫 단계는 AA(7/9 올림 = 7점)다.
+        // 2/4노트를 판정했으므로 진행 중 타깃은 3점이다.
+        assert_eq!(view.number(NUMBER_TARGET_SCORE), Some(7));
+        assert_eq!(view.number(NUMBER_DIFF_TARGETSCORE), Some(-1));
+        assert_eq!(view.text(STRING_RIVAL), "PACEMAKER NEXT AA");
+        assert_eq!(view.button(BUTTON_TARGET), Some(10));
+    }
+
+    #[test]
+    fn target_is_paced_by_judged_notes() {
+        let chart = chart(4);
+        let info = PlayInfo::new(&chart, None).with_target(Target::Aaa);
+        let scroll = ScrollMap::new(&chart.timing);
+        let mut score = ScoreBoard::default();
+        apply(&mut score, Judgment::PGreat);
+        apply(&mut score, Judgment::Good);
+        let view = PlayView {
+            info: &info,
+            score: &score,
+            scroll: &scroll,
+            green_number: GreenNumber(300),
+            lane_cover: LaneCover::default(),
+            distribution: &NoteDistribution::default(),
+            now_ns: NANOS_PER_SECOND,
+        };
+        // 최대 8점의 AAA = ceil(8 × 8/9) = 8점. 2/4노트를 판정했으므로 진행 중 타깃은 4점이다.
+        assert_eq!(view.number(NUMBER_TARGET_SCORE), Some(8));
+        assert_eq!(view.number(NUMBER_TARGET_SCORE2), Some(8));
+        assert_eq!(view.number(NUMBER_DIFF_TARGETSCORE), Some(-2));
+        assert_eq!(view.number(NUMBER_TARGET_SCORE_RATE), Some(100));
+        assert_eq!(view.number(NUMBER_TARGET_SCORE_RATE_AFTERDOT), Some(0));
+        assert_eq!(view.rate(RATE_TARGETSCORE), 0.0);
+        assert_eq!(view.rate(RATE_TARGETSCORE_NOW), 0.5);
+        assert_eq!(view.text(STRING_RIVAL), "PACEMAKER AAA");
+    }
+
+    #[test]
+    fn skin_text_chars_cover_every_target_name() {
+        let chars = PlayInfo::new(&chart(1), None).skin_text_chars();
+        assert!(
+            all_target_names()
+                .flat_map(str::chars)
+                .all(|c| chars.contains(&c))
+        );
     }
 
     #[test]

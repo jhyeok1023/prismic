@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use prismic_audio::{KeysoundBank, TimelineEvent, frame_from_chart_ns, load_keysounds};
 use prismic_bga::BgaLoadResult;
-use prismic_bms::{Chart, NoteKind, load_chart_file};
+use prismic_bms::{Chart, LaneOption, NoteKind, load_chart_file};
 use prismic_config::ScreenSkin;
 use prismic_library::Difficulty;
 use prismic_skin::{
@@ -15,6 +15,7 @@ use prismic_skin::{
 };
 
 use crate::bga_assets;
+use crate::pacemaker::Target;
 use crate::play_values::PlayInfo;
 use crate::select_skin::{difficulty_number, system_image_size};
 use crate::skin_property::{
@@ -66,6 +67,8 @@ pub(crate) struct PlayOptions {
     pub display_offset_ms: i32,
     pub autoplay: bool,
     pub bga: bool,
+    pub lane_option: LaneOption,
+    pub target: Target,
 }
 
 impl PlayOptions {
@@ -75,6 +78,14 @@ impl PlayOptions {
             display_offset_ms: play.display_offset_ms,
             autoplay: play.autoplay,
             bga: play.bga,
+            lane_option: LaneOption::from_name(&play.lane_option).unwrap_or_else(|| {
+                log::warn!("unknown lane option {:?}; using off", play.lane_option);
+                LaneOption::Off
+            }),
+            target: Target::from_name(&play.target).unwrap_or_else(|| {
+                log::warn!("unknown pacemaker target {:?}; using next", play.target);
+                Target::Next
+            }),
         }
     }
 }
@@ -124,7 +135,13 @@ impl SongLoad {
 
 fn load(request: &SongRequest) -> Result<LoadedSong, String> {
     let path = &request.chart_path;
-    let chart = load_chart_file(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut chart =
+        load_chart_file(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    prismic_bms::apply_lane_option(
+        &mut chart,
+        request.options.lane_option,
+        prismic_bms::fresh_seed(),
+    );
     print_chart_summary(&chart);
     // 스킨의 BGA 영역은 차트에 BGA가 있는지(op 170/171)에 따라 로드 때 남거나 버려지므로 차트를 먼저 읽는다.
     let skin = match &request.skin_path {
@@ -431,4 +448,31 @@ fn autoplay_timeline(chart: &Chart) -> Vec<TimelineEvent> {
         .collect();
     timeline.sort_by_key(|event| event.frame);
     timeline
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn play_options_read_lane_option_and_fall_back_to_off() {
+        let mut play = prismic_config::PlayConfig {
+            lane_option: String::from("s-random"),
+            ..Default::default()
+        };
+        assert_eq!(PlayOptions::of(&play).lane_option, LaneOption::SRandom);
+        play.lane_option = String::from("hran");
+        assert_eq!(PlayOptions::of(&play).lane_option, LaneOption::Off);
+    }
+
+    #[test]
+    fn play_options_read_target_and_fall_back_to_next() {
+        let mut play = prismic_config::PlayConfig {
+            target: String::from("aa+"),
+            ..Default::default()
+        };
+        assert_eq!(PlayOptions::of(&play).target, Target::AaPlus);
+        play.target = String::from("my-best");
+        assert_eq!(PlayOptions::of(&play).target, Target::Next);
+    }
 }

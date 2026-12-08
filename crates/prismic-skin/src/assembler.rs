@@ -293,9 +293,12 @@ pub(crate) fn parse_number(
     }
     let signed = total_cells % SIGNED_NUMBER_CELLS == 0;
     let (cells_per_frame, padding, extra_digit) = if signed {
-        let padding = match line.int(14) {
-            1 => NumberPadding::Zero,
-            2 => NumberPadding::FillerCell,
+        // beatoraja `LR2SkinCSVLoader`는 부호 있는 숫자의 zeropadding 열이 비면 2로 본다. 그러면 부호가 맨 왼쪽 칸에
+        // 고정되고, LITONE5 스코어 그래프는 이것을 이용해 부호 칸에만 그린 `TARGET:` 라벨을 x 위치에 고정한다.
+        // 0으로 읽으면 부호가 숫자 바로 왼쪽으로 따라와 라벨이 옆 숫자와 겹친다.
+        let padding = match (line.text(14).is_empty(), line.int(14)) {
+            (true, _) | (false, 2) => NumberPadding::FillerCell,
+            (false, 1) => NumberPadding::Zero,
             _ => NumberPadding::Blank,
         };
         (SIGNED_NUMBER_CELLS, padding, 1)

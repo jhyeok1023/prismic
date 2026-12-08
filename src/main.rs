@@ -15,6 +15,7 @@ mod app;
 mod audio_output;
 mod bga_assets;
 mod menu;
+mod pacemaker;
 mod play;
 mod play_skin_textures;
 mod play_values;

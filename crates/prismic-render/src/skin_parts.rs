@@ -5,8 +5,8 @@
 //! https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinGraph.java
 
 use prismic_skin::{
-    BarGraphDirection, Element, Lr2Font, NumberAlign, NumberElement, NumberPadding, TextAlign,
-    TextElement, Track,
+    BarGraphDirection, Destination, Element, Lr2Font, NumberAlign, NumberElement, NumberPadding,
+    TextAlign, TextElement, Track,
 };
 
 use crate::layout::{ImageSize, SpriteInstance, SpriteList};
@@ -312,15 +312,36 @@ impl BarGraphDraw {
         direction: BarGraphDirection,
         sizes: &[ImageSize],
     ) -> Option<Self> {
+        // 세로 막대는 DST 높이의 부호가 자라는 방향이므로 높이를 양수로 바꾸지 않는다.
+        let animated = match direction {
+            BarGraphDirection::Right => Animated::new(element, sizes)?,
+            BarGraphDirection::Down => {
+                let keyframes = element
+                    .keyframes
+                    .iter()
+                    .map(|keyframe| {
+                        let flipped = normalized(*keyframe);
+                        Destination {
+                            y: keyframe.y,
+                            h: keyframe.h,
+                            ..flipped
+                        }
+                    })
+                    .collect();
+                Animated::with_keyframes(element, keyframes, sizes)?
+            }
+        };
         Some(Self {
-            animated: Animated::new(element, sizes)?,
+            animated,
             value_id,
             direction,
         })
     }
 
-    /// beatoraja `SkinGraph.draw`처럼 SRC 칸과 DST를 값만큼 잘라 그린다. 아래 방향은 beatoraja가 DST 높이를
-    /// 음수로 바꿔 그리므로 SRC 칸의 아래쪽이 위아래가 뒤집혀 DST 위쪽부터 붙는다. 그 결과를 그대로 따른다.
+    /// beatoraja `SkinGraph.draw`처럼 SRC 칸과 DST를 값만큼 잘라 그린다.
+    /// 세로 막대는 beatoraja `LR2SkinCSVLoader` DST_BARGRAPH가 y·높이를 뒤집은 결과를 따른다: DST y에서 높이 부호
+    /// 방향으로 자라고, SRC 칸의 아래쪽이 DST y에 붙는다. 높이가 양수면 아래로 자라며 그림이 위아래로 뒤집히고,
+    /// 음수면(LITONE5 스코어 그래프) 위로 자라며 그림이 바로 선다.
     pub(crate) fn value_id(&self) -> i32 {
         self.value_id
     }
@@ -340,7 +361,15 @@ impl BarGraphDraw {
         let [x, y, w, h] = placement.rect_px;
         let (rect_px, uv) = match self.direction {
             BarGraphDirection::Right => ([x, y, w * rate, h], [u0, v0, u0 + (u1 - u0) * rate, v1]),
-            BarGraphDirection::Down => ([x, y, w, h * rate], [u0, v1, u1, v1 - (v1 - v0) * rate]),
+            BarGraphDirection::Down => {
+                let filled_h = h * rate;
+                let cut_v = v1 - (v1 - v0) * rate;
+                if filled_h >= 0.0 {
+                    ([x, y, w, filled_h], [u0, v1, u1, cut_v])
+                } else {
+                    ([x, y + filled_h, w, -filled_h], [u0, cut_v, u1, v1])
+                }
+            }
         };
         self.animated
             .push_uv(&placement, rect_px, uv, placement.color[3], out);
