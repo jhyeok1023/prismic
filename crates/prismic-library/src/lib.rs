@@ -101,7 +101,8 @@ pub struct ScanProgress<'a> {
 #[derive(Debug, Default)]
 pub struct ScanResult {
     pub charts: Vec<ChartEntry>,
-    /// 읽지 못했거나 7K SP 차트가 아닌(1P 노트 채널이 없거나 2P 노트 채널이 있는) 파일 수.
+    /// 읽지 못했거나 7K SP 차트가 아닌(1P 노트 채널이 없거나, 2P 노트 채널이 있거나,
+    /// 1P 건반 6·7번에 노트가 없는 5K) 파일 수.
     pub skipped: usize,
 }
 

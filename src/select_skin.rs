@@ -798,7 +798,7 @@ impl ScreenValues for SelectView<'_> {
         let chart = song.charts.get(chart);
         BarInfo {
             kind: BarKind::Song,
-            title: &song.title,
+            title: chart.map_or(&song.title, |chart| &chart.title),
             level: chart.and_then(|chart| chart.play_level).map(i32::from),
             difficulty: chart.map_or(0, |chart| difficulty_number(chart.difficulty)),
             lamp: bar_lamp(
@@ -1276,6 +1276,31 @@ mod tests {
                 bga: false,
             },
         }
+    }
+
+    #[test]
+    fn song_bar_title_is_the_shown_chart_title() {
+        let mut songs = [song(PLAYED), song(UNPLAYED)];
+        for song in &mut songs {
+            song.title = "Song [5KEYS]".to_owned();
+            let mut another = song.charts[0].clone();
+            song.charts[0].title = "Song [HYPER]".to_owned();
+            another.title = "Song [ANOTHER]".to_owned();
+            another.difficulty = Difficulty::Another;
+            song.charts.push(another);
+        }
+        let entries: Vec<FolderEntry> = (0..songs.len())
+            .map(|song| FolderEntry {
+                song,
+                charts: vec![0, 1],
+            })
+            .collect();
+        let best_records = BestRecords::new();
+        let mut view = view(&songs, &entries, 0, &best_records);
+        view.chart = 1;
+        view.preferred = Difficulty::Hyper;
+        assert_eq!(view.bar(0).title, "Song [ANOTHER]");
+        assert_eq!(view.bar(1).title, "Song [HYPER]");
     }
 
     #[test]

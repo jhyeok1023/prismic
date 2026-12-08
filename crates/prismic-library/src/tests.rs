@@ -31,12 +31,14 @@ impl Drop for TempDir {
 
 fn chart_text(title: &str, difficulty: u8, level: u8) -> String {
     format!(
-        "#PLAYER 1\n#TITLE {title}\n#ARTIST someone\n#BPM 150\n#DIFFICULTY {difficulty}\n#PLAYLEVEL {level}\n#WAV01 a.wav\n#00111:0101\n"
+        "#PLAYER 1\n#TITLE {title}\n#ARTIST someone\n#BPM 150\n#DIFFICULTY {difficulty}\n#PLAYLEVEL {level}\n#WAV01 a.wav\n#00111:0101\n#00118:01\n"
     )
 }
 
 /// 2P 쪽(21 채널)에만 노트가 있어 7K SP로 칠 노트가 없다.
 const DOUBLE_ONLY_CHART: &str = "#PLAYER 3\n#TITLE dp\n#BPM 120\n#WAV01 a.wav\n#00121:01\n";
+/// 1P 건반 6·7번(18·19)에 노트가 없는 5K 차트. 7K SP만 받으므로 목록에서 뺀다.
+const FIVE_KEY_CHART: &str = "#PLAYER 1\n#TITLE 5k\n#BPM 120\n#WAV01 a.wav\n#00111:01\n#00116:01\n";
 /// 1P·2P 양쪽에 노트가 있는 DP 차트. 7K SP만 받으므로 목록에서 뺀다.
 const DOUBLE_CHART: &str = "#PLAYER 3\n#TITLE dp\n#BPM 120\n#WAV01 a.wav\n#00111:01\n#00121:01\n";
 
@@ -73,13 +75,14 @@ fn scan_skips_charts_without_7k_notes_and_reports_progress() {
     let good = dir.write("s/hyper.bme", &chart_text("Song", 3, 10));
     let double_only = dir.write("s/dp.bme", DOUBLE_ONLY_CHART);
     let double = dir.write("s/dp7.bme", DOUBLE_CHART);
-    let paths = vec![double_only, double, good.clone()];
+    let five_key = dir.write("s/5key.bms", FIVE_KEY_CHART);
+    let paths = vec![double_only, double, five_key, good.clone()];
     let mut seen = Vec::new();
     let result = scan(&paths, |progress| {
         seen.push((progress.index, progress.total));
     });
-    assert_eq!(seen, [(0, 3), (1, 3), (2, 3)]);
-    assert_eq!(result.skipped, 2);
+    assert_eq!(seen, [(0, 4), (1, 4), (2, 4), (3, 4)]);
+    assert_eq!(result.skipped, 3);
     assert_eq!(result.charts.len(), 1);
     let entry = &result.charts[0];
     assert_eq!(entry.path, good);
@@ -108,7 +111,7 @@ fn scan_keeps_path_order() {
 #[test]
 fn missing_title_falls_back_to_file_name() {
     let dir = TempDir::new("untitled");
-    let path = dir.write("s/untitled.bms", "#BPM 120\n#WAV01 a.wav\n#00111:01\n");
+    let path = dir.write("s/untitled.bms", "#BPM 120\n#WAV01 a.wav\n#00118:01\n");
     let result = scan(&[path], |_| {});
     assert_eq!(result.charts[0].title, "untitled");
     assert_eq!(result.charts[0].difficulty, Difficulty::Unknown);

@@ -145,6 +145,8 @@ impl std::fmt::Display for OutOfScope {
 pub(crate) struct RawHeader {
     pub(crate) has_1p_notes: bool,
     pub(crate) has_2p_notes: bool,
+    /// 1P 건반 6·7번 채널(x8·x9)에 `00`이 아닌 노트가 있다. 없으면 5K 차트다.
+    pub(crate) has_1p_keys_6_7: bool,
 }
 
 struct Parser {
@@ -153,6 +155,7 @@ struct Parser {
     header_only: bool,
     has_1p_notes: bool,
     has_2p_notes: bool,
+    has_1p_keys_6_7: bool,
     ln_type_supported: bool,
     /// 같은 항목은 횟수로 묶는다. 2P 채널이 수백 줄 있어도 로그가 넘치지 않게 하기 위해서다.
     out_of_scope: Vec<(OutOfScope, usize)>,
@@ -195,6 +198,7 @@ pub(crate) fn parse_header(lines: &[Line<'_>]) -> RawHeader {
     RawHeader {
         has_1p_notes: parser.has_1p_notes,
         has_2p_notes: parser.has_2p_notes,
+        has_1p_keys_6_7: parser.has_1p_keys_6_7,
     }
 }
 
@@ -227,6 +231,7 @@ impl Parser {
             header_only,
             has_1p_notes: false,
             has_2p_notes: false,
+            has_1p_keys_6_7: false,
             ln_type_supported: true,
             out_of_scope: Vec::new(),
         }
@@ -334,7 +339,14 @@ impl Parser {
         if self.header_only {
             // 노트가 모두 `00`인 줄도 노트가 있다고 본다. 목록에서 거르는 용도라 이 정도로 충분하다.
             match note_side(channel) {
-                Some(PlayerSide::One) => self.has_1p_notes = true,
+                Some(PlayerSide::One) => {
+                    self.has_1p_notes = true;
+                    // beatoraja(jbms-parser)는 x8·x9 채널에 `00`이 아닌 노트가 있어야 5K를 7K로 올린다:
+                    // https://github.com/exch-bms2/jbms-parser/blob/master/src/bms/model/Section.java
+                    if matches!(channel[1], b'8' | b'9') && has_non_zero_object(data) {
+                        self.has_1p_keys_6_7 = true;
+                    }
+                }
                 Some(PlayerSide::Two) => self.has_2p_notes = true,
                 None => {}
             }
@@ -400,6 +412,14 @@ impl Parser {
             });
         }
     }
+}
+
+fn has_non_zero_object(data: &str) -> bool {
+    data.as_bytes()
+        .as_chunks::<OBJ_PAIR_LEN>()
+        .0
+        .iter()
+        .any(|pair| pair != b"00")
 }
 
 fn split_id_header(name: &str) -> Option<(&str, ObjId)> {

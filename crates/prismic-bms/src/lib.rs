@@ -25,6 +25,8 @@ pub enum LoadError {
     NoPlayableNotes,
     /// 2P 노트 채널이 있다(DP 차트). `load_library_chart`만 돌려준다.
     NotSinglePlay,
+    /// 1P 건반 6·7번에 노트가 없다(5K 차트). `load_library_chart`만 돌려준다.
+    NotSevenKey,
 }
 
 impl std::fmt::Display for LoadError {
@@ -33,6 +35,7 @@ impl std::fmt::Display for LoadError {
             Self::Io(error) => write!(f, "failed to read chart file: {error}"),
             Self::NoPlayableNotes => write!(f, "chart has no playable 7K SP notes"),
             Self::NotSinglePlay => write!(f, "chart has 2P notes (DP)"),
+            Self::NotSevenKey => write!(f, "chart has no notes on keys 6 and 7 (5K)"),
         }
     }
 }
@@ -81,7 +84,8 @@ pub struct LibraryChart {
 /// # Errors
 ///
 /// 파일을 읽지 못하면 `LoadError::Io`, 1P 노트 채널이 없으면 `LoadError::NoPlayableNotes`,
-/// 2P 노트 채널이 있으면 `LoadError::NotSinglePlay`를 돌려준다.
+/// 2P 노트 채널이 있으면 `LoadError::NotSinglePlay`, 1P 건반 6·7번에 노트가 없으면(5K 차트)
+/// `LoadError::NotSevenKey`를 돌려준다.
 pub fn load_library_chart(path: &Path, seed: u64) -> Result<LibraryChart, LoadError> {
     let bytes = std::fs::read(path).map_err(LoadError::Io)?;
     let mut library_chart = library_chart(&bytes, seed)?;
@@ -103,6 +107,9 @@ fn library_chart(bytes: &[u8], seed: u64) -> Result<LibraryChart, LoadError> {
     }
     if !header.has_1p_notes {
         return Err(LoadError::NoPlayableNotes);
+    }
+    if !header.has_1p_keys_6_7 {
+        return Err(LoadError::NotSevenKey);
     }
     let raw = parse::parse(&active_lines);
     let mut chart = convert::convert(&raw, seed)?;
