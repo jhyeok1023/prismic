@@ -929,6 +929,7 @@ fn save_play_settings(
         .lane_option
         .name()
         .clone_into(&mut config.play.lane_option);
+    options.target.name().clone_into(&mut config.play.target);
     prismic_config::save(&path, &config)?;
     Ok(())
 }
@@ -1276,6 +1277,12 @@ impl App {
                 };
                 self.panel_changes_unsaved = true;
             }
+            PanelAction::NextTarget => {
+                self.play_options.target = self.play_options.target.next();
+                // 곡 선택 스킨에 타깃을 보여 줄 자리가 없어 로그로만 확인할 수 있다.
+                log::info!("pacemaker target: {}", self.play_options.target.name());
+                self.panel_changes_unsaved = true;
+            }
             PanelAction::ToggleBga => {
                 self.play_options.bga = !self.play_options.bga;
                 self.panel_changes_unsaved = true;
@@ -1300,6 +1307,7 @@ impl App {
             judge_offset_ms: self.play_options.judge_offset_ms,
             bga: self.play_options.bga,
             lane_option: self.play_options.lane_option,
+            target: self.play_options.target,
         }
     }
 

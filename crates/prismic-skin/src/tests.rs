@@ -495,6 +495,29 @@ fn play_numbers_keep_value_id_cells_and_gauge_full_op() {
 }
 
 #[test]
+fn signed_number_with_empty_zeropadding_column_pins_sign_to_the_left() {
+    let skin = TempSkin::new();
+    skin.write_cim("parts.cim", 100, 100);
+    let loaded = skin.load(&format!(
+        "{HEADER}#IMAGE,.\\LR2files\\Theme\\T\\parts.cim\n\
+         #SRC_NUMBER,0,0,0,0,96,20,12,2,0,0,153,0,4,,\n#DST_NUMBER,0,0,0,0,8,10,0,255,255,255,255\n\
+         #SRC_NUMBER,0,0,0,0,96,20,12,2,0,0,153,0,4,0\n#DST_NUMBER,0,0,0,0,8,10,0,255,255,255,255\n"
+    ));
+    let paddings: Vec<_> = loaded
+        .objects
+        .iter()
+        .filter_map(|object| match object {
+            SkinObject::Number(number) => Some((number.digits, number.padding)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        paddings,
+        [(5, NumberPadding::FillerCell), (5, NumberPadding::Blank)]
+    );
+}
+
+#[test]
 fn play_skin_reads_text_graph_slider_covers_and_system_images() {
     let skin = TempSkin::new();
     skin.write_cim("parts.cim", 100, 100);

@@ -301,6 +301,9 @@ pub struct PlayConfig {
     /// 배치 옵션(`off`, `random`, `r-random`, `s-random`, `mirror`). 곡 선택 옵션 패널에서 바꾸면 곡이 끝날 때 다시 쓴다.
     /// 모르는 이름이면 게임이 경고하고 `off`로 쓴다.
     pub lane_option: String,
+    /// 페이스메이커 타깃(`a-`, `a`, `a+`, `aa-`, `aa`, `aa+`, `aaa-`, `aaa`, `aaa+`, `max`, `next`).
+    /// 곡 선택 옵션 패널에서 바꾸면 곡이 끝날 때 다시 쓴다. 모르는 이름이면 게임이 경고하고 `next`로 쓴다.
+    pub target: String,
 }
 
 /// 판정·디스플레이 오프셋 범위(ms).
@@ -433,6 +436,7 @@ impl Default for PlayConfig {
             autoplay: false,
             bga: true,
             lane_option: String::from("off"),
+            target: String::from("next"),
         }
     }
 }
@@ -611,6 +615,7 @@ mod tests {
         assert_eq!(config.audio.quantum_frames, 128);
         assert_eq!(config.play.green_number, 300);
         assert_eq!(config.play.lane_option, "off");
+        assert_eq!(config.play.target, "next");
         assert!(STANDARD_RESOLUTIONS.contains(&config.video.window_size));
         assert!(QUANTUM_FRAME_CHOICES.contains(&config.audio.quantum_frames));
     }

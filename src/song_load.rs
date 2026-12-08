@@ -15,6 +15,7 @@ use prismic_skin::{
 };
 
 use crate::bga_assets;
+use crate::pacemaker::Target;
 use crate::play_values::PlayInfo;
 use crate::select_skin::{difficulty_number, system_image_size};
 use crate::skin_property::{
@@ -67,6 +68,7 @@ pub(crate) struct PlayOptions {
     pub autoplay: bool,
     pub bga: bool,
     pub lane_option: LaneOption,
+    pub target: Target,
 }
 
 impl PlayOptions {
@@ -79,6 +81,10 @@ impl PlayOptions {
             lane_option: LaneOption::from_name(&play.lane_option).unwrap_or_else(|| {
                 log::warn!("unknown lane option {:?}; using off", play.lane_option);
                 LaneOption::Off
+            }),
+            target: Target::from_name(&play.target).unwrap_or_else(|| {
+                log::warn!("unknown pacemaker target {:?}; using next", play.target);
+                Target::Next
             }),
         }
     }
@@ -457,5 +463,16 @@ mod tests {
         assert_eq!(PlayOptions::of(&play).lane_option, LaneOption::SRandom);
         play.lane_option = String::from("hran");
         assert_eq!(PlayOptions::of(&play).lane_option, LaneOption::Off);
+    }
+
+    #[test]
+    fn play_options_read_target_and_fall_back_to_next() {
+        let mut play = prismic_config::PlayConfig {
+            target: String::from("aa+"),
+            ..Default::default()
+        };
+        assert_eq!(PlayOptions::of(&play).target, Target::AaPlus);
+        play.target = String::from("my-best");
+        assert_eq!(PlayOptions::of(&play).target, Target::Next);
     }
 }

@@ -15,6 +15,7 @@ use prismic_record::{
 use prismic_render::{GaugeHistory, NOTE_CHART_CATEGORY_COUNT, NoteColumn};
 use prismic_skin::{NoteChartKind, SystemOps};
 
+use crate::pacemaker::TargetScore;
 use crate::select_skin::{ScreenValues, SystemImagePaths, SystemPresence, difficulty_number};
 use crate::skin_property as property;
 
@@ -370,6 +371,8 @@ pub(crate) struct PlayResult {
     aborted: bool,
     autoplay: bool,
     lane_option: LaneOption,
+    /// 플레이를 시작할 때 정한 타깃(이 플레이 전 최고 기록 기준).
+    target: TargetScore,
     lamp: ClearLamp,
     played_at_unix_ms: i64,
     /// 이 플레이를 더하기 전의 최고 기록. 기록이 없으면 `None`이다.
@@ -431,6 +434,7 @@ impl PlayResult {
             aborted,
             autoplay: false,
             lane_option: LaneOption::Off,
+            target: TargetScore::default(),
             lamp: ClearLamp::of_play(aborted, gauge_cleared, &counts),
             played_at_unix_ms,
             previous_best: None,
@@ -451,6 +455,11 @@ impl PlayResult {
 
     pub(crate) fn with_lane_option(mut self, lane_option: LaneOption) -> Self {
         self.lane_option = lane_option;
+        self
+    }
+
+    pub(crate) fn with_target(mut self, target: TargetScore) -> Self {
+        self.target = target;
         self
     }
 
@@ -553,6 +562,10 @@ impl PlayResult {
         rate_basis_points(self.score.ex_score(), self.max_ex_score())
     }
 
+    fn target_rate_basis_points(&self) -> u64 {
+        rate_basis_points(self.target.ex_score, self.max_ex_score())
+    }
+
     fn gauge_after_dot(&self) -> i32 {
         prismic_render::gauge_after_dot(self.gauge_percent)
     }
@@ -602,7 +615,7 @@ pub(crate) fn dj_level(ex_score: u32, max_ex_score: u32) -> i32 {
         .unwrap_or(DJ_LEVEL_COUNT - 1)
 }
 
-/// 이전 기록은 이 플레이를 더하기 전의 최고 기록이다. 타깃(라이벌) 점수는 없으므로 그 op·숫자는 그리지 않는다.
+/// 이전 기록은 이 플레이를 더하기 전의 최고 기록이다. 타깃은 플레이 화면의 페이스메이커 타깃이다.
 impl ScreenValues for PlayResult {
     fn op(&self, id: i32, presence: SystemPresence) -> bool {
         use property::*;
@@ -632,6 +645,8 @@ impl ScreenValues for PlayResult {
             OPTION_DRAW_SCORE | OPTION_DRAW_SCORERANK => {
                 self.score.ex_score() == self.previous_ex_score()
             }
+            OPTION_UPDATE_TARGET => self.score.ex_score() > self.target.ex_score,
+            OPTION_DRAW_TARGET => self.score.ex_score() == self.target.ex_score,
             OPTION_UPDATE_MAXCOMBO => self.score.max_combo() > self.previous_max_combo(),
             OPTION_DRAW_MAXCOMBO => self.score.max_combo() == self.previous_max_combo(),
             // beatoraja는 기록이 없으면 이전 미스 카운트를 `Integer.MAX_VALUE`로 둔다.
@@ -666,6 +681,16 @@ impl ScreenValues for PlayResult {
                 return signed(
                     i64::from(self.score.ex_score()) - i64::from(self.previous_ex_score()),
                 );
+            }
+            NUMBER_TARGET_SCORE | NUMBER_TARGET_SCORE2 => self.target.ex_score,
+            NUMBER_DIFF_TARGETSCORE => {
+                return signed(i64::from(self.score.ex_score()) - i64::from(self.target.ex_score));
+            }
+            NUMBER_TARGET_SCORE_RATE | NUMBER_TARGET_SCORE_RATE2 => {
+                (self.target_rate_basis_points() / BASIS_POINTS_PER_PERCENT) as u32
+            }
+            NUMBER_TARGET_SCORE_RATE_AFTERDOT | NUMBER_TARGET_SCORE_RATE_AFTERDOT2 => {
+                (self.target_rate_basis_points() % BASIS_POINTS_PER_PERCENT) as u32
             }
             NUMBER_DIFF_NEXTRANK => {
                 return signed(points_to_next_dj_level(
@@ -763,6 +788,7 @@ impl ScreenValues for PlayResult {
             STRING_ARTIST => &self.artist,
             STRING_SUBARTIST => &self.sub_artist,
             STRING_FULLARTIST => &self.full_artist,
+            STRING_RIVAL => self.target.name,
             _ => "",
         }
     }
@@ -779,6 +805,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::pacemaker::Target;
 
     #[test]
     fn dj_level_thresholds_are_ninths_of_max() {
@@ -922,6 +949,34 @@ mod tests {
         assert_eq!(result.number(property::NUMBER_DIFF_MISSCOUNT), Some(1));
         assert_eq!(result.number(property::NUMBER_BEST_RATE), Some(88));
         assert_eq!(result.number(property::NUMBER_BEST_RATE_AFTERDOT), Some(88));
+    }
+
+    #[test]
+    fn target_drives_target_ops_numbers_and_name() {
+        let chart = chart_with_notes(&[NoteKind::Normal; 9]);
+        let mut score = ScoreBoard::default();
+        for _ in 0..8 {
+            apply(&mut score, Judgment::PGreat, 0);
+        }
+        apply(&mut score, Judgment::Bad, 10);
+        let gauge = GrooveGauge::new(&chart);
+        let result = PlayResult::new(&chart, &score, &gauge, false, PlayLog::new(&chart));
+        let presence = SystemPresence::default();
+        // 최대 18점의 AAA는 16점, AA는 14점이다. 이번 점수는 16점이다.
+        let aaa = result.clone().with_target(Target::Aaa.score(None, 18));
+        assert!(aaa.op(property::OPTION_DRAW_TARGET, presence));
+        assert!(!aaa.op(property::OPTION_UPDATE_TARGET, presence));
+        let aa = result.with_target(Target::Aa.score(None, 18));
+        assert!(aa.op(property::OPTION_UPDATE_TARGET, presence));
+        assert_eq!(aa.number(property::NUMBER_TARGET_SCORE2), Some(14));
+        assert_eq!(aa.number(property::NUMBER_DIFF_TARGETSCORE), Some(2));
+        // 14/18 = 77.77…%.
+        assert_eq!(aa.number(property::NUMBER_TARGET_SCORE_RATE2), Some(77));
+        assert_eq!(
+            aa.number(property::NUMBER_TARGET_SCORE_RATE_AFTERDOT2),
+            Some(77)
+        );
+        assert_eq!(aa.text(property::STRING_RIVAL), "PACEMAKER AA");
     }
 
     #[test]

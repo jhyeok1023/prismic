@@ -23,6 +23,7 @@ use prismic_skin::{
 };
 use prismic_text::TextRenderer;
 
+use crate::pacemaker::Target;
 use crate::result::{
     BASIS_POINTS_PER_PERCENT, dj_level, points_to_next_dj_level, rate_basis_points, signed,
 };
@@ -113,6 +114,8 @@ mod property {
     pub const BUTTON_DPOPTION: i32 = 54;
     pub const BUTTON_HSFIX: i32 = 55;
     pub const BUTTON_BGA: i32 = 72;
+    /// 숫자 77(플레이 횟수)과 번호가 같지만 버튼은 페이스메이커 타깃이다.
+    pub const BUTTON_TARGET: i32 = 77;
     pub const NUMBER_JUDGETIMING: i32 = 12;
     pub const NUMBER_HISPEED: i32 = 310;
     pub const NUMBER_HISPEED_AFTERDOT: i32 = 311;
@@ -570,6 +573,7 @@ pub(crate) struct SelectSettings {
     pub judge_offset_ms: i32,
     pub bga: bool,
     pub lane_option: LaneOption,
+    pub target: Target,
 }
 
 /// `BestRecord::ex_score_counts` 인덱스(`prismic_record::JUDGMENT_KIND_COUNT` 순서).
@@ -880,6 +884,7 @@ impl ScreenValues for SelectView<'_> {
             // 7K SP라 2P 배치·DP 옵션은 늘 OFF(0번 칸)다.
             property::BUTTON_RANDOM_2P | property::BUTTON_DPOPTION => Some(0),
             property::BUTTON_GAUGE_1P => Some(GAUGE_NORMAL),
+            property::BUTTON_TARGET => i32::try_from(self.settings.target.skin_index()).ok(),
             _ => self.number(id),
         }
     }
@@ -1288,6 +1293,7 @@ mod tests {
                 judge_offset_ms: -7,
                 bga: false,
                 lane_option: LaneOption::RRandom,
+                target: Target::AaMinus,
             },
         }
     }
@@ -1367,6 +1373,8 @@ mod tests {
             "beatoraja R-RANDOM 칸"
         );
         assert_eq!(played.button(BUTTON_GAUGE_1P), Some(GAUGE_NORMAL));
+        // 버튼 77은 타깃 목록 칸, 숫자 77은 플레이 횟수다.
+        assert_eq!(played.button(BUTTON_TARGET), Some(3));
         assert_eq!(played.number(NUMBER_JUDGETIMING), Some(-7));
         assert_eq!(played.number(NUMBER_DURATION_GREEN), Some(300));
         assert_eq!(played.number(NUMBER_DURATION), Some(500));
