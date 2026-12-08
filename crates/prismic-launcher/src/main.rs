@@ -93,16 +93,18 @@ enum Tab {
     Audio,
     Play,
     Keys,
+    Etc,
 }
 
 impl Tab {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Skin,
         Self::Bms,
         Self::Video,
         Self::Audio,
         Self::Play,
         Self::Keys,
+        Self::Etc,
     ];
 
     fn label(self, language: Language) -> &'static str {
@@ -115,6 +117,7 @@ impl Tab {
                 Self::Audio => Text::TabAudio,
                 Self::Play => Text::TabPlay,
                 Self::Keys => Text::TabKeys,
+                Self::Etc => Text::TabEtc,
             },
         )
     }
@@ -163,6 +166,7 @@ enum Message {
     DisplayOffsetEdited(String),
     AutoplayToggled(bool),
     BgaToggled(bool),
+    DiscordToggled(bool),
     KeyCaptureStarted(usize),
     KeyEvent(keyboard::Event),
     KeysReset,
@@ -358,6 +362,7 @@ impl Launcher {
             }
             Message::AutoplayToggled(on) => self.config.play.autoplay = on,
             Message::BgaToggled(on) => self.config.play.bga = on,
+            Message::DiscordToggled(on) => self.config.discord.rich_presence = on,
             Message::KeyCaptureStarted(slot) => {
                 self.capturing_key = Some(slot);
                 self.status = None;
@@ -556,6 +561,7 @@ impl Launcher {
             Tab::Audio => scrollable(self.audio_view()).height(Length::Fill).into(),
             Tab::Play => scrollable(self.play_view()).height(Length::Fill).into(),
             Tab::Keys => scrollable(self.keys_view()).height(Length::Fill).into(),
+            Tab::Etc => scrollable(self.etc_view()).height(Length::Fill).into(),
         };
         let footer = row![
             self.txt(self.status.as_deref().unwrap_or(""))
@@ -1037,6 +1043,14 @@ impl Launcher {
                     .on_press(Message::KeysReset)
                     .style(button::secondary),
             )
+            .into()
+    }
+
+    fn etc_view(&self) -> Element<'_, Message> {
+        checkbox(self.config.discord.rich_presence)
+            .font(self.font)
+            .label(tr(self.language(), Text::DiscordRichPresence))
+            .on_toggle(Message::DiscordToggled)
             .into()
     }
 

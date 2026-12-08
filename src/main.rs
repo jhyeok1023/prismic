@@ -18,6 +18,7 @@ mod menu;
 mod play;
 mod play_skin_textures;
 mod play_values;
+mod presence;
 mod preview;
 mod result;
 mod select_skin;
