@@ -347,6 +347,7 @@ mod tests {
             timing: Vec::new(),
             stops: Vec::new(),
             keysound_paths: Vec::new(),
+            keysounds: Vec::new(),
             bga_paths: Vec::new(),
             random_seed: 0,
         }

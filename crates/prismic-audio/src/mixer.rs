@@ -210,7 +210,7 @@ impl SharedState {
 /// 게임 스레드용 `MixerControl`, 입력 스레드용 `MixerInput`, 출력 콜백용 `MixerRender`를 만든다.
 /// 필요한 버퍼는 여기서 모두 할당한다.
 ///
-/// `timeline`은 `frame` 오름차순이어야 한다. `keysound`가 `bank` 범위 밖인 이벤트와 명령은 무시한다.
+/// `timeline`은 `frame` 오름차순이어야 한다. `keysound`는 `bank`의 구간 인덱스이고, 범위 밖인 이벤트와 명령은 무시한다.
 pub fn create_mixer(
     config: MixerConfig,
     bank: Arc<KeysoundBank>,
@@ -221,7 +221,7 @@ pub fn create_mixer(
     // SPSC 큐는 생산자가 하나여야 해서 입력 스레드용 큐를 따로 둔다.
     let (input_producer, input_consumer) = rtrb::RingBuffer::new(COMMAND_QUEUE_CAPACITY);
     let shared = Arc::new(SharedState::default());
-    let keysound_count = bank.sounds().len();
+    let file_count = bank.sounds().len();
     let render = MixerRender {
         commands: consumer,
         input_commands: input_consumer,
@@ -231,7 +231,7 @@ pub fn create_mixer(
         timeline_cursor: 0,
         timeline_zero_frame: 0,
         voices: vec![Voice::IDLE; config.voice_count()],
-        voice_of_keysound: vec![None; keysound_count],
+        voice_of_file: vec![None; file_count],
         pending_plays: Vec::with_capacity(PENDING_PLAY_CAPACITY),
         rendered_frames: 0,
         next_voice_serial: 0,
@@ -336,6 +336,7 @@ impl MixerInput {
 struct Voice {
     active: bool,
     keysound: u16,
+    file: u16,
     start_frame: u64,
     stop_frame: u64,
     serial: u64,
@@ -345,6 +346,7 @@ impl Voice {
     const IDLE: Self = Self {
         active: false,
         keysound: 0,
+        file: 0,
         start_frame: 0,
         stop_frame: u64::MAX,
         serial: 0,
@@ -368,7 +370,7 @@ pub struct MixerRender {
     timeline_cursor: usize,
     timeline_zero_frame: u64,
     voices: Vec<Voice>,
-    voice_of_keysound: Vec<Option<u16>>,
+    voice_of_file: Vec<Option<u16>>,
     pending_plays: Vec<PendingPlay>,
     rendered_frames: u64,
     next_voice_serial: u64,
@@ -476,7 +478,7 @@ impl MixerRender {
             }
             MixerCommand::StopAllVoices => {
                 self.voices.fill(Voice::IDLE);
-                self.voice_of_keysound.fill(None);
+                self.voice_of_file.fill(None);
                 self.pending_plays.clear();
             }
         }
@@ -560,18 +562,20 @@ impl MixerRender {
     }
 
     fn start_voice(&mut self, keysound: u16, start_frame: u64, cycle_start: u64) {
-        let keysound_index = usize::from(keysound);
-        let Some(sound) = self.bank.sounds().get(keysound_index) else {
+        let Some(slice) = self.bank.slice(keysound) else {
             return;
         };
-        if sound.samples.is_empty() {
+        if slice.start_frame >= slice.end_frame {
             return;
         }
+        let file_index = usize::from(slice.file);
 
-        // 같은 키음이 다시 시작되면 이전 보이스를 그 프레임에서 끊는다. IIDX 동작 자료는 찾지 못했고,
+        // 같은 키음 파일이 다시 시작되면 이전 보이스를 그 프레임에서 끊는다. IIDX 동작 자료는 찾지 못했고,
         // BGM과 건반을 구분하지 않는 beatoraja 관례를 따른다.
         // https://github.com/exch-bms2/beatoraja/blob/cdd5ffaaef52ca228b01f1b7af2adbf7c4a4a66a/src/bms/player/beatoraja/audio/AbstractAudioDriver.java
-        if let Some(previous) = self.voice_of_keysound[keysound_index] {
+        // 구간이 아니라 파일 단위로 끊는다. bmson은 한 파일을 노트마다 잘라 이어 재생하는데,
+        // 파일 끝까지 재생하는 구간이 같은 파일의 다음 구간과 겹쳐 두 번 들리지 않게 한다(ADR 0035).
+        if let Some(previous) = self.voice_of_file[file_index] {
             let voice = &mut self.voices[usize::from(previous)];
             voice.stop_frame = voice.stop_frame.min(start_frame);
         }
@@ -581,9 +585,9 @@ impl MixerRender {
             None => {
                 self.shared.stolen_voices.fetch_add(1, Ordering::Relaxed);
                 let oldest = self.oldest_voice();
-                let stolen_keysound = usize::from(self.voices[oldest].keysound);
-                if self.voice_of_keysound[stolen_keysound] == Some(oldest as u16) {
-                    self.voice_of_keysound[stolen_keysound] = None;
+                let stolen_file = usize::from(self.voices[oldest].file);
+                if self.voice_of_file[stolen_file] == Some(oldest as u16) {
+                    self.voice_of_file[stolen_file] = None;
                 }
                 oldest
             }
@@ -591,12 +595,13 @@ impl MixerRender {
         self.voices[slot] = Voice {
             active: true,
             keysound,
+            file: slice.file,
             start_frame: start_frame.max(cycle_start),
             stop_frame: u64::MAX,
             serial: self.next_voice_serial,
         };
         self.next_voice_serial += 1;
-        self.voice_of_keysound[keysound_index] = Some(slot as u16);
+        self.voice_of_file[file_index] = Some(slot as u16);
     }
 
     fn oldest_voice(&self) -> usize {
@@ -612,15 +617,18 @@ impl MixerRender {
         if !voice.active {
             return;
         }
-        let sound = self.bank.get(voice.keysound);
-        let natural_end = voice.start_frame + sound.frame_count() as u64;
+        let Some(slice) = self.bank.slice(voice.keysound) else {
+            return;
+        };
+        let sound = self.bank.get(slice.file);
+        let natural_end = voice.start_frame + (slice.end_frame - slice.start_frame) as u64;
         let voice_end = natural_end.min(voice.stop_frame);
         let from = voice.start_frame.max(cycle_start);
         let to = voice_end.min(cycle_end);
 
         if from < to {
             let out_offset = (from - cycle_start) as usize;
-            let source_offset = (from - voice.start_frame) as usize;
+            let source_offset = slice.start_frame + (from - voice.start_frame) as usize;
             let frame_count = (to - from) as usize;
             let out_frames = &mut out[out_offset * OUTPUT_CHANNEL_COUNT
                 ..(out_offset + frame_count) * OUTPUT_CHANNEL_COUNT];
@@ -645,9 +653,9 @@ impl MixerRender {
 
         if voice_end <= cycle_end {
             self.voices[voice_index].active = false;
-            let keysound_index = usize::from(voice.keysound);
-            if self.voice_of_keysound[keysound_index] == Some(voice_index as u16) {
-                self.voice_of_keysound[keysound_index] = None;
+            let file_index = usize::from(voice.file);
+            if self.voice_of_file[file_index] == Some(voice_index as u16) {
+                self.voice_of_file[file_index] = None;
             }
         }
     }

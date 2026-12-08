@@ -66,13 +66,80 @@ impl Keysound {
     }
 }
 
+/// 키음 파일 한 구간. `file`은 `load_keysounds`에 넘긴 경로의 인덱스다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeysoundSliceFrames {
+    pub file: u16,
+    pub start_frame: u64,
+    /// `None`이면 파일 끝까지다.
+    pub frame_count: Option<u64>,
+}
+
+/// 파일 길이 안으로 자른 구간. 끝은 포함하지 않는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ResolvedSlice {
+    file: u16,
+    start_frame: usize,
+    end_frame: usize,
+}
+
+/// 디코딩한 키음 파일과 그 파일을 가리키는 구간 목록. 믹서 명령의 키음 인덱스는 구간 인덱스다.
+/// 구간은 파일 샘플을 복사하지 않고 가리키기만 한다.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeysoundBank {
     sounds: Vec<Keysound>,
+    slices: Vec<ResolvedSlice>,
 }
 
 impl KeysoundBank {
-    /// `index`는 `load_keysounds`에 넘긴 경로의 인덱스(`KeysoundId.0`)다.
+    fn whole_files(sounds: Vec<Keysound>) -> Self {
+        let slices = sounds
+            .iter()
+            .enumerate()
+            .map(|(file, sound)| ResolvedSlice {
+                file: file as u16,
+                start_frame: 0,
+                end_frame: sound.frame_count(),
+            })
+            .collect();
+        Self { sounds, slices }
+    }
+
+    /// 구간 목록을 `slices`로 바꾼다. `load_keysounds` 직후에는 파일마다 파일 전체를 가리키는 구간이 하나씩 있다.
+    /// 파일 길이를 넘는 구간은 파일 끝에서 자른다.
+    ///
+    /// # Panics
+    ///
+    /// `slices`가 65536개를 넘거나, `file`이 파일 수 이상이면 패닉한다.
+    #[must_use]
+    pub fn with_slices(mut self, slices: &[KeysoundSliceFrames]) -> Self {
+        assert!(
+            slices.len() <= usize::from(u16::MAX) + 1,
+            "키음 인덱스는 u16 범위여야 한다"
+        );
+        self.slices = slices
+            .iter()
+            .map(|slice| {
+                let file_frames = self.sounds[usize::from(slice.file)].frame_count();
+                let start_frame = usize::try_from(slice.start_frame)
+                    .unwrap_or(usize::MAX)
+                    .min(file_frames);
+                let end_frame = slice.frame_count.map_or(file_frames, |count| {
+                    start_frame
+                        .saturating_add(usize::try_from(count).unwrap_or(usize::MAX))
+                        .min(file_frames)
+                });
+                ResolvedSlice {
+                    file: slice.file,
+                    start_frame,
+                    end_frame,
+                }
+            })
+            .collect();
+        self
+    }
+
+    /// `index`는 `load_keysounds`에 넘긴 경로의 인덱스다.
     ///
     /// # Panics
     ///
@@ -81,8 +148,17 @@ impl KeysoundBank {
         &self.sounds[usize::from(index)]
     }
 
+    /// 파일 목록. `load_keysounds`에 넘긴 경로 순서다.
     pub fn sounds(&self) -> &[Keysound] {
         &self.sounds
+    }
+
+    pub fn slice_count(&self) -> usize {
+        self.slices.len()
+    }
+
+    fn slice(&self, index: u16) -> Option<ResolvedSlice> {
+        self.slices.get(usize::from(index)).copied()
     }
 }
 
@@ -123,7 +199,7 @@ pub struct KeysoundLoadResult {
 
 /// 키음 파일을 모두 읽어 디코딩하고 `MIXER_SAMPLE_RATE_HZ`로 변환한다. 플레이 전에 한 번 호출한다.
 ///
-/// `paths[i]`의 결과가 `bank.get(i)`다. 적힌 파일이 없으면 대소문자를 무시하고 찾은 뒤
+/// `paths[i]`의 결과가 `bank.get(i)`이고, 구간 `i`가 그 파일 전체를 가리킨다. 적힌 파일이 없으면 대소문자를 무시하고 찾은 뒤
 /// 같은 이름의 다른 확장자를 찾는다. 찾지 못하거나 디코딩에 실패한 키음은 빈 샘플로 두고
 /// `log::warn!`과 `failures`에 남긴다. 결과는 스레드 수나 실행 순서와 관계없이 같다.
 ///
@@ -155,7 +231,7 @@ pub fn load_keysounds(paths: &[PathBuf]) -> KeysoundLoadResult {
         }
     }
     KeysoundLoadResult {
-        bank: KeysoundBank { sounds },
+        bank: KeysoundBank::whole_files(sounds),
         failures,
     }
 }
