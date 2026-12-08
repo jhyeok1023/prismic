@@ -2,7 +2,7 @@
 members = ["crates/prismic-audio", "crates/prismic-bga", "crates/prismic-bms", "crates/prismic-config", "crates/prismic-gpu", "crates/prismic-input", "crates/prismic-judge", "crates/prismic-launcher", "crates/prismic-library", "crates/prismic-log", "crates/prismic-pipewire", "crates/prismic-record", "crates/prismic-render", "crates/prismic-skin", "crates/prismic-text", "crates/prismic-windows"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 license = "BSD-3-Clause"
 
