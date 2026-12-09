@@ -50,7 +50,23 @@ pub struct Config {
     pub audio: AudioConfig,
     pub play: PlayConfig,
     pub keys: KeysConfig,
+    pub discord: DiscordConfig,
     pub launcher: LauncherConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiscordConfig {
+    /// 참이면 게임이 Discord 상태에 지금 화면과 곡을 보인다.
+    pub rich_presence: bool,
+}
+
+impl Default for DiscordConfig {
+    fn default() -> Self {
+        Self {
+            rich_presence: true,
+        }
+    }
 }
 
 /// 런처만 읽는 설정. 게임은 이 값을 쓰지 않는다.
@@ -648,6 +664,7 @@ mod tests {
         config.play.sudden_plus = true;
         config.play.sudden_white = 250;
         config.play.lift_white = 100;
+        config.discord.rich_presence = false;
 
         let text = toml::to_string_pretty(&config).unwrap();
         assert_eq!(parse(&text).unwrap(), config);
@@ -694,6 +711,13 @@ mod tests {
             assert!(text.contains(&format!("language = \"{tag}\"")), "{text}");
         }
         assert!(parse("[launcher]\nlanguage = \"fr\"\n").is_err());
+    }
+
+    #[test]
+    fn discord_rich_presence_is_on_unless_turned_off() {
+        assert!(Config::default().discord.rich_presence);
+        let config = parse("[discord]\nrich_presence = false\n").unwrap();
+        assert!(!config.discord.rich_presence);
     }
 
     #[test]

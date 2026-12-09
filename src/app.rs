@@ -9,7 +9,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use prismic_config::{AudioConfig, Config, ScreenSkin};
+use prismic_discord::{Activity, DiscordPresence};
 use prismic_gpu::{GpuError, ImageRgba8, TextureSetId, TextureUploader};
+use prismic_library::Difficulty;
 use prismic_record::{BestRecord, BestRecords, RecordStore};
 use prismic_render::{GreenNumber, LaneCover, SpriteList};
 use prismic_text::{ATLAS_SIZE_PX, TextRenderer};
@@ -20,6 +22,7 @@ use crate::menu::{
 };
 use crate::play::{PlaySession, PlayStatus};
 use crate::play_skin_textures::{PlaySkinSource, PlaySkinTextures};
+use crate::presence::{self, SongInfo};
 use crate::preview::SongPreview;
 use crate::result::{self, PlayResult};
 use crate::select_skin::{
@@ -430,6 +433,8 @@ struct Loading {
     /// ESC로 곡 선택으로 돌아가려 한다.
     cancel_requested: bool,
     title: String,
+    /// 곡 선택에서 왔으면 `start_song`이, CLI면 차트를 다 읽은 뒤 채운다. 플레이를 시작할 때 시작 시각을 넣어 보낸다.
+    song_presence: Option<Activity>,
     started: Instant,
     /// 첫 `update` 전에는 `None`. CLI 경로는 창을 띄우기 전에 로딩을 시작하므로 창 생성 시간을 재지 않으려는 것이다.
     last_update: Option<Instant>,
@@ -445,6 +450,7 @@ impl Loading {
             skip_requested: false,
             cancel_requested: false,
             title,
+            song_presence: None,
             started: Instant::now(),
             last_update: None,
             longest_frame_gap: Duration::ZERO,
@@ -515,6 +521,8 @@ pub(crate) struct App {
     best_records: BestRecords,
     phase: Phase,
     failed: bool,
+    /// 설정에서 껐으면 `None`.
+    discord: Option<DiscordPresence>,
 }
 
 impl App {
@@ -571,7 +579,9 @@ impl App {
             best_records: BestRecords::new(),
             phase: Phase::Menu,
             failed: false,
+            discord: start_discord(config),
         };
+        app.set_presence(presence::app_only());
         Ok((app, PLAIN_SPRITE_CAPACITY))
     }
 
@@ -621,6 +631,7 @@ impl App {
             best_records: BestRecords::new(),
             phase: Phase::Loading(Box::new(Loading::new(song, false, String::new()))),
             failed: false,
+            discord: start_discord(config),
         }
     }
 
@@ -689,12 +700,22 @@ impl App {
             image_cache: self.play_skin_textures.cache(),
         });
         let title = chart.title.clone();
+        let song_presence = presence::song(&SongInfo {
+            title: &chart.title,
+            subtitle: chart.subtitle.as_deref(),
+            artist: chart.artist.as_deref(),
+            difficulty: chart.difficulty,
+            play_level: chart.play_level,
+        });
         menu.preview.stop();
         let decide = menu.start_decide();
         if let Some(text) = &mut self.text {
             text.mark_atlas_dirty();
         }
-        self.phase = Phase::Loading(Box::new(Loading::new(song, decide, title)));
+        self.set_presence(song_presence.clone());
+        let mut loading = Loading::new(song, decide, title);
+        loading.song_presence = Some(song_presence);
+        self.phase = Phase::Loading(Box::new(loading));
     }
 
     /// 플레이를 못 하고(로드 실패·취소) 곡 선택으로 돌아가거나, CLI면 끝낸다.
@@ -713,8 +734,15 @@ impl App {
             Some(menu) => {
                 menu.restart_select();
                 self.phase = Phase::Menu;
+                self.set_presence(presence::app_only());
             }
             None => self.phase = Phase::Quit,
+        }
+    }
+
+    fn set_presence(&self, activity: Activity) {
+        if let Some(discord) = &self.discord {
+            discord.set(activity);
         }
     }
 
@@ -772,6 +800,18 @@ impl App {
         {
             loading.song = None;
             let loaded = result?;
+            if loading.song_presence.is_none() {
+                let meta = &loaded.chart.meta;
+                let song_presence = presence::song(&SongInfo {
+                    title: meta.title.as_deref().unwrap_or_default(),
+                    subtitle: meta.subtitle.as_deref(),
+                    artist: meta.artist.as_deref(),
+                    difficulty: Difficulty::from_bms(meta.difficulty),
+                    play_level: meta.play_level,
+                });
+                self.set_presence(song_presence.clone());
+                loading.song_presence = Some(song_presence);
+            }
             let best = self.best_records.get(&loaded.chart.meta.sha256).copied();
             let mut play = PlaySession::prepare(
                 loaded,
@@ -835,6 +875,7 @@ impl App {
                     result,
                     started: false,
                 }));
+                self.set_presence(presence::app_only());
             }
             _ => self.return_to_menu(),
         }
@@ -934,6 +975,13 @@ fn save_play_settings(
     Ok(())
 }
 
+fn start_discord(config: &Config) -> Option<DiscordPresence> {
+    config
+        .discord
+        .rich_presence
+        .then(|| DiscordPresence::start(presence::DISCORD_APPLICATION_ID))
+}
+
 fn start_records() -> Option<RecordStore> {
     match prismic_config::records_path() {
         Ok(path) => Some(RecordStore::spawn(path)),
@@ -1010,6 +1058,10 @@ impl window::App for App {
                             // 플레이 세트의 아틀라스 슬롯은 비어 있으므로 다음 프레임에 통째로 올린다.
                             if let Some(text) = &mut self.text {
                                 text.mark_atlas_dirty();
+                            }
+                            if let Some(mut song_presence) = loading.song_presence.take() {
+                                song_presence.start_unix_sec = Some(presence::now_unix_sec());
+                                self.set_presence(song_presence);
                             }
                             self.phase = Phase::Playing(Box::new(play));
                         }

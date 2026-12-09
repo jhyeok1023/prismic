@@ -36,6 +36,7 @@ pub(crate) enum Text {
     TabAudio,
     TabPlay,
     TabKeys,
+    TabEtc,
     ScreenPlay,
     ScreenSelect,
     ScreenDecide,
@@ -84,6 +85,7 @@ pub(crate) enum Text {
     OffsetHelp,
     Autoplay,
     Bga,
+    DiscordRichPresence,
     Launched,
     NoExePath,
 }
@@ -98,6 +100,7 @@ pub(crate) fn tr(language: Language, text: Text) -> &'static str {
         TabAudio => pick(l, "오디오", "Audio", "オーディオ", "音频"),
         TabPlay => pick(l, "플레이", "Play", "プレイ", "游玩"),
         TabKeys => pick(l, "키 설정", "Keys", "キー設定", "按键设置"),
+        TabEtc => pick(l, "기타", "Other", "その他", "其他"),
         ScreenPlay => pick(l, "플레이", "Play", "プレイ", "游玩"),
         ScreenSelect => pick(l, "곡 선택", "Song select", "選曲", "选曲"),
         ScreenDecide => pick(
@@ -332,6 +335,13 @@ pub(crate) fn tr(language: Language, text: Text) -> &'static str {
             "自动演奏（不保存记录）",
         ),
         Bga => pick(l, "BGA", "BGA", "BGA", "BGA"),
+        DiscordRichPresence => pick(
+            l,
+            "Discord에 플레이 중인 곡 표시",
+            "Show the song you are playing on Discord",
+            "Discordにプレイ中の曲を表示",
+            "在 Discord 上显示正在游玩的曲目",
+        ),
         Launched => pick(
             l,
             "게임을 실행했습니다",
@@ -614,7 +624,7 @@ pub(crate) fn launch_failed(language: Language, exe: &Path, error: &str) -> Stri
 mod tests {
     use super::*;
 
-    const ALL_TEXTS: [Text; 56] = {
+    const ALL_TEXTS: [Text; 58] = {
         use Text::*;
         [
             TabSkin,
@@ -623,6 +633,7 @@ mod tests {
             TabAudio,
             TabPlay,
             TabKeys,
+            TabEtc,
             ScreenPlay,
             ScreenSelect,
             ScreenDecide,
@@ -671,6 +682,7 @@ mod tests {
             OffsetHelp,
             Autoplay,
             Bga,
+            DiscordRichPresence,
             Launched,
             NoExePath,
         ]
