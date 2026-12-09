@@ -2,8 +2,8 @@ use std::path::PathBuf;
 
 use crate::LoadError;
 use crate::chart::{
-    BgaEvent, BgaImageId, BgmEvent, Chart, ChartMeta, InvisibleNote, KeysoundId, Lane, Note,
-    NoteKind,
+    BgaEvent, BgaImageId, BgmEvent, Chart, ChartMeta, ChartTotal, InvisibleNote, KeysoundId,
+    KeysoundSlice, Lane, Note, NoteKind,
 };
 use crate::id::ObjId;
 use crate::parse::{Position, RawChannel, RawChart, RawNoteKind};
@@ -163,6 +163,9 @@ pub(crate) fn convert(raw: &RawChart, random_seed: u64) -> Result<Chart, LoadErr
         bar_lines_ns: timing.bar_lines_ns(),
         timing: timing.public_segments(),
         stops: timing.into_stops(),
+        keysounds: (0..keysound_paths.len())
+            .map(|file| KeysoundSlice::whole_file(file as u16))
+            .collect(),
         keysound_paths,
         bga_paths,
         random_seed,
@@ -229,7 +232,7 @@ pub(crate) fn meta_of(raw: &RawChart, initial_bpm: f64) -> ChartMeta {
         difficulty: raw.difficulty,
         rank: raw.rank,
         def_ex_rank: raw.def_ex_rank,
-        total: raw.total,
+        total: raw.total.map(ChartTotal::Absolute),
         initial_bpm,
         stage_file: file_path(raw.stage_file.as_deref()),
         banner: file_path(raw.banner.as_deref()),
@@ -239,7 +242,7 @@ pub(crate) fn meta_of(raw: &RawChart, initial_bpm: f64) -> ChartMeta {
 }
 
 /// 값 없는 `#STAGEFILE`·`#BANNER`는 파일이 없는 것으로 본다. 그대로 두면 차트 폴더 자체를 가리킨다.
-fn file_path(value: Option<&str>) -> Option<PathBuf> {
+pub(crate) fn file_path(value: Option<&str>) -> Option<PathBuf> {
     value
         .map(str::trim)
         .filter(|value| !value.is_empty())

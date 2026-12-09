@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod bmson;
 mod chart;
 mod control;
 mod convert;
@@ -16,8 +17,8 @@ use std::path::Path;
 use sha2::Digest;
 
 pub use chart::{
-    BgaEvent, BgaImageId, BgaLayer, BgmEvent, Chart, ChartMeta, InvisibleNote, KeysoundId, Lane,
-    Note, NoteKind, SpeedChange, StopEvent, TimingSegment,
+    BgaEvent, BgaImageId, BgaLayer, BgmEvent, Chart, ChartMeta, ChartTotal, InvisibleNote,
+    KeysoundId, KeysoundSlice, Lane, Note, NoteKind, SpeedChange, StopEvent, TimingSegment,
 };
 pub use pattern::{LaneOption, apply_lane_option};
 
@@ -33,7 +34,12 @@ pub enum LoadError {
     /// 2P 노트 채널이 있다(DP 차트). `load_library_chart`만 돌려준다.
     NotSinglePlay,
     /// 1P 건반 6·7번에 노트가 없다(5K 차트). `load_library_chart`만 돌려준다.
+    /// bmson은 `mode_hint`가 `beat-5k`일 때 로드 함수 모두가 돌려준다.
     NotSevenKey,
+    /// bmson JSON을 읽지 못했다.
+    InvalidBmson(String),
+    /// bmson `mode_hint`가 beat 계열이 아니다(`popn-9k` 등).
+    UnsupportedMode(String),
 }
 
 impl std::fmt::Display for LoadError {
@@ -43,6 +49,8 @@ impl std::fmt::Display for LoadError {
             Self::NoPlayableNotes => write!(f, "chart has no playable 7K SP notes"),
             Self::NotSinglePlay => write!(f, "chart has 2P notes (DP)"),
             Self::NotSevenKey => write!(f, "chart has no notes on keys 6 and 7 (5K)"),
+            Self::InvalidBmson(error) => write!(f, "invalid bmson: {error}"),
+            Self::UnsupportedMode(mode) => write!(f, "unsupported bmson mode_hint `{mode}`"),
         }
     }
 }
@@ -77,6 +85,24 @@ pub fn load_chart_with_seed(bytes: &[u8], seed: u64) -> Result<Chart, LoadError>
     Ok(chart)
 }
 
+/// bmson 파일 바이트를 읽어 7K SP 차트로 만든다. 경로 처리와 경고는 `load_chart`와 같다.
+///
+/// # Errors
+///
+/// JSON을 읽지 못하면 `LoadError::InvalidBmson`, `mode_hint`가 `beat-7k`가 아니면
+/// `LoadError::NotSevenKey`·`LoadError::NotSinglePlay`·`LoadError::UnsupportedMode`,
+/// 7K SP로 칠 수 있는 노트가 없으면 `LoadError::NoPlayableNotes`를 돌려준다.
+pub fn load_bmson(bytes: &[u8]) -> Result<Chart, LoadError> {
+    let mut chart = bmson::convert(bytes)?;
+    chart.meta.sha256 = sha256_of(bytes);
+    Ok(chart)
+}
+
+fn is_bmson_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("bmson"))
+}
+
 /// 곡 목록용으로 읽은 차트.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LibraryChart {
@@ -92,10 +118,17 @@ pub struct LibraryChart {
 ///
 /// 파일을 읽지 못하면 `LoadError::Io`, 1P 노트 채널이 없으면 `LoadError::NoPlayableNotes`,
 /// 2P 노트 채널이 있으면 `LoadError::NotSinglePlay`, 1P 건반 6·7번에 노트가 없으면(5K 차트)
-/// `LoadError::NotSevenKey`를 돌려준다.
+/// `LoadError::NotSevenKey`를 돌려준다. 확장자가 `.bmson`이면 `load_bmson`의 에러를 돌려준다.
 pub fn load_library_chart(path: &Path, seed: u64) -> Result<LibraryChart, LoadError> {
     let bytes = std::fs::read(path).map_err(LoadError::Io)?;
-    let mut library_chart = library_chart(&bytes, seed)?;
+    let mut library_chart = if is_bmson_path(path) {
+        LibraryChart {
+            chart: load_bmson(&bytes)?,
+            has_random: false,
+        }
+    } else {
+        library_chart(&bytes, seed)?
+    };
     join_chart_dir(&mut library_chart.chart, path);
     Ok(library_chart)
 }
@@ -128,14 +161,18 @@ fn sha256_of(bytes: &[u8]) -> [u8; 32] {
     sha2::Sha256::digest(bytes).into()
 }
 
-/// 파일을 읽어 `load_chart`로 로드하고, 키음·BGA·STAGEFILE·BANNER 경로를 차트 파일이 있는 폴더 기준으로 합친다.
+/// 파일을 읽어 `load_chart`(확장자가 `.bmson`이면 `load_bmson`)로 로드하고, 키음·BGA·STAGEFILE·BANNER 경로를 차트 파일이 있는 폴더 기준으로 합친다.
 ///
 /// # Errors
 ///
-/// 파일을 읽지 못하면 `LoadError::Io`, 그 밖에는 `load_chart`와 같다.
+/// 파일을 읽지 못하면 `LoadError::Io`, 그 밖에는 `load_chart`·`load_bmson`과 같다.
 pub fn load_chart_file(path: &Path) -> Result<Chart, LoadError> {
     let bytes = std::fs::read(path).map_err(LoadError::Io)?;
-    let mut chart = load_chart(&bytes)?;
+    let mut chart = if is_bmson_path(path) {
+        load_bmson(&bytes)?
+    } else {
+        load_chart(&bytes)?
+    };
     join_chart_dir(&mut chart, path);
     Ok(chart)
 }

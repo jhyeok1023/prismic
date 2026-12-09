@@ -33,9 +33,40 @@ impl Lane {
     }
 }
 
-/// `Chart::keysound_paths`의 인덱스.
+/// `Chart::keysounds`의 인덱스.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct KeysoundId(pub u16);
+
+/// 키음 파일 한 구간. BMS는 파일마다 파일 전체를 가리키는 슬라이스가 하나씩 있다.
+/// bmson은 한 파일을 노트마다 잘라 이어 재생하므로 노트마다 슬라이스가 하나씩 있다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeysoundSlice {
+    /// `Chart::keysound_paths`의 인덱스.
+    pub file: u16,
+    /// 파일 처음부터 잰 재생 시작 위치.
+    pub start_ns: i64,
+    /// `None`이면 파일 끝까지 재생한다.
+    pub length_ns: Option<i64>,
+}
+
+impl KeysoundSlice {
+    pub const fn whole_file(file: u16) -> Self {
+        Self {
+            file,
+            start_ns: 0,
+            length_ns: None,
+        }
+    }
+}
+
+/// 게이지 회복량을 정하는 TOTAL 값.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ChartTotal {
+    /// BMS `#TOTAL`. 그대로 TOTAL로 쓴다.
+    Absolute(f64),
+    /// bmson `total`. 100이 IIDX 기본 TOTAL 식의 값이고, 그에 대한 백분율이다.
+    PercentOfDefault(f64),
+}
 
 /// `Chart::bga_paths`의 인덱스.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -116,7 +147,8 @@ pub struct StopEvent {
     pub duration_ns: i64,
 }
 
-/// `#RANK`, `#DEFEXRANK`는 판정에 쓰지 않고 원값만 보관한다. `#TOTAL`은 게이지 회복량에 쓴다(`prismic-judge`).
+/// `#RANK`, `#DEFEXRANK`(bmson `judge_rank`)는 판정에 쓰지 않고 원값만 보관한다.
+/// `total`은 게이지 회복량에 쓴다(`prismic-judge`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ChartMeta {
     pub title: Option<String>,
@@ -128,7 +160,7 @@ pub struct ChartMeta {
     pub difficulty: Option<u8>,
     pub rank: Option<i64>,
     pub def_ex_rank: Option<i64>,
-    pub total: Option<f64>,
+    pub total: Option<ChartTotal>,
     pub initial_bpm: f64,
     pub stage_file: Option<PathBuf>,
     pub banner: Option<PathBuf>,
@@ -150,7 +182,9 @@ pub struct Chart {
     pub bar_lines_ns: Vec<i64>,
     pub timing: Vec<TimingSegment>,
     pub stops: Vec<StopEvent>,
+    /// 키음 파일 목록. 노트는 이 목록이 아니라 `keysounds`를 가리킨다.
     pub keysound_paths: Vec<PathBuf>,
+    pub keysounds: Vec<KeysoundSlice>,
     pub bga_paths: Vec<PathBuf>,
     /// `#RANDOM`에 쓴 시드. `load_chart_with_seed`에 넘기면 같은 차트를 다시 만든다.
     pub random_seed: u64,

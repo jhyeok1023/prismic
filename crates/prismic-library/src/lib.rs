@@ -18,7 +18,7 @@ pub use details::{
     NoteCounts, NoteTypeColumn, bpm_range, note_types_per_second, song_length_ns,
 };
 
-const CHART_EXTENSIONS: [&str; 3] = ["bms", "bme", "bml"];
+const CHART_EXTENSIONS: [&str; 4] = ["bms", "bme", "bml", "bmson"];
 /// 목록용 로드의 `#RANDOM` 시드. 고정해서 `#RANDOM` 차트도 실행할 때마다 같은 분기를 보여준다.
 const LIBRARY_RANDOM_SEED: u64 = 0;
 

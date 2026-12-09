@@ -1,4 +1,4 @@
-use prismic_bms::{Chart, NoteKind};
+use prismic_bms::{Chart, ChartTotal, NoteKind};
 
 use crate::{JudgeEvent, Judgment};
 
@@ -35,11 +35,16 @@ pub fn judged_note_count(chart: &Chart) -> u32 {
 }
 
 /// 게이지 회복량을 정하는 TOTAL. `#TOTAL`이 없으면 IIDX 식으로 노트 수에서 계산한다.
+/// bmson `total`은 그 IIDX 식 값에 대한 백분율이다.
 pub fn chart_total(chart: &Chart) -> f64 {
-    chart
-        .meta
-        .total
-        .unwrap_or_else(|| default_total(judged_note_count(chart)))
+    let default = || default_total(judged_note_count(chart));
+    match chart.meta.total {
+        Some(ChartTotal::Absolute(total)) => total,
+        // https://bmson-spec.readthedocs.io/en/master/doc/index.html#bmsoninfo : total 100이
+        // IIDX 식 회복량이다. beatoraja는 #TOTAL과 같은 절댓값으로 쓰지만 명세를 따른다(ADR 0035).
+        Some(ChartTotal::PercentOfDefault(percent)) => percent / 100.0 * default(),
+        None => default(),
+    }
 }
 
 /// IIDX NORMAL 그루브 게이지. 회복량은 `#TOTAL`로 정한다: PGREAT 하나가 `TOTAL ÷ 노트 수`(%)를 올린다.

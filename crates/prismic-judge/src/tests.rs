@@ -1,4 +1,4 @@
-use prismic_bms::{Chart, KeysoundId, Lane, load_chart};
+use prismic_bms::{Chart, ChartTotal, KeysoundId, Lane, load_chart};
 
 use super::*;
 use crate::windows::{
@@ -331,6 +331,16 @@ fn gauge_without_total_uses_iidx_formula() {
     let chart = load("#00111:01010101\n");
     let expected_total = 7.605 * 4.0 / (0.01 * 4.0 + 6.5);
     assert!((GrooveGauge::new(&chart).gain_percent() - expected_total / 4.0).abs() < 1e-12);
+}
+
+#[test]
+fn bmson_total_is_a_percent_of_the_iidx_formula() {
+    let mut chart = load("#00111:01010101\n");
+    let default_total = 7.605 * 4.0 / (0.01 * 4.0 + 6.5);
+    chart.meta.total = Some(ChartTotal::PercentOfDefault(100.0));
+    assert!((chart_total(&chart) - default_total).abs() < 1e-12);
+    chart.meta.total = Some(ChartTotal::PercentOfDefault(120.0));
+    assert!((chart_total(&chart) - default_total * 1.2).abs() < 1e-12);
 }
 
 #[test]

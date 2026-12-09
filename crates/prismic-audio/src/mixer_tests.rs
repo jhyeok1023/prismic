@@ -18,7 +18,7 @@ fn stereo(samples: &[f32]) -> Keysound {
 }
 
 fn bank(sounds: Vec<Keysound>) -> Arc<KeysoundBank> {
-    Arc::new(KeysoundBank { sounds })
+    Arc::new(KeysoundBank::whole_files(sounds))
 }
 
 fn render_frames(render: &mut MixerRender, frames: usize) -> Vec<f32> {
@@ -121,6 +121,76 @@ fn different_keysounds_overlap() {
     });
     let out = render_frames(&mut render, 4);
     assert_eq!(left(&out), vec![0.25, 0.25, 0.5, 0.5]);
+}
+
+fn slice(file: u16, start_frame: u64, frame_count: Option<u64>) -> KeysoundSliceFrames {
+    KeysoundSliceFrames {
+        file,
+        start_frame,
+        frame_count,
+    }
+}
+
+const RAMP: [f32; 6] = [0.0625, 0.125, 0.1875, 0.25, 0.3125, 0.375];
+
+#[test]
+fn slice_plays_its_range_of_the_file() {
+    let bank = KeysoundBank::whole_files(vec![mono(&RAMP)]).with_slices(&[slice(0, 2, Some(3))]);
+    let (mut control, _input, mut render) =
+        create_mixer(MixerConfig::default(), Arc::new(bank), Vec::new());
+    control.send(MixerCommand::PlayAt {
+        keysound: 0,
+        frame: 1,
+    });
+    let out = render_frames(&mut render, 6);
+    assert_eq!(left(&out), vec![0.0, 0.1875, 0.25, 0.3125, 0.0, 0.0]);
+}
+
+#[test]
+fn slice_is_clamped_to_the_file_end() {
+    let bank = KeysoundBank::whole_files(vec![mono(&RAMP)]).with_slices(&[
+        slice(0, 4, None),
+        slice(0, 5, Some(10)),
+        slice(0, 9, None),
+    ]);
+    let (mut control, _input, mut render) =
+        create_mixer(MixerConfig::default(), Arc::new(bank), Vec::new());
+    control.send(MixerCommand::PlayAt {
+        keysound: 0,
+        frame: 0,
+    });
+    control.send(MixerCommand::PlayAt {
+        keysound: 2,
+        frame: 1,
+    });
+    let out = render_frames(&mut render, 4);
+    assert_eq!(left(&out), vec![0.3125, 0.375, 0.0, 0.0]);
+}
+
+#[test]
+fn another_slice_of_the_same_file_cuts_the_previous_voice() {
+    let bank = KeysoundBank::whole_files(vec![mono(&RAMP), mono(&ONE)]).with_slices(&[
+        slice(0, 0, None),
+        slice(0, 3, None),
+        slice(1, 0, None),
+    ]);
+    let (mut control, _input, mut render) =
+        create_mixer(MixerConfig::default(), Arc::new(bank), Vec::new());
+    for (keysound, frame) in [(0, 0), (2, 0), (1, 2)] {
+        control.send(MixerCommand::PlayAt { keysound, frame });
+    }
+    let out = render_frames(&mut render, 6);
+    assert_eq!(
+        left(&out),
+        vec![
+            0.0625 + 0.25,
+            0.125 + 0.25,
+            0.25 + 0.25,
+            0.3125 + 0.25,
+            0.375,
+            0.0
+        ]
+    );
 }
 
 #[test]

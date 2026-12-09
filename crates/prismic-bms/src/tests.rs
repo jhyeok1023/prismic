@@ -438,3 +438,183 @@ fn library_chart_takes_title_and_notes_from_the_same_random_branch() {
     }
     assert!(!library_chart(b"#00118:01\n", 0).unwrap().has_random);
 }
+
+fn bmson(info_extra: &str, body: &str) -> String {
+    format!(
+        r#"{{"version":"1.0.0","info":{{"title":"T","init_bpm":120,"resolution":240{info_extra}}},{body}}}"#
+    )
+}
+
+fn load_bmson_text(text: &str) -> Chart {
+    load_bmson(text.as_bytes()).expect("테스트 bmson은 로드돼야 한다")
+}
+
+const ONE_NOTE: &str =
+    r#""sound_channels":[{"name":"a.wav","notes":[{"x":1,"y":0,"l":0,"c":false}]}]"#;
+
+#[test]
+fn bmson_pulses_follow_bpm_and_stop_events() {
+    // 120 BPM에서 240 pulse = 1박 = 0.5초. 같은 pulse에서는 BPM을 먼저 바꾸고 그 BPM으로 STOP 길이를 정한다.
+    let chart = load_bmson_text(&bmson(
+        "",
+        r#""bpm_events":[{"y":480,"bpm":240}],"stop_events":[{"y":480,"duration":240}],
+        "sound_channels":[{"name":"a.wav","notes":[
+            {"x":1,"y":240,"l":0,"c":false},{"x":2,"y":480,"l":0,"c":false},{"x":8,"y":720,"l":0,"c":false}]}]"#,
+    ));
+    let times: Vec<(Lane, i64)> = chart.notes.iter().map(|n| (n.lane, n.time_ns)).collect();
+    assert_eq!(
+        times,
+        vec![
+            (Lane::Key1, NANOS_PER_SECOND / 2),
+            (Lane::Key2, NANOS_PER_SECOND),
+            (Lane::Scratch, NANOS_PER_SECOND + NANOS_PER_SECOND / 4 * 2),
+        ]
+    );
+    assert_eq!(chart.notes[2].beat, 3.0);
+    assert_eq!(
+        chart.stops,
+        vec![StopEvent {
+            time_ns: NANOS_PER_SECOND,
+            duration_ns: NANOS_PER_SECOND / 4,
+        }]
+    );
+}
+
+#[test]
+fn bmson_continuation_notes_slice_one_file() {
+    // 0과 480(c=true)은 이어 재생, 960(c=false)은 처음부터, 1200(c=true)이 마지막이라 끝까지 재생한다.
+    // 같은 pulse의 BGM(480)은 다음 노트를 찾을 때 건너뛰고, 같은 위치에서 같은 구간을 재생한다.
+    let chart = load_bmson_text(&bmson(
+        "",
+        r#""sound_channels":[{"name":"stem.wav","notes":[
+            {"x":1,"y":0,"l":0,"c":false},{"x":2,"y":480,"l":0,"c":true},{"x":0,"y":480,"l":0,"c":true},
+            {"x":3,"y":960,"l":0,"c":false},{"x":4,"y":1200,"l":0,"c":true}]}]"#,
+    ));
+    let slice_of = |lane: Lane| {
+        let note = chart.notes.iter().find(|note| note.lane == lane).unwrap();
+        chart.keysounds[usize::from(note.keysound.unwrap().0)]
+    };
+    let second = NANOS_PER_SECOND;
+    let slice = |start_ns, length_ns| KeysoundSlice {
+        file: 0,
+        start_ns,
+        length_ns,
+    };
+    assert_eq!(
+        chart.keysound_paths,
+        vec![std::path::PathBuf::from("stem.wav")]
+    );
+    assert_eq!(slice_of(Lane::Key1), slice(0, Some(second)));
+    assert_eq!(slice_of(Lane::Key2), slice(second, None));
+    assert_eq!(slice_of(Lane::Key3), slice(0, Some(second / 2)));
+    assert_eq!(slice_of(Lane::Key4), slice(second / 2, None));
+    let bgm = chart.keysounds[usize::from(chart.bgm_events[0].keysound.0)];
+    assert_eq!(bgm, slice(second, None));
+}
+
+#[test]
+fn bmson_long_notes_and_overlaps() {
+    let chart = load_bmson_text(&bmson(
+        "",
+        r#""sound_channels":[{"name":"a.wav","notes":[
+            {"x":1,"y":0,"l":480,"c":false},{"x":1,"y":240,"l":0,"c":false},{"x":1,"y":960,"l":0,"c":false}]}]"#,
+    ));
+    assert_eq!(chart.notes.len(), 2);
+    assert_eq!(
+        chart.notes[0].kind,
+        NoteKind::Long {
+            end_time_ns: NANOS_PER_SECOND,
+            end_beat: 2.0,
+            end_keysound: None,
+        }
+    );
+    assert_eq!(chart.notes[1].time_ns, 2 * NANOS_PER_SECOND);
+    assert_eq!(chart.bgm_events.len(), 1);
+    assert_eq!(chart.bgm_events[0].time_ns, NANOS_PER_SECOND / 2);
+}
+
+#[test]
+fn bmson_bar_lines_come_from_lines_or_default_to_four_beats() {
+    let given = load_bmson_text(&bmson(
+        "",
+        &format!(r#""lines":[{{"y":0}},{{"y":720}}],{ONE_NOTE}"#),
+    ));
+    assert_eq!(given.bar_lines_ns, vec![0, 3 * NANOS_PER_SECOND / 2]);
+    let generated = load_bmson_text(&bmson(
+        "",
+        r#""sound_channels":[{"name":"a.wav","notes":[{"x":1,"y":1000,"l":0,"c":false}]}]"#,
+    ));
+    assert_eq!(
+        generated.bar_lines_ns,
+        vec![0, 2 * NANOS_PER_SECOND, 4 * NANOS_PER_SECOND]
+    );
+}
+
+#[test]
+fn bmson_meta_and_defaults() {
+    let chart = load_bmson_text(&bmson(
+        r#","chart_name":"SP HYPER","level":9,"subartists":["obj: a","BGA: b"],
+        "eyecatch_image":"s.png","banner_image":"","preview_music":"p.wav","mode_hint":"beat-7k""#,
+        ONE_NOTE,
+    ));
+    assert_eq!(chart.meta.subtitle.as_deref(), Some("[SP HYPER]"));
+    assert_eq!(chart.meta.play_level, Some(9));
+    assert_eq!(chart.meta.sub_artist.as_deref(), Some("obj: a / BGA: b"));
+    assert_eq!(chart.meta.stage_file, Some("s.png".into()));
+    assert_eq!(chart.meta.banner, None);
+    assert_eq!(chart.meta.total, Some(ChartTotal::PercentOfDefault(100.0)));
+    assert_eq!(chart.meta.initial_bpm, 120.0);
+}
+
+#[test]
+fn bmson_rejects_other_modes_and_invalid_json() {
+    let mode =
+        |hint: &str| load_bmson(bmson(&format!(r#","mode_hint":"{hint}""#), ONE_NOTE).as_bytes());
+    assert!(matches!(mode("beat-5k"), Err(LoadError::NotSevenKey)));
+    assert!(matches!(mode("beat-14k"), Err(LoadError::NotSinglePlay)));
+    assert!(matches!(
+        mode("popn-9k"),
+        Err(LoadError::UnsupportedMode(_))
+    ));
+    assert!(matches!(load_bmson(b"{"), Err(LoadError::InvalidBmson(_))));
+}
+
+#[test]
+fn bmson_ignores_extension_fields_and_reads_bom() {
+    let text = bmson(
+        r#","ln_type":2"#,
+        r#""mine_channels":[],"sound_channels":[{"name":"a.wav","notes":[{"x":1,"y":0,"l":0,"c":false,"t":3}]}]"#,
+    );
+    let bytes = [b"\xEF\xBB\xBF".as_slice(), text.as_bytes()].concat();
+    assert_eq!(load_bmson(&bytes).unwrap().notes.len(), 1);
+}
+
+#[test]
+fn bmson_bga_layers_use_header_ids() {
+    let chart = load_bmson_text(&bmson(
+        "",
+        &format!(
+            r#""bga":{{"bga_header":[{{"id":5,"name":"bga.mp4"}},{{"id":7,"name":"l.png"}}],
+            "bga_events":[{{"y":0,"id":5}}],"layer_events":[{{"y":240,"id":7}}],"poor_events":[{{"y":0,"id":7}}]}},{ONE_NOTE}"#
+        ),
+    ));
+    assert_eq!(
+        chart.bga_paths,
+        vec![std::path::PathBuf::from("bga.mp4"), "l.png".into()]
+    );
+    assert_eq!(
+        chart.bga_events,
+        vec![
+            BgaEvent {
+                time_ns: 0,
+                layer: BgaLayer::Base,
+                image: BgaImageId(0)
+            },
+            BgaEvent {
+                time_ns: NANOS_PER_SECOND / 2,
+                layer: BgaLayer::Overlay,
+                image: BgaImageId(1)
+            },
+        ]
+    );
+}

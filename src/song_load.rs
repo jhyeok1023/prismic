@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
-use prismic_audio::{KeysoundBank, TimelineEvent, frame_from_chart_ns, load_keysounds};
+use prismic_audio::{
+    KeysoundBank, KeysoundSliceFrames, TimelineEvent, frame_from_chart_ns, load_keysounds,
+};
 use prismic_bga::BgaLoadResult;
 use prismic_bms::{Chart, LaneOption, NoteKind, load_chart_file};
 use prismic_config::ScreenSkin;
@@ -160,7 +162,8 @@ fn load(request: &SongRequest) -> Result<LoadedSong, String> {
     };
 
     let load_started = Instant::now();
-    let keysounds = load_keysounds(&chart.keysound_paths);
+    let mut keysounds = load_keysounds(&chart.keysound_paths);
+    keysounds.bank = keysounds.bank.with_slices(&keysound_slice_frames(&chart));
     let sample_bytes: usize = keysounds
         .bank
         .sounds()
@@ -407,6 +410,25 @@ fn print_skin_summary(skin: &PlaySkin, load_sec: f64) {
         count(|object| matches!(object, SkinObject::NowJudge(_))),
         count(|object| matches!(object, SkinObject::Image(_))),
     );
+}
+
+fn keysound_slice_frames(chart: &Chart) -> Vec<KeysoundSliceFrames> {
+    chart
+        .keysounds
+        .iter()
+        .map(|slice| {
+            let start_frame = frame_from_chart_ns(slice.start_ns);
+            // 길이를 따로 반올림하면 이어지는 구간 사이에 1프레임 틈이나 겹침이 생긴다.
+            let frame_count = slice.length_ns.map(|length_ns| {
+                frame_from_chart_ns(slice.start_ns.saturating_add(length_ns)) - start_frame
+            });
+            KeysoundSliceFrames {
+                file: slice.file,
+                start_frame,
+                frame_count,
+            }
+        })
+        .collect()
 }
 
 /// 실제 플레이: BGM만 미리 재생한다. 노트 키음은 입력으로만 재생하고, 놓친 노트의 키음은 내지 않는다.

@@ -65,7 +65,7 @@ fn collects_chart_files_recursively_in_path_order() {
     let paths = collect_chart_paths(&[dir.0.clone(), dir.0.join("missing")]);
     assert_eq!(
         names(&paths, &dir.0),
-        ["a/deep/x.bml", "a/y.bms", "b/song.BME"]
+        ["a/deep/x.bml", "a/y.bms", "a/z.bmson", "b/song.BME"]
     );
 }
 
@@ -90,6 +90,27 @@ fn scan_skips_charts_without_7k_notes_and_reports_progress() {
     assert_eq!(entry.artist.as_deref(), Some("someone"));
     assert_eq!(entry.difficulty, Difficulty::Hyper);
     assert_eq!(entry.play_level, Some(10));
+}
+
+#[test]
+fn scan_reads_7k_bmson_and_skips_other_modes() {
+    let dir = TempDir::new("scan-bmson");
+    let chart = |mode: &str| {
+        format!(
+            r#"{{"version":"1.0.0","info":{{"title":"Neon","chart_name":"SP HYPER","level":9,
+            "init_bpm":130,"mode_hint":"{mode}"}},
+            "sound_channels":[{{"name":"a.wav","notes":[{{"x":1,"y":0,"l":0,"c":false}}]}}]}}"#
+        )
+    };
+    let seven = dir.write("s/7.bmson", &chart("beat-7k"));
+    let nine = dir.write("s/9.bmson", &chart("popn-9k"));
+    let result = scan(&[nine, seven.clone()], |_| {});
+    assert_eq!(result.skipped, 1);
+    assert_eq!(result.charts.len(), 1);
+    let entry = &result.charts[0];
+    assert_eq!(entry.path, seven);
+    assert_eq!(entry.subtitle.as_deref(), Some("[SP HYPER]"));
+    assert_eq!(entry.play_level, Some(9));
 }
 
 #[test]
