@@ -20,6 +20,9 @@ const DEFAULT_MODE_HINT: &str = "beat-7k";
 const DEFAULT_TOTAL_PERCENT: f64 = 100.0;
 // https://bmson-spec.readthedocs.io/en/master/doc/index.html#barline : lines가 null이면 4/4 마디선을 만든다.
 const BEATS_PER_DEFAULT_MEASURE: f64 = 4.0;
+// 아주 작은 resolution이나 큰 y로 마디선 Vec이 메모리를 다 잡아 부팅 스캔이 죽지 않게 상한을 둔다.
+// BMS 마디 번호가 세 자리라 1000마디면 충분하다. https://hitkey.bms.ms/cmds.htm#CHANNEL
+const MAX_GENERATED_MEASURES: u64 = 1000;
 
 #[derive(Deserialize)]
 struct Bmson {
@@ -489,7 +492,7 @@ fn last_pulse(bmson: &Bmson) -> u64 {
         .iter()
         .flatten()
         .flat_map(|channel| channel.notes.iter().flatten())
-        .map(|note| note.y + note.l);
+        .map(|note| note.y.saturating_add(note.l));
     let bpm_ys = bmson.bpm_events.iter().flatten().map(|event| event.y);
     let stop_ys = bmson.stop_events.iter().flatten().map(|event| event.y);
     note_ends.chain(bpm_ys).chain(stop_ys).max().unwrap_or(0)
@@ -502,7 +505,15 @@ fn bar_lines_ns(lines: Option<&[Pulse]>, last_pulse: u64, timing: &PulseTiming) 
         // jbms-parser는 마디선을 만들지 않지만 명세를 따른다(ADR 0035).
         None => {
             let pulses_per_measure = timing.pulses_per_beat * BEATS_PER_DEFAULT_MEASURE;
-            let measure_count = (last_pulse as f64 / pulses_per_measure).floor() as u64 + 1;
+            let measures = (last_pulse as f64 / pulses_per_measure).floor();
+            let measure_count = if measures < MAX_GENERATED_MEASURES as f64 {
+                measures as u64 + 1
+            } else {
+                log::warn!(
+                    "bmson: default bar lines exceed {MAX_GENERATED_MEASURES} measures; stopping there"
+                );
+                MAX_GENERATED_MEASURES
+            };
             (0..=measure_count)
                 .map(|measure| {
                     timing

@@ -551,6 +551,17 @@ fn bmson_bar_lines_come_from_lines_or_default_to_four_beats() {
 }
 
 #[test]
+fn bmson_generated_bar_lines_are_capped() {
+    for (resolution, y) in [("1e-300", 1000u64), ("240", 1_000_000_000_000_000_000)] {
+        let text = format!(
+            r#"{{"version":"1.0.0","info":{{"title":"T","init_bpm":120,"resolution":{resolution}}},"sound_channels":[{{"name":"a.wav","notes":[{{"x":1,"y":{y},"l":0,"c":false}}]}}]}}"#
+        );
+        let chart = load_bmson_text(&text);
+        assert!(chart.bar_lines_ns.len() <= 1001);
+    }
+}
+
+#[test]
 fn bmson_meta_and_defaults() {
     let chart = load_bmson_text(&bmson(
         r#","chart_name":"SP HYPER","level":9,"subartists":["obj: a","BGA: b"],
