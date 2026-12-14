@@ -3,6 +3,7 @@
 //! 설정의 BMS 폴더를 훑어 곡 목록을 만든다. 폴더 하나가 곡 하나다. SDL에 의존하지 않는다.
 
 use std::collections::BTreeMap;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -166,10 +167,27 @@ pub fn scan(paths: &[PathBuf], mut on_progress: impl FnMut(ScanProgress<'_>)) ->
                     let Some(path) = paths.get(index) else {
                         break;
                     };
-                    let entry = match load_library_chart(path, LIBRARY_RANDOM_SEED) {
-                        Ok(chart) => Some(entry_of(path, chart)),
-                        Err(error) => {
+                    // 내려받은 차트 하나가 파서를 패닉시켜도 부팅 전체가 막히면 안 되므로 그 차트만 건너뛴다.
+                    // 클로저는 `path`를 읽기만 하고 소유한 결과를 돌려주므로 unwind 후 깨진 상태가 남지 않는다.
+                    let loaded = panic::catch_unwind(AssertUnwindSafe(|| {
+                        load_library_chart(path, LIBRARY_RANDOM_SEED)
+                    }));
+                    let entry = match loaded {
+                        Ok(Ok(chart)) => Some(entry_of(path, chart)),
+                        Ok(Err(error)) => {
                             log::debug!("{}: {error}", path.display());
+                            None
+                        }
+                        Err(payload) => {
+                            let message = payload
+                                .downcast_ref::<&str>()
+                                .copied()
+                                .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                                .unwrap_or("unknown panic");
+                            log::warn!(
+                                "{}: chart loading panicked; skipping it: {message}",
+                                path.display()
+                            );
                             None
                         }
                     };
