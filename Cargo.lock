@@ -1744,26 +1744,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "input-linux"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b7e8c4821c88b95582ca69234a1d233f87e44182c42e121f740efb0bec1142e0"
-dependencies = [
- "input-linux-sys",
- "nix",
-]
-
-[[package]]
-name = "input-linux-sys"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b91b2248b0eaf0a576ef5e60b7f2107a749e705a876bc0b9fe952ac8d83a724"
-dependencies = [
- "libc",
- "nix",
-]
-
-[[package]]
 name = "itertools"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2237,18 +2217,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee6cda3051665f1fb8d9e08fc35c96d5a244fb1be711a03b71118828afc9a873"
 dependencies = [
  "jni-sys 0.3.1",
-]
-
-[[package]]
-name = "nix"
-version = "0.29.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71e2746dc3a24dd78b3cfcb7be93368c6de9963d30f43a6a73998a9cf4b17b46"
-dependencies = [
- "bitflags 2.13.2",
- "cfg-if",
- "cfg_aliases",
- "libc",
 ]
 
 [[package]]
@@ -2941,6 +2909,7 @@ dependencies = [
  "prismic-pipewire",
  "prismic-record",
  "prismic-render",
+ "prismic-sdl-native",
  "prismic-skin",
  "prismic-text",
  "prismic-windows",
@@ -3011,12 +2980,13 @@ dependencies = [
 name = "prismic-input"
 version = "1.1.0"
 dependencies = [
- "input-linux",
- "libc",
  "log",
  "prismic-bms",
+ "prismic-sdl-native",
  "prismic-windows",
  "rustix 1.1.6",
+ "wayland-client",
+ "x11rb",
 ]
 
 [[package]]
@@ -3083,6 +3053,16 @@ dependencies = [
  "log",
  "prismic-bms",
  "prismic-skin",
+]
+
+[[package]]
+name = "prismic-sdl-native"
+version = "1.1.0"
+dependencies = [
+ "log",
+ "sdl3",
+ "wayland-backend",
+ "wayland-client",
 ]
 
 [[package]]

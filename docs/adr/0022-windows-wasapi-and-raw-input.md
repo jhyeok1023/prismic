@@ -44,7 +44,7 @@ Linux 쪽 계약은 그대로 지켜야 한다.
 | 저수준 키보드 훅(`WH_KEYBOARD_LL`) | 포커스와 상관없다 | 훅이 느리면 시스템 전체 입력이 늦어지고, 시간 제한을 넘기면 Windows가 훅을 뗀다 |
 | **Raw Input(`RIDEV_INPUTSINK`)** | 메시지가 오는 즉시 깨어날 수 있다. 포커스와 상관없다 | 등록이 프로세스에 하나뿐이다 |
 
-- 입력 스레드에서 메시지 전용 창(`HWND_MESSAGE`)을 만들고 키보드 Raw Input을 `RIDEV_INPUTSINK`로 등록한다. WM_INPUT은 창을 만든 스레드로만 오므로, 곡 로드 스레드는 바인딩만 들고(`KeyboardInput::open`) 입력 스레드가 `listen`으로 창을 만든다. Linux(evdev)의 `listen`은 그대로 돌려준다.
+- 입력 스레드에서 메시지 전용 창(`HWND_MESSAGE`)을 만들고 키보드 Raw Input을 `RIDEV_INPUTSINK`로 등록한다. WM_INPUT은 창을 만든 스레드로만 오므로, 곡 로드 스레드는 바인딩만 들고(`KeyboardInput::open`) 입력 스레드가 `listen`으로 창을 만든다. Linux(evdev)의 `listen`은 그대로 돌려준다. (0036 이후 Linux도 `listen`에서 창 시스템 연결을 만든다.)
 - 기다릴 때는 `MsgWaitForMultipleObjectsEx(QS_RAWINPUT)`과 고해상도 대기 타이머(`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`)를 같이 쓴다. 기본 타이머 해상도(15.6ms)로는 판정 마감을 맞추지 못한다.
 - 입력 시각은 WM_INPUT을 읽은 순간의 QPC다. Raw Input은 장치 시각을 주지 않는다. 메시지 시각(`GetMessageTime`)은 ms 단위라 쓰지 않는다.
 - 키는 세트 1 스캔코드로 바인딩한다(배열과 상관없는 물리 위치). 바인딩 키는 플랫폼 독립 `prismic_input::Key`로 옮기고, evdev 키코드와 스캔코드로 각각 바꾼다.

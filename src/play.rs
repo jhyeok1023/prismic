@@ -193,6 +193,17 @@ mod native {
                 bga,
                 keyboard,
             } = loaded;
+            #[cfg(target_os = "linux")]
+            let keyboard = match keyboard {
+                Some(mut keyboard) => {
+                    let source = gpu.input_source().ok_or(
+                        "the video driver is neither Wayland nor X11; no keyboard input for play",
+                    )?;
+                    keyboard.set_source(source);
+                    Some(keyboard)
+                }
+                None => None,
+            };
             let info = PlayInfo::new(&chart, best)
                 .with_lane_option(options.lane_option)
                 .with_target(options.target);
@@ -974,7 +985,7 @@ mod native {
         }
     }
 
-    // 입력 이벤트 시각(커널이 찍은 시각)부터 키음 명령을 큐에 넣은 순간까지. 입력 스레드 혼자 쓴다.
+    // 입력 이벤트 시각(LaneEvent::time_ns)부터 키음 명령을 큐에 넣은 순간까지. 입력 스레드 혼자 쓴다.
     struct InputPathStats {
         min_ns: i64,
         max_ns: i64,

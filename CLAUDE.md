@@ -79,7 +79,7 @@
 - 네이밍은 Rust 표준 관례를 따른다(타입은 `UpperCamelCase`, 함수·변수는 `snake_case`, 상수는 `SCREAMING_SNAKE_CASE`).
 - 상수는 `const`로 선언한다. 런타임 초기화가 필요하면 `static`을 쓴다.
 - 매 프레임 도는 코드에서는 힙 할당을 하지 않는다. `Vec`·`String` 생성, `format!`, `Box::new`, `collect()`를 쓰지 않고, 버퍼는 미리 할당해서 재사용한다. 플레이 중 힙 할당 0이 목표다.
-- `unsafe`는 FFI 경계 모듈에만 쓴다. `prismic-pipewire`·`prismic-gpu`·`prismic-windows`를 뺀 모든 크레이트와 바이너리는 `#![forbid(unsafe_code)]`다.
+- `unsafe`는 FFI 경계 모듈에만 쓴다. `prismic-pipewire`·`prismic-gpu`·`prismic-windows`·`prismic-sdl-native`를 뺀 모든 크레이트와 바이너리는 `#![forbid(unsafe_code)]`다.
 
 ## 주석
 

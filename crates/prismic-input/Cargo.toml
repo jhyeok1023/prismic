@@ -9,9 +9,10 @@ log = "0.4"
 prismic-bms = { path = "../prismic-bms" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-input-linux = "0.7"
-libc = "0.2"
-rustix = { version = "1", features = ["event", "fs"] }
+prismic-sdl-native = { path = "../prismic-sdl-native" }
+rustix = { version = "1", features = ["event", "time"] }
+wayland-client = { version = "0.31.15", features = ["system"] }
+x11rb = { version = "0.13.2", features = ["xinput"] }
 
 [target.'cfg(windows)'.dependencies]
 prismic-windows = { path = "../prismic-windows" }

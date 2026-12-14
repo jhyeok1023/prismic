@@ -115,9 +115,71 @@ fn evdev_codes_are_distinct() {
         assert!(
             Key::ALL[index + 1..]
                 .iter()
-                .all(|other| other.evdev_key() as u16 != key.evdev_key() as u16),
+                .all(|other| other.evdev_code() != key.evdev_code()),
             "{key:?}"
         );
+        assert_eq!(
+            Key::from_evdev_code(u32::from(key.evdev_code())),
+            Some(*key)
+        );
+    }
+}
+
+/// `linux/input-event-codes.h` 값.
+#[cfg(target_os = "linux")]
+#[test]
+fn evdev_codes_match_the_kernel_header() {
+    assert_eq!(Key::KeyA.evdev_code(), 30);
+    assert_eq!(Key::Digit1.evdev_code(), 2);
+    assert_eq!(Key::Space.evdev_code(), 57);
+    assert_eq!(Key::ShiftLeft.evdev_code(), 42);
+    assert_eq!(Key::ControlLeft.evdev_code(), 29);
+    assert_eq!(Key::ControlRight.evdev_code(), 97);
+    assert_eq!(Key::ArrowRight.evdev_code(), 106);
+}
+
+#[cfg(target_os = "linux")]
+mod timestamp {
+    use crate::timestamp::input_time_ns;
+
+    const MS: i64 = 1_000_000;
+
+    #[test]
+    fn uses_the_read_time_inside_the_event_millisecond() {
+        assert_eq!(
+            input_time_ns(5_000 * MS + 300_000, 5_000),
+            Some(5_000 * MS + 300_000)
+        );
+    }
+
+    #[test]
+    fn clamps_a_late_read_to_the_end_of_the_event_millisecond() {
+        assert_eq!(input_time_ns(5_004 * MS, 5_000), Some(5_001 * MS - 1));
+    }
+
+    #[test]
+    fn clamps_a_read_before_the_event_millisecond_to_its_start() {
+        assert_eq!(input_time_ns(5_000 * MS - 200_000, 5_000), Some(5_000 * MS));
+    }
+
+    #[test]
+    fn restores_the_bits_above_32_bit_milliseconds() {
+        let base_ms = 7_i64 << 32;
+        assert_eq!(
+            input_time_ns((base_ms + 10) * MS, 5),
+            Some((base_ms + 6) * MS - 1)
+        );
+        // 읽은 시각은 랩어라운드 직후, 이벤트는 직전.
+        assert_eq!(
+            input_time_ns((base_ms + 2) * MS, u32::MAX),
+            Some((base_ms - 1) * MS + MS - 1)
+        );
+    }
+
+    #[test]
+    fn rejects_a_different_clock_domain() {
+        assert_eq!(input_time_ns(5_000 * MS, 1_000_000), None);
+        assert_eq!(input_time_ns(5_000 * MS, 3_000), None);
     }
 }
 

@@ -61,6 +61,9 @@ pub(crate) trait App {
 
     /// 창이 받은 키 뗌.
     fn on_key_up(&mut self, key: Keycode);
+
+    /// 창을 닫기 전에 부른다. 창 시스템 연결을 쓰는 플레이 입력을 여기서 모두 놓아야 한다.
+    fn close(&mut self);
 }
 
 /// 창이 살아 있는 동안 유지하는 GPU 장치와 스프라이트 목록.
@@ -69,9 +72,18 @@ pub(crate) struct Gpu<'w> {
     sprites: SpriteList,
     /// 앱이 세트를 고르지 않은 프레임에 쓰는 빈 세트.
     empty_set: TextureSetId,
+    /// 버릴 때 플레이 입력이 창 시스템 연결을 놓을 때까지 기다리므로 창보다 먼저 버려야 한다.
+    #[cfg(target_os = "linux")]
+    native_input: prismic_sdl_native::NativeInput,
 }
 
 impl Gpu<'_> {
+    /// 플레이 입력이 키를 받을 창. Wayland·X11이 아니면 `None`이다.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn input_source(&self) -> Option<prismic_input::NativeInputSource> {
+        self.native_input.source()
+    }
+
     /// 정적 이미지 칸 `image_count`개(비어 있음)와 스트리밍 텍스처를 가진 세트를 만든다.
     /// `slot`번 스트리밍 텍스처의 이미지 인덱스는 `image_count + slot`이다.
     pub(crate) fn create_texture_set(
@@ -175,14 +187,16 @@ pub(crate) fn run(
         renderer,
         sprites,
         empty_set,
+        #[cfg(target_os = "linux")]
+        native_input: prismic_sdl_native::NativeInput::new(&window),
     };
     let mut event_pump = sdl.event_pump().map_err(|error| error.to_string())?;
     let mut pacer = settings.min_frame_interval.map(FramePacer::new);
 
-    'frames: loop {
+    let result = 'frames: loop {
         for event in event_pump.poll_iter() {
             match event {
-                Event::Quit { .. } => break 'frames,
+                Event::Quit { .. } => break 'frames Ok(()),
                 Event::KeyDown {
                     keycode: Some(key), ..
                 } => app.on_key_down(key),
@@ -193,7 +207,7 @@ pub(crate) fn run(
             }
         }
         if !app.update(&mut gpu) {
-            break;
+            break Ok(());
         }
         // swapchain을 받기 전에 기다린다. 화면 시각은 `draw`에서 재므로 기다린 만큼 늦은 시각이 그대로 반영된다.
         if let Some(pacer) = &mut pacer {
@@ -208,11 +222,12 @@ pub(crate) fn run(
         }) {
             Ok(FrameStatus::Presented) => {}
             Ok(FrameStatus::Skipped) => std::thread::sleep(SKIPPED_FRAME_SLEEP),
-            Err(error) => return Err(error.to_string()),
+            Err(error) => break Err(error.to_string()),
         }
-    }
+    };
+    app.close();
     gpu.warn_dropped_sprites();
-    Ok(())
+    result
 }
 
 /// 프레임 시작 간격을 `interval` 이상으로 벌린다.

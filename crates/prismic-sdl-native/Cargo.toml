@@ -1,0 +1,11 @@
+[package]
+name = "prismic-sdl-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+log = "0.4"
+sdl3 = { version = "0.23", features = ["use-pkg-config"] }
+wayland-backend = { version = "0.3.17", features = ["client_system"] }
+wayland-client = { version = "0.31.15", features = ["system"] }
