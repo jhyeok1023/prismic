@@ -822,7 +822,7 @@ impl OptionPanel {
     }
 }
 
-/// 곡 선택은 evdev·Raw Input을 열지 않으므로, 플레이 키 배치를 SDL 키로 읽는다.
+/// 곡 선택은 플레이 입력(Wayland·X11·Raw Input)을 열지 않으므로, 플레이 키 배치를 SDL 키로 읽는다.
 pub(crate) fn lane_of_key(bindings: &[prismic_input::KeyBinding], key: Keycode) -> Option<Lane> {
     bindings
         .iter()

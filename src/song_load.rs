@@ -98,7 +98,7 @@ pub(crate) struct LoadedSong {
     pub bank: KeysoundBank,
     pub timeline: Vec<TimelineEvent>,
     pub bga: Option<BgaLoadResult>,
-    /// 오토플레이면 `None`. Linux는 `/dev/input` 장치를 모두 여는 데 수백 ms가 걸려서 메인 스레드가 아닌 여기서 연다.
+    /// 오토플레이면 `None`. 키를 받을 창(Linux)과 연결은 플레이 입력 스레드가 정한다.
     #[cfg(any(target_os = "linux", windows))]
     pub keyboard: Option<prismic_input::KeyboardInput>,
 }
