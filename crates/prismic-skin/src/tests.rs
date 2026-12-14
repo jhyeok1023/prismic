@@ -96,6 +96,14 @@ fn cim_rgb_gets_opaque_alpha_and_rgba_is_kept() {
 }
 
 #[test]
+fn cim_with_overflowing_dimensions_is_rejected() {
+    for bytes_per_pixel in [3, 4, u32::MAX] {
+        let bytes = cim_bytes(u32::MAX, u32::MAX, bytes_per_pixel, &[0]);
+        assert!(decode_cim(&bytes).is_err());
+    }
+}
+
+#[test]
 fn cim_with_wrong_pixel_count_is_rejected() {
     assert!(decode_cim(&cim_bytes(2, 2, 4, &[0; 4])).is_err());
 }

@@ -149,8 +149,13 @@ pub(crate) fn decode_cim(bytes: &[u8]) -> Result<SkinImage, ImageError> {
     let height = read_u32(4);
     let bytes_per_pixel = read_u32(8) as usize;
     let pixels = &data[CIM_HEADER_BYTES..];
-    let pixel_count = width as usize * height as usize;
-    if pixels.len() != pixel_count * bytes_per_pixel {
+    let pixel_count = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or(ImageError::Cim("image dimensions overflow"))?;
+    let expected_bytes = pixel_count
+        .checked_mul(bytes_per_pixel)
+        .ok_or(ImageError::Cim("image dimensions overflow"))?;
+    if pixels.len() != expected_bytes {
         return Err(ImageError::Cim("pixel data size does not match header"));
     }
     let rgba = match bytes_per_pixel {
