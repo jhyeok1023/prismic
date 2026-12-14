@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: cargo-about
       - name: 태그와 Cargo 버전 일치 확인
@@ -38,7 +38,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           windows: "true"
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: cargo-about
       - name: 태그와 Cargo 버전 일치 확인
