@@ -6,7 +6,7 @@ BMS 플레이어
 
 ## 지원 기능
 
-- 지원 환경: Linux, Windows
+- 지원 환경: Linux
 - 차트 형식: `.bms`, `.bme`, `.bml` (7K SP)
 - 텍스트 인코딩 자동 감지: Shift_JIS, EUC-KR(CP949), UTF-8
 - `#RANDOM`/`#IF`, 롱노트(`#LNTYPE 1`, `#LNOBJ`), 지뢰 노트
@@ -16,15 +16,12 @@ BMS 플레이어
 - LR2 스킨(곡 선택, 결정, 플레이, 결과)
 - 곡 선택: 폴더 구조, 옵션 패널, 곡 미리듣기
 - 플레이 기록 저장
-- 낮은 지연의 오디오 출력(Linux는 PipeWire, Windows는 WASAPI)
+- 낮은 지연의 오디오 출력(PipeWire)
 - 설정 런처: 키 배치, 스킨 선택, 런처 언어(한국어·영어·일본어·중국어 간체)
-
-> [!NOTE]
-> Windows는 Linux에서 교차 빌드만 확인했습니다. 실제 Windows에서 소리·입력·지연은 아직 테스트하지 않았습니다.
 
 ## 설치
 
-[Releases](https://github.com/jhyeok1023/prismic/releases)에서 Linux(`.tar.gz`) 또는 Windows(`.zip`) 압축 파일을 받아 풉니다.
+[Releases](https://github.com/jhyeok1023/prismic/releases)에서 Linux(`.tar.gz`) 압축 파일을 받아 풉니다.
 Linux 압축 파일은 SDL3, PipeWire, FFmpeg 런타임 라이브러리가 시스템에 설치되어 있어야 합니다.
 
 ## 사용법
@@ -57,14 +54,6 @@ SDL3, PipeWire 개발 헤더, FFmpeg 개발 파일, libclang(바인딩 생성용
 cargo run --release                       # 게임
 cargo run --release -p prismic-launcher   # 설정 런처
 ```
-
-### Windows
-
-1. FFmpeg **LGPL 공유 빌드**(`include/`, `lib/`, `bin/` 포함)를 받아 환경변수 `FFMPEG_DIR`을 그 루트로 지정합니다.
-2. LLVM(libclang)을 설치합니다.
-3. 빌드 후 FFmpeg `bin/`의 `avcodec`, `avformat`, `avutil`, `swscale`, `swresample` DLL을 `prismic.exe` 옆에 복사합니다.
-
-Linux에서 교차 빌드하려면 `scripts/build-windows.sh`와 [ADR 0022](docs/adr/0022-windows-wasapi-and-raw-input.md)를 참고하세요.
 
 ### 개발 확인
 

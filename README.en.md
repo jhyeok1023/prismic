@@ -6,7 +6,7 @@ A BMS player.
 
 ## Features
 
-- Platforms: Linux, Windows
+- Platforms: Linux
 - Chart formats: `.bms`, `.bme`, `.bml` (7K SP)
 - Automatic text encoding detection: Shift_JIS, EUC-KR (CP949), UTF-8
 - `#RANDOM`/`#IF`, long notes (`#LNTYPE 1`, `#LNOBJ`), mine notes
@@ -16,15 +16,12 @@ A BMS player.
 - LR2 skins (song select, decide, play, result)
 - Song select: folders, option panel, song preview
 - Play records
-- Low-latency audio output (PipeWire on Linux, WASAPI on Windows)
+- Low-latency audio output (PipeWire)
 - Settings launcher: key config, skin selection, launcher language (Korean, English, Japanese, Simplified Chinese)
-
-> [!NOTE]
-> The Windows build has only been cross-compiled on Linux. Audio, input, and latency have not yet been tested on real Windows.
 
 ## Installation
 
-Download the Linux (`.tar.gz`) or Windows (`.zip`) archive from [Releases](https://github.com/jhyeok1023/prismic/releases) and extract it.
+Download the Linux (`.tar.gz`) archive from [Releases](https://github.com/jhyeok1023/prismic/releases) and extract it.
 The Linux archive requires the SDL3, PipeWire, and FFmpeg runtime libraries to be installed on the system.
 
 ## Usage
@@ -57,14 +54,6 @@ Install SDL3, the PipeWire development headers, the FFmpeg development files, an
 cargo run --release                       # game
 cargo run --release -p prismic-launcher   # settings launcher
 ```
-
-### Windows
-
-1. Download an FFmpeg **LGPL shared** build (it ships `include/`, `lib/` and `bin/`) and set the environment variable `FFMPEG_DIR` to its root.
-2. Install LLVM (libclang).
-3. After building, copy the `avcodec`, `avformat`, `avutil`, `swscale` and `swresample` DLLs from FFmpeg's `bin/` next to `prismic.exe`.
-
-To cross-compile from Linux, see `scripts/build-windows.sh` and [ADR 0022](docs/adr/0022-windows-wasapi-and-raw-input.md).
 
 ### Development checks
 

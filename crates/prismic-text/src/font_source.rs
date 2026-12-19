@@ -7,26 +7,6 @@ pub fn find_cjk_font() -> Option<FontSource> {
     platform::find()
 }
 
-#[cfg(windows)]
-mod platform {
-    use super::*;
-
-    /// 맑은 고딕에는 가나가 없다. 일본어 제목이 깨지면 폴백 폰트를 더한다.
-    const CANDIDATES: &[&str] = &[r"C:\Windows\Fonts\malgun.ttf"];
-
-    pub(super) fn find() -> Option<FontSource> {
-        CANDIDATES
-            .iter()
-            .map(PathBuf::from)
-            .find(|path| path.is_file())
-            .map(|path| FontSource {
-                path,
-                collection_index: 0,
-            })
-    }
-}
-
-#[cfg(not(windows))]
 mod platform {
     use std::process::Command;
 

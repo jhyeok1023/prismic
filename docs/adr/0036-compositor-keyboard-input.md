@@ -39,7 +39,7 @@
 
 ### 입력(`crates/prismic-input`, `forbid(unsafe_code)` 유지)
 
-- `KeyboardInput::open`은 바인딩만 든다(Windows와 같다). `PlaySession::prepare`가 `set_source`로 창을 정하고, 입력 스레드가 `listen`으로 연결을 만든다.
+- `KeyboardInput::open`은 바인딩만 든다. `PlaySession::prepare`가 `set_source`로 창을 정하고, 입력 스레드가 `listen`으로 연결을 만든다.
 - Wayland:
   - 모든 `wl_seat`를 v9 이하로 바인딩한다. v10부터 오는 `repeated` 키는 새 입력이 아니어서 받지 않으려는 것이다.
   - keyboard 능력이 있는 seat마다 `get_keyboard`를 부른다. 장치 슬롯은 seat 인덱스다.

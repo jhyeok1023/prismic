@@ -99,7 +99,7 @@ pub(crate) struct LoadedSong {
     pub timeline: Vec<TimelineEvent>,
     pub bga: Option<BgaLoadResult>,
     /// 오토플레이면 `None`. 키를 받을 창(Linux)과 연결은 플레이 입력 스레드가 정한다.
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(target_os = "linux")]
     pub keyboard: Option<prismic_input::KeyboardInput>,
 }
 
@@ -190,7 +190,7 @@ fn load(request: &SongRequest) -> Result<LoadedSong, String> {
     } else {
         bgm_timeline(&chart)
     };
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(target_os = "linux")]
     let keyboard = if autoplay {
         None
     } else {
@@ -205,7 +205,7 @@ fn load(request: &SongRequest) -> Result<LoadedSong, String> {
         bank: keysounds.bank,
         timeline,
         bga,
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(target_os = "linux")]
         keyboard,
     })
 }

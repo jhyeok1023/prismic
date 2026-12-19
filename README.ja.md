@@ -6,7 +6,7 @@ BMS プレイヤーです。
 
 ## 実装済みの機能
 
-- 対応環境: Linux、Windows
+- 対応環境: Linux
 - 譜面形式: `.bms`、`.bme`、`.bml`(7K SP)
 - 文字コードの自動判別: Shift_JIS、EUC-KR(CP949)、UTF-8
 - `#RANDOM`/`#IF`、ロングノート(`#LNTYPE 1`、`#LNOBJ`)、地雷ノート
@@ -16,15 +16,12 @@ BMS プレイヤーです。
 - LR2 スキン(選曲、決定、プレイ、リザルト)
 - 選曲: フォルダ構造、オプションパネル、曲のプレビュー
 - プレイ記録の保存
-- 低遅延のオーディオ出力(Linux は PipeWire、Windows は WASAPI)
+- 低遅延のオーディオ出力(PipeWire)
 - 設定用ランチャー: キー配置、スキン選択、ランチャーの表示言語(韓国語・英語・日本語・簡体字中国語)
-
-> [!NOTE]
-> Windows 版は Linux でのクロスビルドのみ確認済みです。実機の Windows での音声・入力・遅延はまだテストしていません。
 
 ## インストール
 
-[Releases](https://github.com/jhyeok1023/prismic/releases) から Linux(`.tar.gz`)または Windows(`.zip`)のアーカイブをダウンロードして展開します。
+[Releases](https://github.com/jhyeok1023/prismic/releases) から Linux(`.tar.gz`)のアーカイブをダウンロードして展開します。
 Linux 版のアーカイブを使うには、SDL3、PipeWire、FFmpeg のランタイムライブラリがシステムにインストールされている必要があります。
 
 ## 使い方
@@ -57,14 +54,6 @@ SDL3、PipeWire の開発用ヘッダー、FFmpeg の開発用ファイル、lib
 cargo run --release                       # ゲーム
 cargo run --release -p prismic-launcher   # 設定用ランチャー
 ```
-
-### Windows
-
-1. FFmpeg の **LGPL 共有ビルド**(`include/`、`lib/`、`bin/` を含むもの)を入手し、環境変数 `FFMPEG_DIR` にそのルートを指定します。
-2. LLVM(libclang)をインストールします。
-3. ビルド後、FFmpeg の `bin/` にある `avcodec`、`avformat`、`avutil`、`swscale`、`swresample` の DLL を `prismic.exe` と同じフォルダーにコピーします。
-
-Linux からクロスビルドする場合は、`scripts/build-windows.sh` と [ADR 0022](docs/adr/0022-windows-wasapi-and-raw-input.md) を参照してください。
 
 ### 開発時の確認
 

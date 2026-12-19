@@ -64,11 +64,6 @@ fn start_file_logger(app_name: &str) -> Option<LoggerHandle> {
         .directory(log_dir())
         .basename(app_name)
         .suppress_timestamp();
-    let duplicate = if cfg!(debug_assertions) || !cfg!(windows) {
-        Duplicate::All
-    } else {
-        Duplicate::None
-    };
     Logger::try_with_env_or_str(DEFAULT_FILTER)
         .or_else(|_| Logger::try_with_str(DEFAULT_FILTER))
         .ok()?
@@ -82,7 +77,7 @@ fn start_file_logger(app_name: &str) -> Option<LoggerHandle> {
         .append()
         // 패닉 직후 프로세스가 죽어도 마지막 줄까지 파일에 남도록 버퍼링하지 않는다.
         .write_mode(WriteMode::Direct)
-        .duplicate_to_stderr(duplicate)
+        .duplicate_to_stderr(Duplicate::All)
         .start()
         .ok()
 }
@@ -142,7 +137,6 @@ fn os_description() -> Option<String> {
     Some(format!("{pretty_name} (kernel {})", kernel.trim()))
 }
 
-// Windows 빌드 번호는 FFI 없이 얻을 수 없고 이 크레이트는 unsafe를 금지한다.
 #[cfg(not(target_os = "linux"))]
 fn os_description() -> Option<String> {
     None

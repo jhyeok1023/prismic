@@ -7,21 +7,10 @@
 
 use prismic_config::Language;
 
-#[cfg(windows)]
-pub(crate) fn family(language: Language) -> &'static str {
-    match language {
-        Language::Korean | Language::English => "Malgun Gothic",
-        Language::Japanese => "Yu Gothic UI",
-        Language::SimplifiedChinese => "Microsoft YaHei UI",
-    }
-}
-
-#[cfg(not(windows))]
 pub(crate) fn family(language: Language) -> &'static str {
     linux::family(language)
 }
 
-#[cfg(not(windows))]
 mod linux {
     use std::path::PathBuf;
     use std::process::Command;
@@ -162,7 +151,7 @@ mod linux {
     }
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(test)]
 mod tests {
     use super::linux::*;
 

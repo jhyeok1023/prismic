@@ -1,12 +1,12 @@
 //! 플레이 화면. 곡을 다 읽은 뒤 결정 화면 동안 텍스처를 나눠 올리고(`prepare`·`pump_uploads`),
 //! 결정 화면이 끝나면 시작한다(`start`).
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(target_os = "linux")]
 pub(crate) use native::{PlaySession, PlayStatus};
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(target_os = "linux"))]
 pub(crate) use unsupported::{PlaySession, PlayStatus};
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(target_os = "linux")]
 mod native {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -906,7 +906,6 @@ mod native {
                 shared,
                 judge_offset_ns,
             } = self;
-            // Windows Raw Input은 받을 스레드에서 창을 만들어야 하므로 여기서 연다.
             let mut keyboard = match keyboard.listen() {
                 Ok(keyboard) => keyboard,
                 Err(error) => {
@@ -1703,7 +1702,7 @@ mod native {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(target_os = "linux"))]
 mod unsupported {
     use prismic_config::AudioConfig;
     use prismic_gpu::{TextureSetId, TextureUploader};

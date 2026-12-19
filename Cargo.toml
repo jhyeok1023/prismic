@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/prismic-audio", "crates/prismic-bga", "crates/prismic-bms", "crates/prismic-config", "crates/prismic-discord", "crates/prismic-gpu", "crates/prismic-input", "crates/prismic-judge", "crates/prismic-launcher", "crates/prismic-library", "crates/prismic-log", "crates/prismic-pipewire", "crates/prismic-record", "crates/prismic-render", "crates/prismic-sdl-native", "crates/prismic-skin", "crates/prismic-text", "crates/prismic-windows"]
+members = ["crates/prismic-audio", "crates/prismic-bga", "crates/prismic-bms", "crates/prismic-config", "crates/prismic-discord", "crates/prismic-gpu", "crates/prismic-input", "crates/prismic-judge", "crates/prismic-launcher", "crates/prismic-library", "crates/prismic-log", "crates/prismic-pipewire", "crates/prismic-record", "crates/prismic-render", "crates/prismic-sdl-native", "crates/prismic-skin", "crates/prismic-text"]
 
 [workspace.package]
 version = "1.2.0"
@@ -29,17 +29,12 @@ sdl3 = { version = "0.23", features = ["use-pkg-config"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 log = "0.4"
 
-[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 prismic-input = { path = "crates/prismic-input" }
 prismic-judge = { path = "crates/prismic-judge" }
 rtrb = "0.4"
-
-[target.'cfg(target_os = "linux")'.dependencies]
 prismic-pipewire = { path = "crates/prismic-pipewire" }
 prismic-sdl-native = { path = "crates/prismic-sdl-native" }
-
-[target.'cfg(windows)'.dependencies]
-prismic-windows = { path = "crates/prismic-windows" }
 
 # 패닉은 unwind로 둔다. 키음·BGA 디코딩 워커와 입력 스레드가 join으로 패닉을 받아 처리한다.
 [profile.release]

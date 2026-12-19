@@ -1,6 +1,4 @@
 #![forbid(unsafe_code)]
-// release의 Windows 빌드는 콘솔 창을 띄우지 않는다. 진단은 `Logs/`의 로그 파일이 맡는다.
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod i18n;
 mod skins;
@@ -1288,12 +1286,9 @@ async fn pick_folders(language: Language) -> Vec<PathBuf> {
         .collect()
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(target_os = "linux")]
 fn list_devices() -> Result<Vec<DeviceChoice>, String> {
-    #[cfg(target_os = "linux")]
     let devices = prismic_pipewire::list_output_devices().map_err(|error| error.to_string())?;
-    #[cfg(windows)]
-    let devices = prismic_windows::list_output_devices().map_err(|error| error.to_string())?;
     Ok(devices
         .into_iter()
         .map(|device| DeviceChoice {
@@ -1303,7 +1298,7 @@ fn list_devices() -> Result<Vec<DeviceChoice>, String> {
         .collect())
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(target_os = "linux"))]
 fn list_devices() -> Result<Vec<DeviceChoice>, String> {
     Ok(Vec::new())
 }

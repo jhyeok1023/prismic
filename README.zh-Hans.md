@@ -6,7 +6,7 @@
 
 ## 已实现的功能
 
-- 支持平台:Linux、Windows
+- 支持平台:Linux
 - 谱面格式:`.bms`、`.bme`、`.bml`(7K SP)
 - 自动识别文本编码:Shift_JIS、EUC-KR(CP949)、UTF-8
 - `#RANDOM`/`#IF`、长条(`#LNTYPE 1`、`#LNOBJ`)、地雷音符
@@ -16,15 +16,12 @@
 - LR2 皮肤(选曲、决定、游玩、结算)
 - 选曲:文件夹结构、选项面板、歌曲试听
 - 保存游玩记录
-- 低延迟音频输出(Linux 使用 PipeWire,Windows 使用 WASAPI)
+- 低延迟音频输出(PipeWire)
 - 设置启动器:键位、皮肤选择、启动器语言(韩语、英语、日语、简体中文)
-
-> [!NOTE]
-> Windows 版本仅在 Linux 上完成了交叉编译,尚未在真实 Windows 上测试音频、输入和延迟。
 
 ## 安装
 
-从 [Releases](https://github.com/jhyeok1023/prismic/releases) 下载 Linux(`.tar.gz`)或 Windows(`.zip`)压缩包并解压。
+从 [Releases](https://github.com/jhyeok1023/prismic/releases) 下载 Linux(`.tar.gz`)压缩包并解压。
 Linux 压缩包需要系统中已安装 SDL3、PipeWire 和 FFmpeg 运行库。
 
 ## 使用方法
@@ -57,14 +54,6 @@ Linux 压缩包需要系统中已安装 SDL3、PipeWire 和 FFmpeg 运行库。
 cargo run --release                       # 游戏
 cargo run --release -p prismic-launcher   # 设置启动器
 ```
-
-### Windows
-
-1. 下载 FFmpeg 的 **LGPL 共享版**构建(包含 `include/`、`lib/` 和 `bin/`),并将环境变量 `FFMPEG_DIR` 设为其根目录。
-2. 安装 LLVM(libclang)。
-3. 构建完成后,把 FFmpeg `bin/` 中的 `avcodec`、`avformat`、`avutil`、`swscale`、`swresample` 这几个 DLL 复制到 `prismic.exe` 所在目录。
-
-如需在 Linux 上交叉编译,请参阅 `scripts/build-windows.sh` 和 [ADR 0022](docs/adr/0022-windows-wasapi-and-raw-input.md)。
 
 ### 开发检查
 

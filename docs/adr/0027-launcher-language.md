@@ -1,6 +1,6 @@
 # 0027. 런처 언어는 `[launcher] language`에 저장하고 번역은 자체 enum으로 둔다
 
-- 상태: 채택
+- 상태: 채택 (Windows 부분은 ADR 0037이 대체)
 - 날짜: 2026-12-06
 
 ## 배경
@@ -21,7 +21,7 @@
 - `prismic-config`에 `Language`(`ko`·`en`·`ja`·`zh-Hans`)와 `[launcher] language`를 둔다. 기본값은 `ko`, 모르는 값은 다른 열거형 설정처럼 읽기 오류다.
 - 문구는 `prismic-launcher/src/i18n.rs`에 네 언어를 한곳에 나란히 둔다. 값이 들어가는 문구는 함수로 만든다. 용어는 CLAUDE.md 용어표를 따라 언어마다 한 가지 이름만 쓴다.
 - iced 기본 폰트는 실행 중에 바꿀 수 없으므로 위젯마다 `Font`를 지정한다(`Launcher::font`).
-- Linux는 데스크톱 UI 폰트가 그 언어를 지원하는지 `fc-list`로 확인하고(한국어는 한글 음절 글리프, 일본어·중국어는 `:lang=ja`·`:lang=zh-cn`), 아니면 `Noto Sans CJK KR/JP/SC`를 쓴다. Windows는 `Malgun Gothic`·`Yu Gothic UI`·`Microsoft YaHei UI`다. 영어는 곡 제목에 한글·일본어가 섞여도 깨지지 않도록 한국어와 같은 폰트를 쓴다.
+- Linux는 데스크톱 UI 폰트가 그 언어를 지원하는지 `fc-list`로 확인하고(한국어는 한글 음절 글리프, 일본어·중국어는 `:lang=ja`·`:lang=zh-cn`), 아니면 `Noto Sans CJK KR/JP/SC`를 쓴다. 영어는 곡 제목에 한글·일본어가 섞여도 깨지지 않도록 한국어와 같은 폰트를 쓴다.
 - 폰트 이름은 언어마다 한 번만 정해 `Box::leak`으로 새는 문자열이 언어 수(4)를 넘지 않는다.
 
 ## 결과

@@ -6,8 +6,6 @@ const PIPE_COUNT: u32 = 10;
 
 #[cfg(unix)]
 pub(crate) type Stream = std::os::unix::net::UnixStream;
-#[cfg(windows)]
-pub(crate) type Stream = std::fs::File;
 
 #[cfg(unix)]
 pub(crate) fn connect() -> io::Result<Stream> {
@@ -54,23 +52,6 @@ fn socket_candidates(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<st
         }
     }
     candidates
-}
-
-/// 동기 named pipe라 읽기 타임아웃을 걸 수 없다. 워커 스레드만 읽으므로 게임은 막히지 않는다.
-#[cfg(windows)]
-pub(crate) fn connect() -> io::Result<Stream> {
-    let mut last_error = io::Error::from(io::ErrorKind::NotFound);
-    for index in 0..PIPE_COUNT {
-        match std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(format!(r"\\.\pipe\discord-ipc-{index}"))
-        {
-            Ok(file) => return Ok(file),
-            Err(error) => last_error = error,
-        }
-    }
-    Err(last_error)
 }
 
 #[cfg(all(test, unix))]

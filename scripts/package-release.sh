@@ -1,14 +1,12 @@
 #!/bin/sh
 # 릴리스 압축 파일을 만든다. 실행 파일이 이미 빌드돼 있어야 한다.
 #
-# 사용법: scripts/package-release.sh linux|windows
+# 사용법: scripts/package-release.sh linux
 #   linux    target/release의 prismic, prismic-launcher를 쓴다.
-#   windows  scripts/build-windows.sh가 모은 target/windows-dist를 쓴다.
-#   FFMPEG_DIR windows에서 필수. FFmpeg 라이선스 전문을 여기서 복사한다.
 #   DIST_DIR 압축 파일을 둘 폴더(기본 target/dist)
 set -eu
 
-PLATFORM=${1:?"사용법: $0 linux|windows"}
+PLATFORM=${1:?"사용법: $0 linux"}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 DIST_DIR=${DIST_DIR:-$ROOT/target/dist}
 cd "$ROOT"
@@ -24,12 +22,6 @@ case "$PLATFORM" in
     linux)
         cp target/release/prismic target/release/prismic-launcher "$STAGE/"
         ;;
-    windows)
-        [ -d target/windows-dist ] || { echo "target/windows-dist가 없다. scripts/build-windows.sh를 먼저 실행한다" >&2; exit 1; }
-        cp target/windows-dist/* "$STAGE/"
-        # LGPL은 라이선스 사본을 함께 주도록 요구한다. 빠뜨린 채 배포하지 않도록 없으면 실패한다.
-        cp "${FFMPEG_DIR:?FFMPEG_DIR가 필요하다}/LICENSE.txt" "$STAGE/FFMPEG-LICENSE.txt"
-        ;;
     *) echo "알 수 없는 플랫폼: $PLATFORM" >&2; exit 2 ;;
 esac
 
@@ -42,5 +34,4 @@ cp LICENSE THIRD-PARTY-NOTICES.md README*.md "$STAGE/"
 cd "$DIST_DIR"
 case "$PLATFORM" in
     linux) tar -czf "$NAME.tar.gz" "$NAME"; echo "$DIST_DIR/$NAME.tar.gz" ;;
-    windows) zip -qr "$NAME.zip" "$NAME"; echo "$DIST_DIR/$NAME.zip" ;;
 esac

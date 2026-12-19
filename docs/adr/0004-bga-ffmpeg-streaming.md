@@ -1,6 +1,6 @@
 # 0004. BGA 이미지는 로드 때 전부 올리고, 동영상은 FFmpeg로 디코드 스레드에서 앞서 디코딩한다
 
-- 상태: 채택
+- 상태: 채택 (Windows 부분은 ADR 0037이 대체)
 - 날짜: 2026-12-04
 
 ## 배경
@@ -30,7 +30,7 @@ BGA는 이미지(`#BMP` BMP·PNG·JPEG 등)와 동영상(MPEG-1, WMV, AVI 안의
   - 레이어(07)용으로는 검은색(0,0,0)을 투명하게 한 사본을 따로 만든다.
   - 창을 만들 때 스킨 이미지와 함께 GPU 텍스처로 올린다.
 - 동영상:
-  - `ffmpeg-next`로 FFmpeg를 링크한다. Linux와 Windows 모두 쓴다.
+  - `ffmpeg-next`로 FFmpeg를 링크한다. Linux에서 쓴다.
   - 디코드 스레드 하나가 모든 동영상을 맡는다. 로드 때 모든 동영상을 열고 동영상마다 프레임 8개를 미리 채운 뒤 플레이를 시작한다.
   - 재생 구간(시작 시각, 끝 시각)은 차트의 BGA 이벤트에서 로드 때 계산한다. 같은 동영상이 다시 나오면 파일을 다시 열어 처음부터 재생한다.
   - 프레임 버퍼는 동영상마다 미리 할당한다. 디코드 스레드와 메인 스레드는 `rtrb` 큐 두 개로 버퍼 소유권만 주고받는다. 메인 스레드는 기다리지도 할당하지도 않는다.
@@ -39,7 +39,6 @@ BGA는 이미지(`#BMP` BMP·PNG·JPEG 등)와 동영상(MPEG-1, WMV, AVI 안의
   - 출력은 RGBA다. 긴 변이 1024를 넘으면 줄인다.
 - 빌드·배포:
   - Linux는 시스템 FFmpeg를 쓴다(Fedora: RPM Fusion `ffmpeg-devel`).
-  - Windows는 FFmpeg LGPL 공유 빌드를 `FFMPEG_DIR`로 가리켜 빌드한다. `avcodec`·`avformat`·`avutil`·`swscale`·`swresample` DLL은 실행 파일 옆에 둔다. GPL 빌드는 쓰지 않는다.
 
 ## 결과
 

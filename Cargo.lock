@@ -2912,7 +2912,6 @@ dependencies = [
  "prismic-sdl-native",
  "prismic-skin",
  "prismic-text",
- "prismic-windows",
  "rtrb",
  "sdl3",
 ]
@@ -2983,7 +2982,6 @@ dependencies = [
  "log",
  "prismic-bms",
  "prismic-sdl-native",
- "prismic-windows",
  "rustix 1.1.6",
  "wayland-client",
  "x11rb",
@@ -3007,7 +3005,6 @@ dependencies = [
  "prismic-log",
  "prismic-pipewire",
  "prismic-skin",
- "prismic-windows",
  "rfd",
 ]
 
@@ -3082,15 +3079,6 @@ dependencies = [
  "ab_glyph",
  "log",
  "prismic-render",
-]
-
-[[package]]
-name = "prismic-windows"
-version = "1.2.0"
-dependencies = [
- "log",
- "prismic-audio",
- "windows 0.62.2",
 ]
 
 [[package]]
