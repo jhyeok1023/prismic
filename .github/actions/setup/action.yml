@@ -1,9 +1,6 @@
 name: setup
-description: Fedora 컨테이너에 빌드 의존성과 Rust를 설치한다. Windows 교차 빌드면 mingw와 FFmpeg도 설치한다.
+description: Fedora 컨테이너에 빌드 의존성과 Rust를 설치한다.
 inputs:
-  windows:
-    description: Windows 교차 빌드 환경을 함께 준비한다.
-    default: "false"
   components:
     description: rustup 컴포넌트
     default: ""
@@ -14,28 +11,11 @@ runs:
       shell: bash
       run: |
         dnf install -y "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
-        dnf install -y gcc pkgconf-pkg-config clang-devel SDL3-devel pipewire-devel ffmpeg-devel zip git
-    - name: Windows 교차 빌드 패키지
-      if: inputs.windows == 'true'
-      shell: bash
-      run: |
-        dnf install -y mingw64-gcc mingw64-binutils mingw64-filesystem mingw64-SDL3 mingw64-winpthreads-static mingw64-pkg-config
-        # ffmpeg 위치는 사람마다 달라 .cargo/config.toml이 아니라 셸 환경으로 지정한다(docs/adr/0022-windows-wasapi-and-raw-input.md).
-        ffmpeg_dir="$RUNNER_TEMP/ffmpeg"
-        mkdir -p "$ffmpeg_dir"
-        # latest는 빌드할 때마다 DLL이 바뀌어 LGPL 소스 제공 대상을 특정할 수 없다. 릴리스 태그로 고정한다.
-        # 올릴 때는 THIRD-PARTY-NOTICES.md의 FFmpeg 항목도 함께 고친다.
-        curl -fsSL -o "$RUNNER_TEMP/ffmpeg.zip" \
-          https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-05-12-43/ffmpeg-n9.1-10-g918444b930-win64-lgpl-shared-9.1.zip
-        unzip -q "$RUNNER_TEMP/ffmpeg.zip" -d "$RUNNER_TEMP/ffmpeg-unpacked"
-        mv "$RUNNER_TEMP"/ffmpeg-unpacked/*/* "$ffmpeg_dir/"
-        echo "FFMPEG_DIR=$ffmpeg_dir" >> "$GITHUB_ENV"
-        echo "PKG_CONFIG_PATH_x86_64_pc_windows_gnu=$ffmpeg_dir/lib/pkgconfig" >> "$GITHUB_ENV"
+        dnf install -y gcc pkgconf-pkg-config clang-devel SDL3-devel pipewire-devel ffmpeg-devel git
     - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       with:
         toolchain: stable
         components: ${{ inputs.components }}
-        targets: ${{ inputs.windows == 'true' && 'x86_64-pc-windows-gnu' || '' }}
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       with:
-        key: ${{ inputs.windows == 'true' && 'windows' || 'linux' }}
+        key: linux

@@ -16,7 +16,7 @@
 
 크레이트, 의존성, 차트 키, 저장 범위, 아래 IIDX 자료가 없는 규칙은 사용자가 정했다.
 
-- 새 크레이트 `prismic-record`를 둔다. SDL·GPU·`prismic-judge`에 의존하지 않고 판정 수를 고정 배열로 받는다. SQLite는 `rusqlite`(`bundled`)로 정적 링크한다. Windows에 시스템 SQLite가 없어도 되게 하려는 것이다.
+- 새 크레이트 `prismic-record`를 둔다. SDL·GPU·`prismic-judge`에 의존하지 않고 판정 수를 고정 배열로 받는다. SQLite는 `rusqlite`(`bundled`)로 정적 링크한다.
 - 차트 키는 파일 바이트 전체의 SHA-256이다.
   - `prismic-bms`가 차트를 읽을 때 같은 바이트로 계산한다(`ChartMeta::sha256`, `sha2` 의존성).
   - 스캔한 해시와 플레이한 해시가 같은 함수에서 나온다. 폴더를 옮겨도 기록이 이어지고, 파일을 고치면 다른 차트다.

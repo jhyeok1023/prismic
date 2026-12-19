@@ -71,7 +71,7 @@ pub fn bindings_from_names(names: [&str; DEFAULT_KEYBOARD_BINDINGS.len()]) -> Ve
         .collect()
 }
 
-/// 레인 입력. `time_ns`는 믹서 시계와 같은 단조 시계다(Linux CLOCK_MONOTONIC, Windows QPC).
+/// 레인 입력. `time_ns`는 믹서 시계와 같은 단조 시계다(Linux CLOCK_MONOTONIC).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LaneEvent {
     pub lane: Lane,

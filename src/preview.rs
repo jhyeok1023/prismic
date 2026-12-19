@@ -88,12 +88,12 @@ impl Drop for SongPreview {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(target_os = "linux"))]
 fn spawn_worker(_audio: AudioConfig, _requests: mpsc::Receiver<Request>) -> Option<JoinHandle<()>> {
     None
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(target_os = "linux")]
 fn spawn_worker(audio: AudioConfig, requests: mpsc::Receiver<Request>) -> Option<JoinHandle<()>> {
     let spawned = std::thread::Builder::new()
         .name("song preview".into())
@@ -107,7 +107,7 @@ fn spawn_worker(audio: AudioConfig, requests: mpsc::Receiver<Request>) -> Option
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(target_os = "linux")]
 mod native {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};

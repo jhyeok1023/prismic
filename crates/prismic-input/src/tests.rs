@@ -96,18 +96,6 @@ fn default_bindings_cover_every_lane_once() {
     }
 }
 
-#[test]
-fn scancodes_are_distinct() {
-    for (index, key) in Key::ALL.iter().enumerate() {
-        assert!(
-            Key::ALL[index + 1..]
-                .iter()
-                .all(|other| other.scancode() != key.scancode()),
-            "{key:?}"
-        );
-    }
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn evdev_codes_are_distinct() {

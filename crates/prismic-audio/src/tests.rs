@@ -176,7 +176,6 @@ fn broken_candidate_falls_back_to_next_extension() {
     assert_eq!(&*result.bank.get(0).samples, &[0.5]);
 }
 
-#[cfg(not(windows))]
 #[test]
 fn backslash_separator_is_treated_as_directory() {
     let dir = TestDir::new("backslash");

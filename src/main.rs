@@ -1,6 +1,4 @@
 #![forbid(unsafe_code)]
-// release의 Windows 빌드는 콘솔 창을 띄우지 않는다. 진단은 `Logs/`의 로그 파일이 맡는다.
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -11,7 +9,7 @@ use prismic_config::{Config, PresentModeSetting};
 use prismic_gpu::PresentMode;
 
 mod app;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(target_os = "linux")]
 mod audio_output;
 mod bga_assets;
 mod menu;

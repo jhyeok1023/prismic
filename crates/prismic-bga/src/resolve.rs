@@ -120,13 +120,7 @@ fn parent_directory(path: &Path) -> PathBuf {
     }
 }
 
-#[cfg(windows)]
-fn normalize_separators(path: &Path) -> PathBuf {
-    path.to_path_buf()
-}
-
 // Windows에서 만든 차트는 하위 폴더 파일을 `#BMP01 bga\a.bmp`처럼 `\`로 적는다.
-#[cfg(not(windows))]
 fn normalize_separators(path: &Path) -> PathBuf {
     match path.to_str() {
         Some(text) if text.contains('\\') => PathBuf::from(text.replace('\\', "/")),

@@ -6,17 +6,14 @@ prismic uses the software listed below. The full license text of every Rust depe
 
 - License: zlib
 - Source: https://github.com/libsdl-org/SDL
-- The Windows archive ships `SDL3.dll` for dynamic linking. On Linux, prismic uses the system SDL3.
+- prismic uses the system SDL3.
 
 ## FFmpeg
 
-- License: GNU LGPL v3 (the BtbN LGPL build; GPL builds are not used). The license text is `FFMPEG-LICENSE.txt` in the Windows archive.
+- License: GNU LGPL v2.1 or later, or GNU GPL depending on how the build is configured (https://ffmpeg.org/legal.html)
 - Purpose: decoding BGA videos
 - Project: https://ffmpeg.org/
-- The Windows archive ships the `avcodec`, `avformat`, `avutil`, `swscale` and `swresample` DLLs from the LGPL shared build of BtbN FFmpeg-Builds (https://github.com/BtbN/FFmpeg-Builds). The bundled build is BtbN release `autobuild-2026-12-05-12-43` (`ffmpeg-n9.1-10-g918444b930-win64-lgpl-shared-9.1.zip`), built from FFmpeg commit `918444b930`.
-- Corresponding source: https://github.com/FFmpeg/FFmpeg/commit/918444b930 , and the build scripts at https://github.com/BtbN/FFmpeg-Builds (release page: https://github.com/BtbN/FFmpeg-Builds/releases/tag/autobuild-2026-12-05-12-43).
-- prismic links FFmpeg dynamically, so you can replace these DLLs with a compatible LGPL build of the same name.
-- On Linux, prismic uses the system FFmpeg.
+- prismic does not bundle FFmpeg. It links the system FFmpeg libraries dynamically.
 
 ## Rust dependencies
 

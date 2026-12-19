@@ -39,8 +39,8 @@ impl DiscordPresence {
         let spawned = std::thread::Builder::new()
             .name("discord-presence".into())
             .spawn(move || run(application_id, &receiver, transport::connect));
-        // 끝낼 때 join하지 않는다. Windows pipe는 읽기 타임아웃이 없어 Discord가 멈추면 게임 종료가 같이 멈춘다.
-        // 프로세스가 끝나면 OS가 연결을 닫는다.
+        // 끝낼 때 join하지 않는다. Discord가 응답하지 않으면 워커가 소켓 읽기·쓰기 타임아웃(transport.rs의
+        // `IO_TIMEOUT`, 5초)까지 막혀 있어서, join하면 게임 종료가 그만큼 늦어진다. 프로세스가 끝나면 OS가 연결을 닫는다.
         if let Err(error) = spawned {
             log::warn!("failed to start the discord presence thread: {error}");
         }

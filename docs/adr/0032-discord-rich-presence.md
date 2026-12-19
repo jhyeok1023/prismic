@@ -1,11 +1,11 @@
 # 0032. Discord Rich Presence는 자체 IPC 크레이트로 보내고 런처에서 끈다
 
-- 상태: 채택
+- 상태: 채택 (Windows 부분은 ADR 0037이 대체)
 - 날짜: 2026-12-08
 
 ## 배경
 
-게임에서 지금 보는 화면과 플레이 중인 곡을 Discord 상태에 띄우려고 한다. 이 기능은 런처에서 끌 수 있어야 한다. Discord 클라이언트는 로컬 IPC를 연다. Linux에서는 `discord-ipc-N` Unix 소켓이고, Windows에서는 `\\.\pipe\discord-ipc-N` named pipe다. 메시지는 `op`, `len`, JSON 프레임이다(https://discord.com/developers/docs/topics/rpc).
+게임에서 지금 보는 화면과 플레이 중인 곡을 Discord 상태에 띄우려고 한다. 이 기능은 런처에서 끌 수 있어야 한다. Discord 클라이언트는 로컬 IPC를 연다. `discord-ipc-N` Unix 소켓이다. 메시지는 `op`, `len`, JSON 프레임이다(https://discord.com/developers/docs/topics/rpc).
 
 검토한 선택지:
 
@@ -18,7 +18,7 @@
 
 - `prismic-discord`(`#![forbid(unsafe_code)]`)가 워커 스레드 하나에서 연결과 전송을 맡는다. 게임은 `DiscordPresence::set`으로 채널에 보내기만 하므로 막히지 않는다.
 - 연결이 없으면 15초마다 다시 연결하고, 마지막 상태를 기억해 두었다가 연결되면 보낸다. Discord가 꺼져 있으면 debug 로그만 남긴다. 핸드셰이크가 거절되면(Application ID가 틀리면) 처음 한 번만 warn으로 남긴다.
-- Linux는 `XDG_RUNTIME_DIR`·`TMPDIR`·`TMP`·`TEMP`·`/tmp`와, 그 아래 Flatpak(`app/com.discordapp.Discord`)·Snap(`snap.discord`) 폴더에서 0~9번 소켓을 찾는다. Windows는 named pipe를 `std::fs::OpenOptions`로 열어 unsafe 없이 쓴다. 이 경로에는 읽기 타임아웃이 없으므로, 게임을 끝낼 때 워커를 join하지 않는다. 연결은 프로세스가 끝날 때 OS가 닫는다.
+- Linux는 `XDG_RUNTIME_DIR`·`TMPDIR`·`TMP`·`TEMP`·`/tmp`와, 그 아래 Flatpak(`app/com.discordapp.Discord`)·Snap(`snap.discord`) 폴더에서 0~9번 소켓을 찾는다. 소켓에는 IO 타임아웃(5초)이 있어서 워커를 join하면 종료가 그만큼 늦어질 수 있다. 그래서 게임을 끝낼 때 워커를 join하지 않는다. 연결은 프로세스가 끝날 때 OS가 닫는다.
 - 설정은 `[discord] rich_presence`이고 기본값은 켬이다. 런처 "기타" 탭에서 바꾸고, 게임은 시작할 때 읽는다.
 - 곡 선택과 결과 화면에는 문구를 두지 않는다. 이때는 Discord가 애플리케이션 이름(prismic)만 보인다. 곡 정보가 없는 화면에서 "곡 선택 중" 같은 문구는 쓸모가 적다(사용자 결정). 곡이 있는 화면의 문구 가운데 제목이 없을 때 쓰는 대체 문구는 한국어로 고정한다. 게임은 런처 언어를 읽지 않기 때문이다(ADR 0027).
 
