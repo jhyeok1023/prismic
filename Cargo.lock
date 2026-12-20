@@ -2921,6 +2921,7 @@ name = "prismic-audio"
 version = "1.2.0"
 dependencies = [
  "log",
+ "prismic-fs",
  "rtrb",
  "rubato",
  "symphonia",
@@ -2934,6 +2935,7 @@ dependencies = [
  "image",
  "log",
  "prismic-bms",
+ "prismic-fs",
  "rtrb",
 ]
 
@@ -2944,6 +2946,7 @@ dependencies = [
  "chardetng",
  "encoding_rs",
  "log",
+ "prismic-fs",
  "serde",
  "serde_json",
  "sha2",
@@ -2965,6 +2968,10 @@ dependencies = [
  "log",
  "serde_json",
 ]
+
+[[package]]
+name = "prismic-fs"
+version = "1.2.0"
 
 [[package]]
 name = "prismic-gpu"
@@ -3070,6 +3077,7 @@ dependencies = [
  "image",
  "log",
  "miniz_oxide 0.9.1",
+ "prismic-fs",
 ]
 
 [[package]]

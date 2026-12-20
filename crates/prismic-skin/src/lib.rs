@@ -59,6 +59,8 @@ pub enum SkinError {
     },
     IncludeCycle(PathBuf),
     IncludeTooDeep(PathBuf),
+    /// 실행된 `#INCLUDE` 횟수나 펼친 총 줄 수가 한도를 넘었다.
+    IncludeLimit(PathBuf),
     WrongSkinType {
         expected: i32,
         found: i32,
@@ -72,6 +74,13 @@ impl std::fmt::Display for SkinError {
             Self::IncludeCycle(path) => write!(f, "#INCLUDE cycle at {}", path.display()),
             Self::IncludeTooDeep(path) => {
                 write!(f, "#INCLUDE nested too deep at {}", path.display())
+            }
+            Self::IncludeLimit(path) => {
+                write!(
+                    f,
+                    "#INCLUDE count or total lines over limit at {}",
+                    path.display()
+                )
             }
             Self::WrongSkinType { expected, found } => {
                 write!(f, "#INFORMATION type is {found}, expected {expected}")
@@ -110,7 +119,7 @@ pub struct SystemOps {
 ///
 /// 파일을 읽지 못하면 `SkinError::Io`.
 pub fn read_skin_header(skin_path: &Path) -> Result<SkinHeader, SkinError> {
-    let bytes = std::fs::read(skin_path).map_err(|source| SkinError::Io {
+    let bytes = text::read_skin_text_file(skin_path).map_err(|source| SkinError::Io {
         path: skin_path.to_path_buf(),
         source,
     })?;
@@ -142,7 +151,7 @@ pub fn custom_file_candidates(file: &CustomFile, skins_root: &Path) -> Vec<Strin
 /// # Errors
 ///
 /// 스킨 파일이나 찾은 `#INCLUDE` 파일을 읽지 못하면 `SkinError::Io`, `#INCLUDE`가 순환하거나 너무 깊으면
-/// `IncludeCycle`/`IncludeTooDeep`, 7K 플레이 스킨이 아니면 `WrongSkinType`.
+/// `IncludeCycle`/`IncludeTooDeep`/`IncludeLimit`, 7K 플레이 스킨이 아니면 `WrongSkinType`.
 pub fn load_play_skin(
     skin_path: &Path,
     skins_root: &Path,

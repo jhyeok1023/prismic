@@ -60,7 +60,7 @@ pub(crate) trait App {
     /// 창이 받은 키 뗌.
     fn on_key_up(&mut self, key: Keycode);
 
-    /// 창을 닫기 전에 부른다. 창 시스템 연결을 쓰는 플레이 입력을 여기서 모두 놓아야 한다.
+    /// 창을 닫기 전에 부른다. 플레이 입력 스레드를 여기서 끝낸다.
     fn close(&mut self);
 }
 
@@ -70,16 +70,15 @@ pub(crate) struct Gpu<'w> {
     sprites: SpriteList,
     /// 앱이 세트를 고르지 않은 프레임에 쓰는 빈 세트.
     empty_set: TextureSetId,
-    /// 버릴 때 플레이 입력이 창 시스템 연결을 놓을 때까지 기다리므로 창보다 먼저 버려야 한다.
     #[cfg(target_os = "linux")]
-    native_input: prismic_sdl_native::NativeInput,
+    input_source: Option<prismic_input::NativeInputSource>,
 }
 
 impl Gpu<'_> {
-    /// 플레이 입력이 키를 받을 창. Wayland·X11이 아니면 `None`이다.
+    /// 플레이 입력이 키를 받을 창. Wayland·X11이 아니거나 Wayland 연결을 공유하지 못했으면 `None`이다.
     #[cfg(target_os = "linux")]
     pub(crate) fn input_source(&self) -> Option<prismic_input::NativeInputSource> {
-        self.native_input.source()
+        self.input_source.clone()
     }
 
     /// 정적 이미지 칸 `image_count`개(비어 있음)와 스트리밍 텍스처를 가진 세트를 만든다.
@@ -153,6 +152,12 @@ pub(crate) fn run(
     set_hint(HINT_VIDEO_DRIVER, linux_video_driver(settings.xwayland))?;
 
     let sdl = sdl3::init().map_err(|error| error.to_string())?;
+    #[cfg(target_os = "linux")]
+    if !settings.xwayland
+        && let Err(error) = prismic_sdl_native::share_wayland_display()
+    {
+        log::warn!("wayland: {error}; SDL connects on its own and play has no keyboard input");
+    }
     let video = sdl.video().map_err(|error| error.to_string())?;
     log::info!(
         "window: SDL {}, video driver {}",
@@ -183,7 +188,7 @@ pub(crate) fn run(
         sprites,
         empty_set,
         #[cfg(target_os = "linux")]
-        native_input: prismic_sdl_native::NativeInput::new(&window),
+        input_source: prismic_sdl_native::input_source(&window),
     };
     let mut event_pump = sdl.event_pump().map_err(|error| error.to_string())?;
     let mut pacer = settings.min_frame_interval.map(FramePacer::new);

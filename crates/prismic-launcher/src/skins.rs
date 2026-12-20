@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use prismic_config::Language;
@@ -10,6 +12,8 @@ use prismic_skin::{
 use crate::i18n::{Text, tr};
 
 const SKIN_EXTENSION: &str = "lr2skin";
+/// 링크 순환은 방문 기록으로 막으므로 이 값은 비정상적으로 깊은 폴더에 대한 보조 장치다.
+const MAX_FOLDER_DEPTH: usize = 32;
 
 /// 스킨 파일 하나가 맡는 게임 화면.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -73,7 +77,7 @@ pub(crate) struct CustomFileEntry {
 /// 헤더를 읽지 못한 파일은 경고하고 건너뛴다.
 pub(crate) fn scan(skins_dir: &Path) -> Vec<SkinEntry> {
     let mut paths = Vec::new();
-    collect_skin_files(skins_dir, &mut paths);
+    collect_skin_files(skins_dir, 0, &mut HashSet::new(), &mut paths);
     paths.sort();
     paths
         .into_iter()
@@ -81,14 +85,32 @@ pub(crate) fn scan(skins_dir: &Path) -> Vec<SkinEntry> {
         .collect()
 }
 
-fn collect_skin_files(dir: &Path, out: &mut Vec<PathBuf>) {
+fn collect_skin_files(
+    dir: &Path,
+    depth: usize,
+    visited: &mut HashSet<(u64, u64)>,
+    out: &mut Vec<PathBuf>,
+) {
+    if depth > MAX_FOLDER_DEPTH {
+        log::warn!(
+            "{}: 폴더가 {MAX_FOLDER_DEPTH}단계보다 깊어 건너뜁니다",
+            dir.display()
+        );
+        return;
+    }
+    // 링크가 순환하면 같은 폴더가 경로만 바꿔 가며 끝없이 나오므로 폴더마다 한 번만 훑는다.
+    if let Ok(metadata) = std::fs::metadata(dir)
+        && !visited.insert((metadata.dev(), metadata.ino()))
+    {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            collect_skin_files(&path, out);
+            collect_skin_files(&path, depth + 1, visited, out);
         } else if path
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case(SKIN_EXTENSION))
@@ -135,4 +157,27 @@ pub(crate) fn themes(skins: &[SkinEntry]) -> Vec<String> {
     themes.sort();
     themes.dedup();
     themes
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    #[test]
+    fn collect_skin_files_survives_symlink_cycles() {
+        let root =
+            std::env::temp_dir().join(format!("prismic-launcher-skins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a/x.lr2skin"), "").unwrap();
+        symlink(".", root.join("a/loop1")).unwrap();
+        symlink(".", root.join("a/loop2")).unwrap();
+        symlink("..", root.join("a/up")).unwrap();
+        let mut paths = Vec::new();
+        collect_skin_files(&root, 0, &mut HashSet::new(), &mut paths);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(paths.len(), 1);
+    }
 }

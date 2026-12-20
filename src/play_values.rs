@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use prismic_bms::{Chart, LaneOption, SpeedChange};
 use prismic_judge::{Judgment, ScoreBoard, judged_note_count};
-use prismic_library::ChartDetails;
+use prismic_library::{ChartDetails, note_distribution_column_count};
 use prismic_record::BestRecord;
 use prismic_render::{
     BpmGraph, GreenNumber, LaneCover, NoteColumn, PlaySource, ScrollMap, lane_beats,
@@ -144,9 +144,7 @@ impl PlayInfo {
 
     pub(crate) fn chart_sizes(&self) -> ChartSizes {
         ChartSizes {
-            note_columns: (self.song_length_ns.max(0) / NANOS_PER_MILLI / MILLIS_PER_SECOND)
-                as usize
-                + 1,
+            note_columns: note_distribution_column_count(self.song_length_ns),
             speed_changes: self.speed_changes.len(),
         }
     }

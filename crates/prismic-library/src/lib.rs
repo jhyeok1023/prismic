@@ -2,7 +2,8 @@
 
 //! 설정의 BMS 폴더를 훑어 곡 목록을 만든다. 폴더 하나가 곡 하나다. SDL에 의존하지 않는다.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::os::unix::fs::MetadataExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,11 +17,14 @@ mod details;
 pub use details::{
     ChartDetails, NOTE_TYPE_COUNT, NOTE_TYPE_KEY, NOTE_TYPE_KEY_LN_BODY, NOTE_TYPE_KEY_LN_END,
     NOTE_TYPE_MINE, NOTE_TYPE_SCRATCH, NOTE_TYPE_SCRATCH_LN_BODY, NOTE_TYPE_SCRATCH_LN_END,
-    NoteCounts, NoteTypeColumn, bpm_range, note_types_per_second, song_length_ns,
+    NoteCounts, NoteTypeColumn, bpm_range, note_distribution_column_count, note_types_per_second,
+    song_length_ns,
 };
 
 const CHART_EXTENSIONS: [&str; 4] = ["bms", "bme", "bml", "bmson"];
 /// 목록용 로드의 `#RANDOM` 시드. 고정해서 `#RANDOM` 차트도 실행할 때마다 같은 분기를 보여준다.
+/// 링크 순환은 방문 기록으로 막으므로 이 값은 비정상적으로 깊은 폴더에 대한 보조 장치다.
+const MAX_FOLDER_DEPTH: usize = 32;
 const LIBRARY_RANDOM_SEED: u64 = 0;
 
 /// 차트 하나의 목록 표시용 정보.
@@ -108,31 +112,59 @@ pub struct ScanResult {
 }
 
 /// `folders` 아래의 차트 파일을 재귀로 찾는다. 확장자는 대소문자를 가리지 않는다.
-/// 결과는 경로순이다. 읽지 못하는 폴더는 경고하고 건너뛴다.
+/// 결과는 경로순이다. 읽지 못하는 폴더는 경고하고 건너뛴다. 일반 파일이 아닌 항목(FIFO, 소켓, 장치)은 뺀다.
+/// 같은 폴더(`dev`, `inode`)는 먼저 만난 경로 하나로만 훑고, 폴더는 설정 순서와 이름순으로 돈다.
 pub fn collect_chart_paths(folders: &[PathBuf]) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    let mut pending: Vec<PathBuf> = folders.to_vec();
-    while let Some(dir) = pending.pop() {
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) => {
-                log::warn!("{}: {error}", dir.display());
-                continue;
-            }
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            // 심볼릭 링크 폴더도 따라간다(곡 폴더를 링크로 모아 두는 경우가 있다).
-            if path.is_dir() {
-                pending.push(path);
-            } else if is_chart_file(&path) {
-                paths.push(path);
-            }
-        }
+    let mut visited = HashSet::new();
+    for folder in folders {
+        walk_chart_folder(folder, 0, &mut visited, &mut paths);
     }
     paths.sort();
     paths.dedup();
     paths
+}
+
+fn walk_chart_folder(
+    dir: &Path,
+    depth: usize,
+    visited: &mut HashSet<(u64, u64)>,
+    paths: &mut Vec<PathBuf>,
+) {
+    if depth > MAX_FOLDER_DEPTH {
+        log::warn!(
+            "{}: 폴더가 {MAX_FOLDER_DEPTH}단계보다 깊어 건너뜁니다",
+            dir.display()
+        );
+        return;
+    }
+    // 링크가 순환하면 같은 폴더가 경로만 바꿔 가며 끝없이 나오므로 폴더마다 한 번만 훑는다.
+    // 같은 곡 폴더가 링크 이름으로도 실제 이름으로도 보일 때 곡이 중복되는 것도 막는다.
+    if let Ok(metadata) = std::fs::metadata(dir)
+        && !visited.insert((metadata.dev(), metadata.ino()))
+    {
+        log::debug!("{}: 이미 훑은 폴더라 건너뜁니다", dir.display());
+        return;
+    }
+    let mut entries: Vec<PathBuf> = match std::fs::read_dir(dir) {
+        Ok(entries) => entries.flatten().map(|entry| entry.path()).collect(),
+        Err(error) => {
+            log::warn!("{}: {error}", dir.display());
+            return;
+        }
+    };
+    entries.sort();
+    for path in entries {
+        // 심볼릭 링크 폴더·파일도 따라간다(곡 폴더를 링크로 모아 두는 경우가 있다).
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if metadata.is_dir() {
+            walk_chart_folder(&path, depth + 1, visited, paths);
+        } else if metadata.is_file() && is_chart_file(&path) {
+            paths.push(path);
+        }
+    }
 }
 
 fn is_chart_file(path: &Path) -> bool {

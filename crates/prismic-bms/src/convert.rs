@@ -35,7 +35,7 @@ pub(crate) fn convert(raw: &RawChart, random_seed: u64) -> Result<Chart, LoadErr
         .chain(raw.measure_lengths.keys().copied())
         .max()
         .ok_or(LoadError::NoPlayableNotes)?;
-    let timing = TimingMap::build(raw, initial_bpm, last_measure);
+    let timing = TimingMap::build(raw, initial_bpm, last_measure)?;
 
     let (keysound_index, keysound_paths) = densify(&raw.wav_paths);
     let (bga_index, bga_paths) = densify(&raw.bmp_paths);

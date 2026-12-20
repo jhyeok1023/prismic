@@ -19,6 +19,9 @@ pub const NOTE_TYPE_MINE: usize = 6;
 pub type NoteTypeColumn = [u16; NOTE_TYPE_COUNT];
 
 const NANOS_PER_SECOND: i64 = 1_000_000_000;
+// 그래프 스프라이트 예산이 열 수 × 100이고 목록의 차트마다 분포를 들고 있어서, 24시간 차트도 1시간 분량만 잡는다.
+// 정상 차트는 1시간보다 짧다. 넘는 차트는 1시간 뒤 노트가 모두 마지막 열에 쌓인다.
+const MAX_NOTE_DISTRIBUTION_COLUMNS: usize = 3600;
 /// beatoraja `SongInformation`: 평균 밀도는 (전체 노트 ÷ 열 수 ÷ 4)보다 적은 열을 빼고 낸다.
 const DENSITY_SPARSE_COLUMN_DIVISOR: u32 = 4;
 /// 밀도에 넣는 분류. 지뢰는 세지 않는다.
@@ -56,7 +59,7 @@ pub struct ChartDetails {
     pub density_average: f64,
     /// 시각순. 첫 항목은 0ns의 시작 BPM이고, 마지막 항목은 `length_ns`의 끝이다.
     pub speed_changes: Vec<SpeedChange>,
-    /// 1초에 한 열. 길이는 `length_ns / 1초 + 1`이다.
+    /// 1초에 한 열. 길이는 `note_distribution_column_count(length_ns)`다.
     pub note_types_per_second: Vec<NoteTypeColumn>,
 }
 
@@ -125,9 +128,15 @@ pub fn bpm_range(chart: &Chart) -> (f64, f64) {
     )
 }
 
-/// 노트 종류별 초당 분포. 열 수는 `length_ns / 1초 + 1`이다.
+/// 곡 길이 `length_ns`의 노트 분포 그래프 열 수(1초 한 열). `length_ns / 1초 + 1`이되 3600을 넘지 않는다.
+/// 그보다 뒤 노트는 마지막 열에 센다. 노트 분포를 만드는 곳은 모두 이 열 수를 쓴다.
+pub fn note_distribution_column_count(length_ns: i64) -> usize {
+    ((length_ns.max(0) / NANOS_PER_SECOND) as usize + 1).min(MAX_NOTE_DISTRIBUTION_COLUMNS)
+}
+
+/// 노트 종류별 초당 분포. 열 수는 `note_distribution_column_count(length_ns)`다.
 pub fn note_types_per_second(chart: &Chart, length_ns: i64) -> Vec<NoteTypeColumn> {
-    let column_count = (length_ns.max(0) / NANOS_PER_SECOND) as usize + 1;
+    let column_count = note_distribution_column_count(length_ns);
     let mut columns = vec![[0; NOTE_TYPE_COUNT]; column_count];
     let second =
         |time_ns: i64| ((time_ns.max(0) / NANOS_PER_SECOND) as usize).min(column_count - 1);

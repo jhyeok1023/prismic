@@ -14,8 +14,16 @@ const OPAQUE_ALPHA: u8 = 255;
 /// BMS BGA의 기본 크기. 이보다 작은 이미지는 이 크기 캔버스에 붙인다.
 pub(crate) const STANDARD_BGA_SIZE_PX: u32 = 256;
 
+/// 이미지 파일 크기 상한. 압축하지 않은 3840x2160 32비트 BMP(약 33 MB)도 들어간다.
+/// `#BANNER`·`#STAGEFILE`은 파일 목록을 거치지 않으므로 FIFO·`/dev/zero`를 가리킬 수 있다.
+const IMAGE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+fn read_image_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    prismic_fs::read_regular_file(path, IMAGE_MAX_BYTES).map_err(|error| error.to_string())
+}
+
 pub(crate) fn load_image(path: &Path) -> Result<BgaImage, String> {
-    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let bytes = read_image_bytes(path)?;
     decode_image(&bytes)
 }
 
@@ -34,7 +42,7 @@ pub(crate) fn decode_image(bytes: &[u8]) -> Result<BgaImage, String> {
 }
 
 pub(crate) fn load_resized(path: &Path, [width, height]: [u32; 2]) -> Result<BgaImage, String> {
-    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let bytes = read_image_bytes(path)?;
     let decoded = image::load_from_memory(&bytes)
         .map_err(|error| error.to_string())?
         .into_rgba8();

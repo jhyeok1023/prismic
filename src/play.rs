@@ -197,7 +197,7 @@ mod native {
             let keyboard = match keyboard {
                 Some(mut keyboard) => {
                     let source = gpu.input_source().ok_or(
-                        "the video driver is neither Wayland nor X11; no keyboard input for play",
+                        "no Wayland or X11 connection to the window; no keyboard input for play",
                     )?;
                     keyboard.set_source(source);
                     Some(keyboard)

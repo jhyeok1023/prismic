@@ -70,6 +70,80 @@ fn collects_chart_files_recursively_in_path_order() {
 }
 
 #[test]
+fn self_symlink_does_not_repeat_charts() {
+    let dir = TempDir::new("self-link");
+    dir.write("s/a.bms", "");
+    std::os::unix::fs::symlink(".", dir.0.join("s/loop")).unwrap();
+    let paths = collect_chart_paths(std::slice::from_ref(&dir.0));
+    assert_eq!(names(&paths, &dir.0), ["s/a.bms"]);
+}
+
+#[test]
+fn several_symlink_cycles_finish_with_each_chart_once() {
+    let dir = TempDir::new("two-links");
+    dir.write("s/a.bms", "");
+    std::os::unix::fs::symlink(".", dir.0.join("s/a")).unwrap();
+    std::os::unix::fs::symlink(".", dir.0.join("s/b")).unwrap();
+    std::os::unix::fs::symlink("..", dir.0.join("s/up")).unwrap();
+    let paths = collect_chart_paths(std::slice::from_ref(&dir.0));
+    assert_eq!(names(&paths, &dir.0), ["s/a.bms"]);
+}
+
+#[test]
+fn symlinked_song_folder_and_chart_file_are_collected() {
+    let dir = TempDir::new("link-song");
+    let real = dir.write("elsewhere/song/x.bms", "");
+    dir.write("elsewhere/file.bme", "");
+    std::fs::create_dir_all(dir.0.join("root")).unwrap();
+    std::os::unix::fs::symlink(real.parent().unwrap(), dir.0.join("root/pack")).unwrap();
+    std::os::unix::fs::symlink(dir.0.join("elsewhere/file.bme"), dir.0.join("root/y.bme")).unwrap();
+    let root = dir.0.join("root");
+    let paths = collect_chart_paths(std::slice::from_ref(&root));
+    assert_eq!(names(&paths, &root), ["pack/x.bms", "y.bme"]);
+}
+
+#[test]
+fn alias_of_same_folder_keeps_first_name_in_order() {
+    let dir = TempDir::new("alias");
+    dir.write("real/x.bms", "");
+    std::os::unix::fs::symlink("real", dir.0.join("alias")).unwrap();
+    let paths = collect_chart_paths(std::slice::from_ref(&dir.0));
+    assert_eq!(names(&paths, &dir.0), ["alias/x.bms"]);
+}
+
+#[test]
+fn overlapping_roots_collect_each_chart_once() {
+    let dir = TempDir::new("overlap");
+    dir.write("a/sub/x.bms", "");
+    let roots = [dir.0.join("a/sub"), dir.0.clone()];
+    let paths = collect_chart_paths(&roots);
+    assert_eq!(names(&paths, &dir.0), ["a/sub/x.bms"]);
+}
+
+#[test]
+fn folders_deeper_than_cap_are_skipped() {
+    let dir = TempDir::new("deep");
+    let mut relative = String::new();
+    for _ in 0..=MAX_FOLDER_DEPTH {
+        relative.push_str("d/");
+    }
+    dir.write(&format!("{relative}x.bms"), "");
+    dir.write("top.bms", "");
+    let paths = collect_chart_paths(std::slice::from_ref(&dir.0));
+    assert_eq!(names(&paths, &dir.0), ["top.bms"]);
+}
+
+#[test]
+fn non_regular_files_with_chart_extension_are_skipped() {
+    let dir = TempDir::new("non-regular");
+    dir.write("ok.bms", "");
+    let _socket = std::os::unix::net::UnixListener::bind(dir.0.join("sock.bms")).unwrap();
+    std::os::unix::fs::symlink("/dev/null", dir.0.join("null.bme")).unwrap();
+    let paths = collect_chart_paths(std::slice::from_ref(&dir.0));
+    assert_eq!(names(&paths, &dir.0), ["ok.bms"]);
+}
+
+#[test]
 fn scan_skips_charts_without_7k_notes_and_reports_progress() {
     let dir = TempDir::new("scan");
     let good = dir.write("s/hyper.bme", &chart_text("Song", 3, 10));
@@ -274,4 +348,15 @@ fn details_density_skips_sparse_seconds() {
     let details = details("#BPM 120\n#WAV01 a.wav\n#00011:0101010101010101\n#00111:01\n");
     assert_eq!(details.note_types_per_second.len(), 3);
     assert_eq!(details.density_average, 3.0);
+}
+
+#[test]
+fn note_distribution_stops_at_one_hour_and_piles_later_notes_into_last_column() {
+    // 1BPM에서 한 마디는 240초라 마디 30 처음은 7200초(2시간)다.
+    let details = details("#BPM 1\n#WAV01 a.wav\n#00011:01\n#03011:01\n");
+    assert_eq!(details.length_ns, 7_200_000_000_000);
+    assert_eq!(note_distribution_column_count(details.length_ns), 3600);
+    assert_eq!(details.note_types_per_second.len(), 3600);
+    assert_eq!(details.note_types_per_second[3599][NOTE_TYPE_KEY], 1);
+    assert_eq!(note_distribution_column_count(1_500_000_000), 2);
 }

@@ -301,8 +301,13 @@ fn load_one(
     Err(first_error.unwrap_or(KeysoundLoadError::NotFound))
 }
 
+/// 키음 파일 크기 상한. 10분짜리 24비트·96kHz 스테레오 WAV BGM(약 330 MB)도 들어간다.
+/// 차트가 적은 경로는 폴더 밖의 아무 큰 파일도 가리킬 수 있어서 메모리를 다 쓰지 않게 한다.
+const KEYSOUND_MAX_BYTES: u64 = 512 * 1024 * 1024;
+
 fn load_file(path: &Path, resamplers: &mut ResamplerCache) -> Result<Keysound, KeysoundLoadError> {
-    let bytes = std::fs::read(path).map_err(KeysoundLoadError::Io)?;
+    let bytes =
+        prismic_fs::read_regular_file(path, KEYSOUND_MAX_BYTES).map_err(KeysoundLoadError::Io)?;
     let extension = path.extension().and_then(|extension| extension.to_str());
     let decoded = decode::decode(bytes, extension).map_err(KeysoundLoadError::Decode)?;
     if decoded.skipped_packet_count > 0 {
