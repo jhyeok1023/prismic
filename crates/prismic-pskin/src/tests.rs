@@ -173,7 +173,7 @@ fn compiles_the_sample_skin() {
     let Part::Number(number) = &skin.parts[5] else {
         panic!("number");
     };
-    assert_eq!(number.cells_per_frame, 10);
+    assert_eq!(number.digits.cells_per_frame, 10);
     struct Rate;
     impl Values for Rate {
         fn value(&self, id: PropId) -> Slot {
@@ -319,4 +319,208 @@ fn missing_file_is_an_error() {
         .unwrap_err()
         .to_string();
     assert!(message.contains("cannot read"), "{message}");
+}
+
+const PLAY_PARTS: &str = r##"
+pskin version=1 screen="play" width=1920 height=1080
+image "a" path="a.png"
+atlas "notes" image="a" cols=6 rows=1
+atlas "digits" image="a" cols=10 rows=1
+atlas "gauge" image="a" cols=4 rows=1
+
+draw {
+    notes offset="sys.notes, sys.lift" {
+        lane "scratch" x=100 w=80 judge-y=830 note-h=12 length=700 {
+            note { src atlas="notes" cells="0" }
+            ln-body-active { src atlas="notes" cells="4" }
+        }
+        lane "7" x=600 w=60 judge-y=830 note-h=12 {
+            note { src atlas="notes" cells="1" }
+        }
+        bar-line { src image="a"; key at-ms=0 x=100 y=829 w=560 h=2 }
+    }
+    judge-line x=100 y=830 w=560 h=4 { src image="a" }
+    now-judge shift-by-combo=#true offset="sys.judge" {
+        judge "pgreat" timer="judge" { src image="a"; key at-ms=0 x=810 y=500 w=200 h=80 }
+        judge "poor" show-when="1 == 2" x=0 y=0 w=1 h=1 { src image="a" }
+        combo "pgreat" digits=4 align="center" { src atlas="digits"; key at-ms=0 x=20 y=0 w=50 h=80 }
+    }
+    gauge cells=50 step-x=10 animation="flicker" x=100 y=1000 w=10 h=30 { src atlas="gauge" }
+    bga x=0 y=0 w=512 h=512
+    hidden-cover disappear-line-y=830 follows-hidden-cover=#true x=100 y=0 w=560 h=830 { src image="a" }
+    timing-chart judge-width-ms=150 line-width=2 decay=#true colors="#000000 #ffffff #ffff00, #00ff00 #0000ff #ff00ff #ff0000" x=0 y=0 w=300 h=40
+    note-chart kind="judge" background=#false x=0 y=0 w=300 h=100
+}
+"##;
+
+#[test]
+fn compiles_play_screen_parts() {
+    let temp = TempSkin::new(&[("play.pskin", PLAY_PARTS), ("a.png", "")]);
+    let compiled = load(&temp.path("play.pskin"), &Settings::default()).unwrap_or_else(|error| {
+        panic!("{error}");
+    });
+    let skin = &compiled.skin;
+    assert!(skin.validate());
+    assert_eq!(skin.parts.len(), 8);
+
+    let Part::Notes(notes) = &skin.parts[0] else {
+        panic!("notes");
+    };
+    assert_eq!(notes.offsets.len, 2);
+    let scratch = notes.lanes[0].unwrap();
+    assert_eq!(scratch.length_px(), 700.0);
+    assert!(scratch.note.is_some() && scratch.ln_body_active.is_some() && scratch.mine.is_none());
+    assert!(notes.lanes[1..7].iter().all(Option::is_none));
+    assert_eq!(notes.lanes[7].unwrap().length_px(), 830.0);
+    assert!(notes.bar_line.is_some() && notes.bpm_line.is_none());
+
+    let Part::NowJudge(now) = &skin.parts[2] else {
+        panic!("now-judge");
+    };
+    assert!(now.shift_by_combo);
+    assert_eq!(now.offsets.len, 1);
+    assert!(now.judges[0].is_some() && now.judges[4].is_none());
+    let combo = now.combos[0].unwrap();
+    assert_eq!(combo.digits.digits, 4);
+    assert_eq!(combo.digits.align, Align::Center);
+
+    let Part::Gauge(gauge) = &skin.parts[3] else {
+        panic!("gauge");
+    };
+    assert_eq!(gauge.step, [10.0, 0.0]);
+    assert_eq!(gauge.animation, GaugeAnimation::Flicker);
+    assert_eq!((gauge.anim_range, gauge.anim_cycle_ms), (3, 33));
+
+    assert!(matches!(skin.parts[4], Part::Bga(_)));
+    let Part::HiddenCover(cover) = &skin.parts[5] else {
+        panic!("hidden-cover");
+    };
+    assert_eq!(cover.disappear_line_y, Some(830.0));
+    assert!(cover.follows_hidden_cover && !cover.line_follows_lift);
+
+    let Part::TimingChart(timing) = &skin.parts[6] else {
+        panic!("timing-chart");
+    };
+    assert_eq!(timing.colors[TIMING_COLOR_LINE], [1.0; 4]);
+    assert_eq!(timing.colors[6], [1.0, 0.0, 0.0, 1.0]);
+    let Part::NoteChart(chart) = &skin.parts[7] else {
+        panic!("note-chart");
+    };
+    assert_eq!(chart.kind, NoteChartKind::Judge);
+    assert!(!chart.background);
+}
+
+const SELECT_PARTS: &str = r##"
+pskin version=1 screen="select" width=1920 height=1080
+image "a" path="a.png"
+atlas "bar" image="a" cols=2 rows=1
+atlas "digits" image="a" cols=11 rows=1
+atlas "lamp" image="a" cols=4 rows=2
+font "bar" path="bar.fnt"
+
+draw {
+    bar-list center=8 scroll="spring" scroll-duration-ms=250 scroll-bounce=0.15 {
+        body "song" { src atlas="bar" cells="0" }
+        body "folder" { src atlas="bar" cells="1" }
+        slot 0 { off { key at-ms=0 x=1000 y=-60 w=900 h=60 } }
+        slot 8 {
+            on { key at-ms=0 x=960 y=480 w=900 h=60 }
+            off { key at-ms=0 x=1000 y=480 w=900 h=60 }
+        }
+        title "song" font="bar" align="left" { key at-ms=0 x=80 y=12 w=700 h=36 }
+        level "hyper" digits=2 { src atlas="digits"; key at-ms=0 x=20 y=14 w=20 h=30 }
+        lamp "full-combo" { src atlas="lamp" cells="3"; key at-ms=0 x=0 y=0 w=10 h=60 }
+        player-lamp "clear" { src atlas="lamp" cells="2"; key at-ms=0 x=0 y=0 w=10 h=60 }
+        label "cn" { src image="a"; key at-ms=0 x=800 y=10 w=60 h=20 }
+        graph kind="lamp" { src atlas="lamp"; key at-ms=0 x=700 y=40 w=180 h=8 }
+    }
+    bpm-chart delay-ms=500 colors="#ffffff #0000ff #ff0000 #00ff00 #ffff00 #888888" x=0 y=0 w=300 h=80
+    gauge-chart line-width=2 x=0 y=0 w=300 h=80
+}
+"##;
+
+#[test]
+fn compiles_select_screen_parts() {
+    let temp = TempSkin::new(&[
+        ("select.pskin", SELECT_PARTS),
+        ("a.png", ""),
+        ("bar.fnt", ""),
+    ]);
+    let compiled = load(&temp.path("select.pskin"), &Settings::default()).unwrap_or_else(|error| {
+        panic!("{error}");
+    });
+    let skin = &compiled.skin;
+    assert!(skin.validate());
+    assert_eq!(skin.parts.len(), 3);
+    let Part::BarList(bars) = &skin.parts[0] else {
+        panic!("bar-list");
+    };
+    assert_eq!(bars.center, 8);
+    assert!(matches!(bars.scroll, BarScroll::Spring(_)));
+    assert!(bars.bodies.iter().all(Option::is_some));
+    assert!(bars.slots[0].on.is_none() && bars.slots[0].off.is_some());
+    assert!(bars.slots[8].on.is_some());
+    assert!(bars.titles[0].is_some() && bars.titles[2].is_none());
+    assert_eq!(bars.levels[3].unwrap().digits.cells_per_frame, 11);
+    assert!(bars.lamps[3].is_some() && bars.player_lamps[2].is_some());
+    assert!(bars.labels[1].is_some());
+    assert_eq!(bars.graph.unwrap().kind, BarGraphKind::Lamp);
+
+    let mut broken = skin.clone();
+    let Part::BarList(bars) = &mut broken.parts[0] else {
+        unreachable!();
+    };
+    bars.center = 99;
+    assert!(!broken.validate());
+}
+
+#[test]
+fn reports_screen_part_mistakes() {
+    let select =
+        "pskin version=1 screen=\"select\" width=640 height=480\nimage \"a\" path=\"a.png\"\n";
+    for (header, body, expected) in [
+        (
+            select,
+            "bga x=0 y=0 w=1 h=1",
+            "cannot be used on this screen",
+        ),
+        (
+            HEADER,
+            "notes { lane \"1\" x=0 w=1 judge-y=1 note-h=1 }\n  notes { lane \"2\" x=0 w=1 judge-y=1 note-h=1 }",
+            "only one notes",
+        ),
+        (
+            HEADER,
+            "notes { lane \"8\" x=0 w=1 judge-y=1 note-h=1 }",
+            "unknown lane kind",
+        ),
+        (
+            HEADER,
+            "notes { lane \"1\" x=0 w=1 note-h=1 }",
+            "lane needs judge-y",
+        ),
+        (
+            HEADER,
+            "timing-chart judge-width-ms=100 colors=\"#ffffff\" x=0 y=0 w=1 h=1",
+            "exactly 7 colors",
+        ),
+        (
+            HEADER,
+            "now-judge { judge \"pgreat\" x=0 y=0 w=1 h=1 { src image=\"a\" }; judge \"pgreat\" x=0 y=0 w=1 h=1 { src image=\"a\" } }",
+            "duplicate judge",
+        ),
+        (
+            select,
+            "bar-list center=3 { body \"song\" { src image=\"a\" } }",
+            "slot for its center",
+        ),
+        (
+            select,
+            "bar-list center=0 scroll=\"classic\" scroll-bounce=0.1 { body \"song\" { src image=\"a\" }; slot 0 { off x=0 y=0 w=1 h=1 } }",
+            "need scroll=\"spring\"",
+        ),
+    ] {
+        let message = errors_of(&format!("{header}draw {{\n  {body}\n}}"));
+        assert!(message.contains(expected), "{body}: {message}");
+    }
 }

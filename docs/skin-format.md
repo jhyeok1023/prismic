@@ -587,11 +587,14 @@ notes offset="sys.notes, sys.lift" {
         mine       { src atlas="notes" cells="5" }
     }
     // lane "1" … lane "7"
-    bar-line  h=2 { src image="line" }
-    bpm-line  h=2 { src image="line" }    // (선택)
-    stop-line h=2 { src image="line" }    // (선택)
+    bar-line  { src image="line"; key at-ms=0 x=100 y=829 w=560 h=2 }
+    bpm-line  { src image="line"; key at-ms=0 x=100 y=829 w=560 h=2 }    // (선택)
+    stop-line { src image="line"; key at-ms=0 x=100 y=829 w=560 h=2 }    // (선택)
 }
 ```
+
+- 레인 이름은 `scratch`, `1`~`7`이다. 없는 레인은 그리지 않는다. 노트 그림 자식은 `src` 하나만 받는다.
+- `bar-line`·`bpm-line`·`stop-line`은 `sprite`와 같은 부품이고, 판정선 위치에 놓인 선 하나의 자리다. 선마다 판정선까지 남은 거리만큼 위로 옮겨 그린다(beatoraja `LaneRenderer`). 레인 폭에서 선 폭을 추측하지 않으려고 좌표를 직접 쓴다.
 
 - `lane`: `x`·`w`는 레인 가로 위치이자 노트 폭, `judge-y`는 판정선(노트 아래 변이 닿는 y), `note-h`는 노트 높이다(LR2 `#DST_NOTE` 첫 줄의 `x`·`w`, `y + h`, `h`).
 - `length`가 없으면 판정선에서 스킨 맨 위까지다(LR2 동작). 녹색 숫자, LIFT, SUD+가 이 길이를 기준으로 한다(beatoraja 스킨은 `note.dst.h`).
@@ -611,6 +614,7 @@ now-judge shift-by-combo=#true offset="sys.judge" {
 
 - 콤보 좌표는 판정 문자 기준이다. `x`는 판정 문자 왼쪽 끝에서, `y`는 판정 문자 아래 변에서 잰 콤보 아래 변이다. 콤보에는 위치 오프셋을 다시 더하지 않는다(판정 문자의 오프셋을 물려받는다). 콤보는 PGREAT·GREAT·GOOD일 때만 그린다(beatoraja `SkinJudge.prepare`).
 - `shift-by-combo`면 콤보 폭의 절반만큼 판정 문자를 왼쪽으로 민다.
+- `judge`는 `sprite`, `combo`는 `number`와 같은 속성을 받는다(`combo`에는 `value`가 없다). 종류 이름은 `judge.last` 열거형 이름이다.
 
 **`gauge`**: 그루브 게이지.
 
@@ -621,14 +625,17 @@ gauge cells=50 step-x=10 step-y=0 animation="random" anim-range=3 anim-cycle-ms=
 }
 ```
 
-- 칸 뜻은 기존 `#SRC_GROOVEGAUGE`와 같다(켜진 빨강·파랑, 꺼진 빨강·파랑, `ex`면 8칸, `flicker`면 빛나는 칸 추가).
-- `animation`: `random`·`increase`·`decrease`·`flicker`.
+- 키프레임 크기는 칸 하나, `step-x`·`step-y`는 칸 사이 간격(px)이다. `cells` 기본값은 50이다.
+- 칸 뜻은 기존 `#SRC_GROOVEGAUGE`와 같다(켜진 빨강·파랑, 꺼진 빨강·파랑, `ex=#true`면 8칸, `flicker`면 빛나는 칸 추가).
+- `animation`: `random`(기본)·`increase`·`decrease`·`flicker`. `anim-range` 기본 3, `anim-cycle-ms` 기본 33.
 
 **`bga`**: BGA 영역. 키프레임과 `show-when`만 쓰고 `src`는 없다.
 
 **`hidden-cover`**: HIDDEN+ 덮개. `disappear-line-y`, `line-follows-lift`, `follows-hidden-cover`(기존 `HiddenCover`와 같다).
 
-**`timing-chart`**: 최근 판정 차이 그래프. `judge-width-ms`, `line-width`, `colors`(순서: 가운데, 선, PGREAT, … 기존 `TIMING_COLOR_*`), `decay`.
+**`timing-chart`**: 최근 판정 차이 그래프. `judge-width-ms`(필수), `line-width`(1~4, 기본 1), `colors`(필수, 7개: 가운데, 선, PGREAT, GREAT, GOOD, BAD, POOR), `decay`. `src`는 없다(흰 칸을 칠한다).
+
+색 목록(`colors`)은 `"#rrggbb #rrggbbaa …"`처럼 공백이나 쉼표로 나눈 문자열이고, 개수가 정확해야 한다.
 
 **`hit-error`**, **`note-timeline`** **(나중)**: ADR 0039에서 건너뛰던 beatoraja 부품.
 
@@ -646,8 +653,8 @@ bar-list center=8 {
     // … 칸 수는 기존 BAR_SLOT_COUNT와 같다
     title "song" font="bar" align="left" { key at-ms=0 x=80 y=12 w=700 h=36 }
     level "hyper" digits=2 { src atlas="level-digits"; key at-ms=0 x=20 y=14 w=20 h=30 }
-    lamp "full-combo" { src atlas="lamp" cells="5"; key at-ms=0 x=0 y=0 w=10 h=60 }
-    label "ln" { src image="ln-label"; key at-ms=0 x=800 y=10 w=60 h=20 }
+    lamp "full-combo" { src atlas="lamp" cells="3"; key at-ms=0 x=0 y=0 w=10 h=60 }
+    label "cn" { src image="cn-label"; key at-ms=0 x=800 y=10 w=60 h=20 }
     graph kind="lamp" { src atlas="bar-graph"; key at-ms=0 x=700 y=40 w=180 h=8 }
 }
 ```
@@ -655,10 +662,15 @@ bar-list center=8 {
 - 스크롤: `scroll="classic"`(기본)은 beatoraja `BarRenderer`처럼 움직인다. 한 칸 움직이는 동안 남은 비율만큼 이웃 칸 쪽으로 선형으로 옮긴다. `scroll="spring"`이면 목록 위치가 7.7절 `spring`으로 선택한 곡을 따라간다(`scroll-duration-ms`, `scroll-bounce`). 사용자 설정(`[select] bar_scroll`)이 있으면 스킨 값보다 우선한다.
 - 칸은 0~59(beatoraja `SkinBar`와 같은 60칸)이고 `center`가 선택한 곡 칸이다. `on`은 선택한 칸에서만 쓴다.
 - 바 부품 좌표는 그 칸 본문의 왼쪽 위 기준이다.
-- 종류 이름: `body`는 `song`·`folder`, `title`은 `song`·`folder`·`normal`(`song`·`folder`가 없을 때 쓴다. LR2 제목 번호 2·4·0이다. 그 밖의 번호는 곡 바가 그 종류를 만들지 않으므로 가져오기가 버린다), `level`은 `chart.difficulty` 이름, `lamp`는 `bar.lamp` 이름이다. `label` 이름은 구현 때 LR2 `#SRC_BAR_LABEL` 번호 뜻을 확인해 정한다.
+- 종류 이름: `body`는 `song`·`folder`, `title`은 `song`·`folder`·`normal`(`song`·`folder`가 없을 때 쓴다. LR2 제목 번호 2·4·0이다. 그 밖의 번호는 곡 바가 그 종류를 만들지 않으므로 가져오기가 버린다), `level`은 `chart.difficulty` 이름, `lamp`·`player-lamp`는 `bar.lamp` 이름이다. `label`은 `ln`·`cn`·`mine`·`random`(LR2 `#SRC_BAR_LABEL` 0·3·2·1)이다. CN 차트는 `cn`을 그리고, 없으면 `ln`을 그린다(beatoraja `BarRenderer`). LR2 4번은 곡 바가 쓰지 않으므로 가져오기가 버린다.
 - `lamp`가 없는 램프는 `player-lamp`(LR2 `#SRC_BAR_MY_LAMP`)를 쓴다.
+- `body`는 `src` 하나만 받는다(위치는 칸에서 온다). `slot`의 `on`·`off`는 `src` 없는 키프레임 묶음이다. `title`은 `text`, `level`은 `number`(`value` 없음), 나머지는 `sprite`와 같은 속성을 받는다.
+- `graph kind="lamp"`는 프레임 하나가 `bar.lamp` 수(4)칸, `kind="rank"`는 28칸(점수율 27등분, beatoraja `DirectoryBar`)이다.
+- `center`와 그 칸의 `slot`은 필수다. `scroll-duration-ms`(기본 300)·`scroll-bounce`(기본 0)는 `scroll="spring"`일 때만 쓴다.
 
-**`gauge-chart`**·**`note-chart`**·**`bpm-chart`**: 기존 `GaugeChart`·`NoteChart`·`BpmChart` 속성을 kebab-case로 쓴다(`delay-ms`, `line-width`, `kind="notes|judge|early-late"`, `background=#false`, `order-reverse`, `no-gap`, `no-gap-x`, `colors`).
+**`gauge-chart`**·**`note-chart`**·**`bpm-chart`**: 기존 `GaugeChart`·`NoteChart`·`BpmChart` 속성을 kebab-case로 쓴다(`delay-ms`, `line-width`, `kind="notes|judge|early-late"`, `background=#false`, `order-reverse`, `no-gap`, `no-gap-x`, `colors`). `bpm-chart` `colors`는 6개(기본, 최소, 최대, 그 밖, STOP, 바뀌는 선)이고 필수다. 이 셋은 어느 화면에서나 쓸 수 있다.
+
+10.2절 부품은 플레이 화면, `bar-list`는 곡 선택 화면에서만 쓸 수 있다. `notes`·`now-judge`·`bar-list`는 스킨에 하나뿐이다.
 
 **`result-gauge`** **(나중)**: 결과 화면 게이지 그래프.
 

@@ -10,6 +10,8 @@ use crate::names::{self, PropId, TimerId, Ty};
 use crate::spring::Spring;
 use crate::tree::{Diagnostic, Loc, Node, Prop, Value};
 
+mod screen;
+
 /// 사용자 설정(`config.toml` `[skin.<화면>]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
@@ -85,6 +87,8 @@ struct Compiler<'a> {
     /// `skin.file_options`와 같은 순서의 패턴.
     file_option_patterns: Vec<String>,
     saw_header: bool,
+    /// 스킨에 하나뿐인 부품(`notes`, `now-judge`, `bar-list`) 중 이미 나온 것.
+    singletons: Vec<&'static str>,
 }
 
 /// 노드 속성을 읽으며 쓴 속성을 표시한다. `finish`가 쓰지 않은 속성을 오류로 낸다(오타를 조용히 넘기지 않으려는 것).
@@ -267,6 +271,7 @@ impl<'a> Compiler<'a> {
             chosen_labels: HashMap::new(),
             file_option_patterns: Vec::new(),
             saw_header: false,
+            singletons: Vec::new(),
         }
     }
 
@@ -1605,6 +1610,55 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    /// `number`·콤보·바 레벨의 숫자 속성과 `src`.
+    fn digits(&mut self, node: &Node, props: &mut Props<'_>) -> Option<Digits> {
+        let digits = match props.take("digits") {
+            Some(prop) => self.int_in::<u16>(prop, 1, 32),
+            None => {
+                self.error(node.loc, format!("{} needs digits", node.name));
+                None
+            }
+        };
+        let align = self.align(props.take("align"));
+        let pad = match props.take("pad").map(|prop| (prop, self.text(prop))) {
+            None | Some((_, Some("blank"))) => Pad::Blank,
+            Some((_, Some("zero"))) => Pad::Zero,
+            Some((_, Some("filler"))) => Pad::Filler,
+            Some((prop, _)) => {
+                self.error(prop.loc, "pad must be blank, zero or filler");
+                Pad::Blank
+            }
+        };
+        let spacing = props
+            .take("spacing")
+            .and_then(|prop| self.num(prop))
+            .unwrap_or(0.0);
+        let source = self.single_source(node)?;
+        let cell_count = if source.cells.len > 0 {
+            source.cells.len
+        } else {
+            u32::from(source.cols) * u32::from(source.rows)
+        };
+        let Some(cells_per_frame) = [24u16, 11, 10]
+            .into_iter()
+            .find(|per| cell_count % u32::from(*per) == 0)
+        else {
+            self.error(
+                node.loc,
+                format!("a {} src needs a multiple of 10, 11 or 24 cells", node.name),
+            );
+            return None;
+        };
+        Some(Digits {
+            source,
+            digits: digits?,
+            align,
+            pad,
+            spacing,
+            cells_per_frame,
+        })
+    }
+
     fn align(&mut self, prop: Option<&Prop>) -> Align {
         match prop.map(|prop| (prop, self.text(prop))) {
             None | Some((_, Some("left"))) => Align::Left,
@@ -1646,58 +1700,14 @@ impl<'a> Compiler<'a> {
             "number" => {
                 self.check_children(node, &["src"]);
                 let value = self.required_expr(node, &mut props, Want::Number);
-                let digits = props
-                    .take("digits")
-                    .and_then(|prop| self.int_in::<u16>(prop, 1, 32));
-                let align = self.align(props.take("align"));
-                let pad = match props.take("pad").map(|prop| (prop, self.text(prop))) {
-                    None | Some((_, Some("blank"))) => Pad::Blank,
-                    Some((_, Some("zero"))) => Pad::Zero,
-                    Some((_, Some("filler"))) => Pad::Filler,
-                    Some((prop, _)) => {
-                        self.error(prop.loc, "pad must be blank, zero or filler");
-                        Pad::Blank
-                    }
-                };
-                let spacing = props
-                    .take("spacing")
-                    .and_then(|prop| self.num(prop))
-                    .unwrap_or(0.0);
-                if digits.is_none() && !node.props.iter().any(|prop| prop.name == "digits") {
-                    self.error(node.loc, "number needs digits");
-                }
+                let digits = self.digits(node, &mut props);
                 let motion = self.motion(node, &mut props);
-                let source = self.single_source(node);
-                match (motion, source, value, digits) {
-                    (Some(motion), Some(source), Some(value), Some(digits)) => {
-                        let cell_count = if source.cells.len > 0 {
-                            source.cells.len
-                        } else {
-                            u32::from(source.cols) * u32::from(source.rows)
-                        };
-                        let per_frame = [24u16, 11, 10]
-                            .into_iter()
-                            .find(|per| cell_count % u32::from(*per) == 0);
-                        match per_frame {
-                            Some(cells_per_frame) => Some(Part::Number(NumberPart {
-                                motion,
-                                source,
-                                value,
-                                digits,
-                                align,
-                                pad,
-                                spacing,
-                                cells_per_frame,
-                            })),
-                            None => {
-                                self.error(
-                                    node.loc,
-                                    "a number src needs a multiple of 10, 11 or 24 cells",
-                                );
-                                None
-                            }
-                        }
-                    }
+                match (motion, value, digits) {
+                    (Some(motion), Some(value), Some(digits)) => Some(Part::Number(NumberPart {
+                        motion,
+                        value,
+                        digits,
+                    })),
                     _ => None,
                 }
             }
@@ -1835,6 +1845,7 @@ impl<'a> Compiler<'a> {
                     _ => None,
                 }
             }
+            other if screen::is_screen_part(other) => self.screen_part(node, &mut props),
             other => {
                 self.error(node.loc, format!("unknown part '{other}'"));
                 return;

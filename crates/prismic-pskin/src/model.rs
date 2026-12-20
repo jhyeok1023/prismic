@@ -9,7 +9,7 @@ use crate::names::{PropId, TimerId};
 use crate::spring::Spring;
 
 /// 컴파일된 스킨 형식 버전. 모델이나 이름표(`names`)를 바꾸면 올린다.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 /// 배열 안의 범위.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -338,17 +338,23 @@ pub enum TextValue {
     Literal(String),
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct NumberPart {
-    pub motion: Motion,
+/// 숫자 그림 하나(값은 부품마다 다르다).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Digits {
     pub source: Source,
-    pub value: ExprRef,
     pub digits: u16,
     pub align: Align,
     pub pad: Pad,
     pub spacing: f32,
     /// 프레임 하나의 칸 수(10, 11, 24).
     pub cells_per_frame: u16,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NumberPart {
+    pub motion: Motion,
+    pub value: ExprRef,
+    pub digits: Digits,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -392,6 +398,248 @@ pub enum Part {
         sources: Span,
         value: ExprRef,
     },
+    /// 노트 레이어 자리. 스킨에 하나뿐이다.
+    Notes(Box<NotesPart>),
+    JudgeLine(SpritePart),
+    /// 스킨에 하나뿐이다.
+    NowJudge(Box<NowJudgePart>),
+    Gauge(GaugePart),
+    /// BGA 영역. 그림은 앱이 준다.
+    Bga(Motion),
+    HiddenCover(HiddenCoverPart),
+    TimingChart(TimingChartPart),
+    GaugeChart(GaugeChartPart),
+    NoteChart(NoteChartPart),
+    BpmChart(BpmChartPart),
+    /// 곡 바 레이어 자리. 스킨에 하나뿐이다.
+    BarList(Box<BarListPart>),
+}
+
+/// 스크래치 1 + 건반 7. 인덱스는 `names::LANES` 순서다.
+pub const LANE_COUNT: usize = 8;
+/// 판정 종류 수. 인덱스는 `EnumKind::Judgment` 순서다.
+pub const JUDGMENT_COUNT: usize = 6;
+
+/// 그림 하나와 그 움직임.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpritePart {
+    pub motion: Motion,
+    pub source: Source,
+}
+
+/// `notes` 레인 하나. 좌표는 px다.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lane {
+    pub x: f32,
+    pub w: f32,
+    /// 노트 아래 변이 닿는 y.
+    pub judge_y: f32,
+    pub note_h: f32,
+    /// 판정선에서 레인 위끝까지. `None`이면 스킨 맨 위(y = 0)까지다.
+    pub length: Option<f32>,
+    pub note: Option<Source>,
+    pub ln_start: Option<Source>,
+    pub ln_end: Option<Source>,
+    pub ln_body: Option<Source>,
+    pub ln_body_active: Option<Source>,
+    pub mine: Option<Source>,
+}
+
+impl Lane {
+    pub fn length_px(&self) -> f32 {
+        self.length.unwrap_or(self.judge_y)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NotesPart {
+    pub lanes: [Option<Lane>; LANE_COUNT],
+    /// `CompiledSkin::offset_refs`의 범위. 모든 레인의 노트 위치·크기에 더한다.
+    pub offsets: Span,
+    /// 판정선 위치에 놓인 선 하나. 선마다 판정선까지 남은 거리만큼 위로 옮겨 그린다.
+    pub bar_line: Option<SpritePart>,
+    pub bpm_line: Option<SpritePart>,
+    pub stop_line: Option<SpritePart>,
+}
+
+/// 콤보 숫자. `motion`의 좌표는 판정 문자 기준이다(docs/skin-format.md 10.2절).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ComboPart {
+    pub motion: Motion,
+    pub digits: Digits,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NowJudgePart {
+    pub judges: [Option<SpritePart>; JUDGMENT_COUNT],
+    pub combos: [Option<ComboPart>; JUDGMENT_COUNT],
+    pub shift_by_combo: bool,
+    /// 판정 문자에 더한다. 콤보는 판정 문자 위치를 따라가므로 다시 더하지 않는다.
+    pub offsets: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GaugeAnimation {
+    Random,
+    Increase,
+    Decrease,
+    Flicker,
+}
+
+/// 그루브 게이지. `motion`의 크기는 칸 하나다.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GaugePart {
+    pub motion: Motion,
+    pub source: Source,
+    pub cells: u16,
+    /// 칸 사이 간격(px).
+    pub step: [f32; 2],
+    /// 칸 배치가 `#SRC_GROOVEGAUGE_EX`와 같다.
+    pub ex: bool,
+    pub animation: GaugeAnimation,
+    pub anim_range: u16,
+    pub anim_cycle_ms: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HiddenCoverPart {
+    pub motion: Motion,
+    pub source: Source,
+    /// 이 y보다 아래는 그리지 않는다.
+    pub disappear_line_y: Option<f32>,
+    pub line_follows_lift: bool,
+    /// HIDDEN+ 높이만큼 더 올린다(`false`면 LIFT만).
+    pub follows_hidden_cover: bool,
+}
+
+/// `TimingChartPart::colors` 순서.
+pub const TIMING_COLOR_CENTER: usize = 0;
+pub const TIMING_COLOR_LINE: usize = 1;
+/// PGREAT, GREAT, GOOD, BAD, POOR 띠 색의 첫 칸.
+pub const TIMING_COLOR_PGREAT: usize = 2;
+pub const TIMING_COLOR_COUNT: usize = 7;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TimingChartPart {
+    pub motion: Motion,
+    pub judge_width_ms: i32,
+    pub line_width: f32,
+    pub colors: [[f32; 4]; TIMING_COLOR_COUNT],
+    pub decay: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GaugeChartPart {
+    pub motion: Motion,
+    pub delay_ms: i32,
+    pub line_width: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteChartKind {
+    Notes,
+    Judge,
+    EarlyLate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NoteChartPart {
+    pub motion: Motion,
+    pub kind: NoteChartKind,
+    pub delay_ms: i32,
+    pub background: bool,
+    pub order_reverse: bool,
+    pub no_gap: bool,
+    pub no_gap_x: bool,
+}
+
+/// `BpmChartPart::colors` 순서.
+pub const BPM_CHART_COLOR_MAIN: usize = 0;
+pub const BPM_CHART_COLOR_MIN: usize = 1;
+pub const BPM_CHART_COLOR_MAX: usize = 2;
+pub const BPM_CHART_COLOR_OTHER: usize = 3;
+pub const BPM_CHART_COLOR_STOP: usize = 4;
+pub const BPM_CHART_COLOR_TRANSITION: usize = 5;
+pub const BPM_CHART_COLOR_COUNT: usize = 6;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BpmChartPart {
+    pub motion: Motion,
+    pub delay_ms: i32,
+    pub line_width: f32,
+    pub colors: [[f32; 4]; BPM_CHART_COLOR_COUNT],
+}
+
+/// 곡 바 칸 수(beatoraja `SkinBar`).
+pub const BAR_SLOT_COUNT: usize = 60;
+/// `BarListPart::bodies` 순서.
+pub const BAR_BODY_KINDS: [&str; 2] = ["song", "folder"];
+/// `BarListPart::titles` 순서.
+pub const BAR_TITLE_KINDS: [&str; 3] = ["song", "folder", "normal"];
+/// `BarListPart::labels` 순서. CN 라벨이 없으면 LN 라벨을 쓴다.
+pub const BAR_LABEL_KINDS: [&str; 4] = ["ln", "cn", "mine", "random"];
+pub const BAR_LEVEL_KIND_COUNT: usize = 6;
+pub const BAR_LAMP_KIND_COUNT: usize = 4;
+/// 스코어 랭크 분포 칸 수(점수율 27등분, beatoraja `DirectoryBar.ranks`).
+pub const BAR_RANK_KIND_COUNT: usize = 28;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BarScroll {
+    Classic,
+    Spring(Spring),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct BarSlot {
+    /// 선택한 칸(`BarListPart::center`)에서만 쓴다.
+    pub on: Option<Motion>,
+    pub off: Option<Motion>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarGraphKind {
+    /// 프레임 하나가 `BAR_LAMP_KIND_COUNT`칸.
+    Lamp,
+    /// 프레임 하나가 `BAR_RANK_KIND_COUNT`칸.
+    Rank,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BarGraphPart {
+    pub motion: Motion,
+    pub source: Source,
+    pub kind: BarGraphKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BarLevelPart {
+    pub motion: Motion,
+    pub digits: Digits,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BarTitlePart {
+    pub motion: Motion,
+    pub font: Option<u16>,
+    pub align: Align,
+}
+
+/// 곡 바 레이어. 바 부품의 좌표는 그 칸 본문의 왼쪽 위 기준이다.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BarListPart {
+    pub center: u16,
+    pub scroll: BarScroll,
+    pub bodies: [Option<Source>; BAR_BODY_KINDS.len()],
+    pub slots: [BarSlot; BAR_SLOT_COUNT],
+    pub titles: [Option<BarTitlePart>; BAR_TITLE_KINDS.len()],
+    /// `EnumKind::Difficulty` 순서.
+    pub levels: [Option<BarLevelPart>; BAR_LEVEL_KIND_COUNT],
+    /// `EnumKind::BarLamp` 순서.
+    pub lamps: [Option<SpritePart>; BAR_LAMP_KIND_COUNT],
+    /// `lamps`가 없는 램프에 쓴다.
+    pub player_lamps: [Option<SpritePart>; BAR_LAMP_KIND_COUNT],
+    pub labels: [Option<SpritePart>; BAR_LABEL_KINDS.len()],
+    pub graph: Option<BarGraphPart>,
 }
 
 /// 컴파일된 스킨 하나(화면 하나).
@@ -459,50 +707,121 @@ impl CompiledSkin {
                 && motion.tracks.fits(&self.tracks)
                 && motion.physics.fits(&self.physics)
         };
-        let parts_ok = self.parts.iter().all(|part| match part {
-            Part::Sprite { motion, source } => motion_ok(motion) && source_ok(source),
-            Part::Number(number) => {
-                motion_ok(&number.motion) && source_ok(&number.source) && expr_ok(number.value)
-            }
-            Part::Text(text) => {
-                motion_ok(&text.motion)
-                    && text
-                        .font
-                        .is_none_or(|font| usize::from(font) < self.fonts.len())
-                    && match text.value {
-                        TextValue::Prop(id) => crate::names::prop_def(id).is_some(),
-                        TextValue::Literal(_) => true,
-                    }
-            }
-            Part::Bar {
-                motion,
-                source,
-                value,
-                ..
-            }
-            | Part::Slider {
-                motion,
-                source,
-                value,
-                ..
-            }
-            | Part::ImageIndex {
-                motion,
-                source,
-                value,
-                ..
-            } => motion_ok(motion) && source_ok(source) && expr_ok(*value),
-            Part::ImageSet {
-                motion,
-                sources,
-                value,
-            } => {
-                motion_ok(motion)
-                    && sources.len > 0
-                    && sources.fits(&self.sources)
-                    && expr_ok(*value)
-            }
-        });
+        let sprite_ok =
+            |sprite: &SpritePart| motion_ok(&sprite.motion) && source_ok(&sprite.source);
+        let parts_ok =
+            self.parts.iter().all(|part| match part {
+                Part::Sprite { motion, source } => motion_ok(motion) && source_ok(source),
+                Part::Number(number) => {
+                    motion_ok(&number.motion)
+                        && source_ok(&number.digits.source)
+                        && expr_ok(number.value)
+                }
+                Part::Text(text) => {
+                    motion_ok(&text.motion)
+                        && text
+                            .font
+                            .is_none_or(|font| usize::from(font) < self.fonts.len())
+                        && match text.value {
+                            TextValue::Prop(id) => crate::names::prop_def(id).is_some(),
+                            TextValue::Literal(_) => true,
+                        }
+                }
+                Part::Bar {
+                    motion,
+                    source,
+                    value,
+                    ..
+                }
+                | Part::Slider {
+                    motion,
+                    source,
+                    value,
+                    ..
+                }
+                | Part::ImageIndex {
+                    motion,
+                    source,
+                    value,
+                    ..
+                } => motion_ok(motion) && source_ok(source) && expr_ok(*value),
+                Part::ImageSet {
+                    motion,
+                    sources,
+                    value,
+                } => {
+                    motion_ok(motion)
+                        && sources.len > 0
+                        && sources.fits(&self.sources)
+                        && expr_ok(*value)
+                }
+                Part::Notes(notes) => {
+                    notes.offsets.fits(&self.offset_refs)
+                        && notes.lanes.iter().flatten().all(|lane| {
+                            [
+                                lane.note,
+                                lane.ln_start,
+                                lane.ln_end,
+                                lane.ln_body,
+                                lane.ln_body_active,
+                                lane.mine,
+                            ]
+                            .iter()
+                            .flatten()
+                            .all(source_ok)
+                        })
+                        && [notes.bar_line, notes.bpm_line, notes.stop_line]
+                            .iter()
+                            .flatten()
+                            .all(sprite_ok)
+                }
+                Part::JudgeLine(sprite) => sprite_ok(sprite),
+                Part::NowJudge(now) => {
+                    now.offsets.fits(&self.offset_refs)
+                        && now.judges.iter().flatten().all(sprite_ok)
+                        && now.combos.iter().flatten().all(|combo| {
+                            motion_ok(&combo.motion) && source_ok(&combo.digits.source)
+                        })
+                }
+                Part::Gauge(gauge) => {
+                    motion_ok(&gauge.motion) && source_ok(&gauge.source) && gauge.cells > 0
+                }
+                Part::Bga(motion) => motion_ok(motion),
+                Part::HiddenCover(cover) => motion_ok(&cover.motion) && source_ok(&cover.source),
+                Part::TimingChart(TimingChartPart { motion, .. })
+                | Part::GaugeChart(GaugeChartPart { motion, .. })
+                | Part::NoteChart(NoteChartPart { motion, .. })
+                | Part::BpmChart(BpmChartPart { motion, .. }) => motion_ok(motion),
+                Part::BarList(bars) => {
+                    usize::from(bars.center) < BAR_SLOT_COUNT
+                        && bars.bodies.iter().flatten().all(source_ok)
+                        && bars
+                            .slots
+                            .iter()
+                            .flat_map(|slot| [slot.on, slot.off])
+                            .flatten()
+                            .all(|motion| motion_ok(&motion))
+                        && bars.titles.iter().flatten().all(|title| {
+                            motion_ok(&title.motion)
+                                && title
+                                    .font
+                                    .is_none_or(|font| usize::from(font) < self.fonts.len())
+                        })
+                        && bars.levels.iter().flatten().all(|level| {
+                            motion_ok(&level.motion) && source_ok(&level.digits.source)
+                        })
+                        && bars
+                            .lamps
+                            .iter()
+                            .chain(&bars.player_lamps)
+                            .chain(&bars.labels)
+                            .flatten()
+                            .all(sprite_ok)
+                        && bars.graph.is_none_or(|graph| {
+                            motion_ok(&graph.motion) && source_ok(&graph.source)
+                        })
+                }
+            });
         let tracks_ok = self.tracks.iter().all(|track| {
             track.keys.len > 0
                 && track.keys.fits(&self.track_keys)
