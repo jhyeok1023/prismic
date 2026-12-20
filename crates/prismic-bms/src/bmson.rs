@@ -152,7 +152,7 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Chart, LoadError> {
     warn_unknown_fields(&bmson);
     check_mode(bmson.info.mode_hint.as_deref())?;
 
-    let timing = pulse_timing(&bmson);
+    let timing = pulse_timing(&bmson)?;
     let channels = bmson.sound_channels.as_deref().unwrap_or_default();
     let mut keysound_paths = Vec::new();
     let mut slices = SliceTable::default();
@@ -272,7 +272,7 @@ fn warn_unknown_fields(bmson: &Bmson) {
     }
 }
 
-fn pulse_timing(bmson: &Bmson) -> PulseTiming {
+fn pulse_timing(bmson: &Bmson) -> Result<PulseTiming, LoadError> {
     // https://bmson-spec.readthedocs.io/en/master/doc/index.html#bmsoninfo : 0이나 null이면 기본값, 음수면 절댓값.
     let pulses_per_beat = match bmson.info.resolution {
         Some(resolution) if resolution != 0.0 && resolution.is_finite() => resolution.abs(),
@@ -315,11 +315,12 @@ fn pulse_timing(bmson: &Bmson) -> PulseTiming {
         changes
             .into_iter()
             .map(|(y, _, change)| (y as f64 / pulses_per_beat, change)),
-    );
-    PulseTiming {
+        last_beat(bmson, pulses_per_beat),
+    )?;
+    Ok(PulseTiming {
         pulses_per_beat,
         beats,
-    }
+    })
 }
 
 fn initial_bpm(info: &Info) -> f64 {
@@ -384,7 +385,8 @@ fn place_lane_notes(
             }
             continue;
         }
-        let end_y = lane_note.y + lane_note.length;
+        // `last_pulse`와 같게 포화시킨다. 넘쳐서 돌면 끝이 시작보다 앞서고, 시각 상한 검사도 비껴간다.
+        let end_y = lane_note.y.saturating_add(lane_note.length);
         occupied = Some((lane_note.lane, end_y));
         let kind = if lane_note.length > 0 {
             NoteKind::Long {
@@ -496,6 +498,26 @@ fn last_pulse(bmson: &Bmson) -> u64 {
     let bpm_ys = bmson.bpm_events.iter().flatten().map(|event| event.y);
     let stop_ys = bmson.stop_events.iter().flatten().map(|event| event.y);
     note_ends.chain(bpm_ys).chain(stop_ys).max().unwrap_or(0)
+}
+
+/// 시각을 구할 가장 뒤 beat. 마디선과 BGA 이벤트까지 덮는다.
+fn last_beat(bmson: &Bmson, pulses_per_beat: f64) -> f64 {
+    let line_ys = bmson.lines.iter().flatten().map(|line| line.y);
+    let bga_ys = bmson.bga.iter().flat_map(|bga| {
+        bga.bga_events
+            .iter()
+            .chain(&bga.layer_events)
+            .flatten()
+            .map(|event| event.y)
+    });
+    let max_pulse = line_ys.chain(bga_ys).fold(last_pulse(bmson), u64::max);
+    // 기본 마디선은 마지막 pulse 다음 마디선까지 만들므로(`bar_lines_ns`) 한 마디를 더 본다.
+    let default_bar_line_beats = if bmson.lines.is_none() {
+        BEATS_PER_DEFAULT_MEASURE
+    } else {
+        0.0
+    };
+    max_pulse as f64 / pulses_per_beat + default_bar_line_beats
 }
 
 fn bar_lines_ns(lines: Option<&[Pulse]>, last_pulse: u64, timing: &PulseTiming) -> Vec<i64> {

@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 log = "0.4"
+prismic-fs = { path = "../prismic-fs" }
 rtrb = "0.4"
 rubato = "5.1"
 symphonia = { version = "0.6", default-features = false, features = ["wav", "pcm", "adpcm", "ogg", "vorbis", "flac", "mp3", "id3v1", "id3v2", "opt-simd"] }

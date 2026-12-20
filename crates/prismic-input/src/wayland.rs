@@ -67,8 +67,6 @@ pub(crate) struct WaylandKeyboard {
     state: State,
     queue: EventQueue<State>,
     connection: Connection,
-    // Connection과 거기서 만든 객체가 모두 사라진 뒤에 놓아야 하므로 마지막 필드다(필드는 선언 순서로 버려진다).
-    _display: WaylandDisplay,
 }
 
 impl WaylandKeyboard {
@@ -127,7 +125,6 @@ impl WaylandKeyboard {
             state,
             queue,
             connection,
-            _display: display,
         })
     }
 

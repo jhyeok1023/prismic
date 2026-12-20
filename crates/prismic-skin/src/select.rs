@@ -589,7 +589,15 @@ impl Assembler<'_> {
     /// `#SRC_IMAGESET,cycle,timer,value_id,count,index…`.
     fn add_image_set(&mut self, line: &Line) {
         self.current = None;
-        let count = usize::try_from(line.int(4)).unwrap_or(0);
+        // 파일 값으로 사전 할당하면 수십 GB를 잡아 abort한다. 없는 열은 0(첫 `#IMAGESET`)으로 읽혀
+        // 끝까지 돌던 옛 동작과 달리, 실제 있는 열까지만 읽는다.
+        let present_columns = line
+            .fields
+            .len()
+            .saturating_sub(IMAGE_SET_FIRST_INDEX_COLUMN);
+        let count = usize::try_from(line.int(4))
+            .unwrap_or(0)
+            .min(present_columns);
         let mut sources = Vec::with_capacity(count);
         for column in IMAGE_SET_FIRST_INDEX_COLUMN..IMAGE_SET_FIRST_INDEX_COLUMN + count {
             let Some(&source) = usize::try_from(line.int(column))

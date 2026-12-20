@@ -7,7 +7,8 @@ use chrono::{Datelike, Timelike};
 use prismic_bms::{Chart, LaneOption, NoteKind};
 use prismic_judge::{GrooveGauge, JudgeEvent, Judgment, NotePart, ScoreBoard, judged_note_count};
 use prismic_library::{
-    Difficulty, NOTE_TYPE_COUNT, NoteTypeColumn, note_types_per_second, song_length_ns,
+    Difficulty, NOTE_TYPE_COUNT, NoteTypeColumn, note_distribution_column_count,
+    note_types_per_second, song_length_ns,
 };
 use prismic_record::{
     BestRecord, ChartSha256, ClearLamp, JUDGMENT_KIND_COUNT, JudgmentCounts, PlayRecord,
@@ -155,8 +156,7 @@ pub(crate) fn note_column(types: &NoteTypeColumn) -> NoteColumn {
 
 impl NoteDistribution {
     pub(crate) fn new(chart: &Chart, log: &PlayLog, song_length_ns: i64) -> Self {
-        let column_count =
-            (song_length_ns.max(0) / NANOS_PER_MILLI / MILLIS_PER_SECOND) as usize + 1;
+        let column_count = note_distribution_column_count(song_length_ns);
         let mut distribution = Self {
             notes: vec![[0; NOTE_CHART_CATEGORY_COUNT]; column_count],
             judge: vec![[0; NOTE_CHART_CATEGORY_COUNT]; column_count],

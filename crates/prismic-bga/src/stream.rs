@@ -252,8 +252,8 @@ struct VideoStream {
     next_segment: usize,
     active: Option<Segment>,
     spare: Vec<Vec<u8>>,
-    /// 큐가 가득 차서 아직 못 보낸 끝 표시.
-    pending_end: Option<StreamItem>,
+    /// 큐가 가득 차서 아직 못 보낸 항목. 이것을 보내기 전에는 다음 항목을 만들지 않는다(순서 유지).
+    blocked: Option<StreamItem>,
     last_display_ns: i64,
     frame_duration_ns: i64,
     looping: bool,
@@ -299,7 +299,7 @@ fn run(
                 next_segment: 0,
                 active: None,
                 spare,
-                pending_end: None,
+                blocked: None,
                 last_display_ns: 0,
                 frame_duration_ns: 0,
                 looping: job.looping,
@@ -328,11 +328,12 @@ fn run(
 }
 
 impl VideoStream {
+    /// 메인이 큐에서 꺼내기 전에는 더 진행할 수 없으면 `true`.
+    /// 끝 표시는 버퍼를 쓰지 않아서 짧은 동영상이 여러 번 나오면 `spare`가 남은 채 큐가 찬다.
+    /// 그래서 큐가 찬 것(`blocked`)도 완료로 본다. 버퍼가 바닥난 것만 보면 로드가 끝나지 않는다.
     fn is_prerolled(&self) -> bool {
-        let finished = self.active.is_none()
-            && self.pending_end.is_none()
-            && self.next_segment >= self.segments.len();
-        finished || (self.active.is_some() && self.spare.is_empty())
+        let finished = self.active.is_none() && self.next_segment >= self.segments.len();
+        self.blocked.is_some() || finished || (self.active.is_some() && self.spare.is_empty())
     }
 
     /// 프레임 하나를 처리했으면 `true`.
@@ -340,9 +341,9 @@ impl VideoStream {
         while let Ok(buffer) = self.free.pop() {
             self.spare.push(buffer);
         }
-        if let Some(end) = self.pending_end.take() {
-            if let Err(rtrb::PushError::Full(end)) = self.filled.push(end) {
-                self.pending_end = Some(end);
+        if let Some(item) = self.blocked.take() {
+            if let Err(rtrb::PushError::Full(item)) = self.filled.push(item) {
+                self.blocked = Some(item);
                 return false;
             }
             return true;
@@ -400,10 +401,15 @@ impl VideoStream {
             display_ns,
             rgba,
         });
-        if let Err(rtrb::PushError::Full(StreamItem::Frame(frame))) = self.filled.push(frame) {
-            self.spare.push(frame.rgba);
-        }
+        self.send(frame);
         true
+    }
+
+    /// 큐가 가득 차면 버리지 않고 들고 있는다. 디코더는 이미 지나갔으므로 버린 프레임은 다시 만들 수 없다.
+    fn send(&mut self, item: StreamItem) {
+        if let Err(rtrb::PushError::Full(item)) = self.filled.push(item) {
+            self.blocked = Some(item);
+        }
     }
 
     /// 마지막 프레임이 한 프레임 동안 보인 뒤 사라지게 끝 표시를 보낸다(beatoraja는 EOF에서 텍스처를 끈다).
@@ -415,7 +421,7 @@ impl VideoStream {
             .max(segment.start_ns)
             .saturating_add(self.frame_duration_ns)
             .min(segment.end_ns);
-        self.pending_end = Some(StreamItem::End {
+        self.send(StreamItem::End {
             segment_start_ns: segment.start_ns,
             display_ns,
         });

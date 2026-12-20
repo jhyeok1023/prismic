@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/prismic-audio", "crates/prismic-bga", "crates/prismic-bms", "crates/prismic-config", "crates/prismic-discord", "crates/prismic-gpu", "crates/prismic-input", "crates/prismic-judge", "crates/prismic-launcher", "crates/prismic-library", "crates/prismic-log", "crates/prismic-pipewire", "crates/prismic-record", "crates/prismic-render", "crates/prismic-sdl-native", "crates/prismic-skin", "crates/prismic-text"]
+members = ["crates/prismic-audio", "crates/prismic-bga", "crates/prismic-bms", "crates/prismic-config", "crates/prismic-discord", "crates/prismic-fs", "crates/prismic-gpu", "crates/prismic-input", "crates/prismic-judge", "crates/prismic-launcher", "crates/prismic-library", "crates/prismic-log", "crates/prismic-pipewire", "crates/prismic-record", "crates/prismic-render", "crates/prismic-sdl-native", "crates/prismic-skin", "crates/prismic-text"]
 
 [workspace.package]
 version = "1.2.0"

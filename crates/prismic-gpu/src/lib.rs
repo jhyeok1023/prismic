@@ -235,6 +235,7 @@ pub struct SpriteRenderer<'w> {
     instance_buffer: *mut SDL_GPUBuffer,
     instance_transfer_buffer: *mut SDL_GPUTransferBuffer,
     instance_capacity: usize,
+    missing_instance_buffers_logged: bool,
     present_mode: PresentMode,
     _window: PhantomData<&'w Window>,
 }
@@ -266,6 +267,7 @@ impl<'w> SpriteRenderer<'w> {
             instance_buffer: ptr::null_mut(),
             instance_transfer_buffer: ptr::null_mut(),
             instance_capacity,
+            missing_instance_buffers_logged: false,
             present_mode,
             _window: PhantomData,
         };
@@ -289,7 +291,8 @@ impl<'w> SpriteRenderer<'w> {
             renderer.pipelines[pipeline_index(blend)] = renderer.create_pipeline(blend)?;
         }
         renderer.sampler = renderer.create_sampler()?;
-        renderer.create_instance_buffers()?;
+        (renderer.instance_buffer, renderer.instance_transfer_buffer) =
+            renderer.create_instance_buffers(instance_capacity)?;
         Ok(renderer)
     }
 
@@ -420,19 +423,23 @@ impl<'w> SpriteRenderer<'w> {
         if instance_capacity <= self.instance_capacity {
             return Ok(false);
         }
-        // SAFETY: 두 버퍼는 이 장치에서 만들었다. SDL은 GPU가 다 쓴 뒤에 해제한다.
+        // 새 버퍼를 다 만든 뒤에 바꾼다. 실패하면 기존 버퍼와 용량이 그대로 남아 다음 프레임도 그릴 수 있다.
+        let (instance_buffer, instance_transfer_buffer) =
+            self.create_instance_buffers(instance_capacity)?;
+        let previous_buffer = std::mem::replace(&mut self.instance_buffer, instance_buffer);
+        let previous_transfer_buffer =
+            std::mem::replace(&mut self.instance_transfer_buffer, instance_transfer_buffer);
+        self.instance_capacity = instance_capacity;
+        // SAFETY: 두 버퍼는 이 장치에서 만들었고 self에서 뺐으므로 한 번만 해제한다.
+        // SDL은 GPU가 다 쓴 뒤에 해제한다.
         unsafe {
-            if !self.instance_buffer.is_null() {
-                SDL_ReleaseGPUBuffer(self.device, self.instance_buffer);
+            if !previous_buffer.is_null() {
+                SDL_ReleaseGPUBuffer(self.device, previous_buffer);
             }
-            if !self.instance_transfer_buffer.is_null() {
-                SDL_ReleaseGPUTransferBuffer(self.device, self.instance_transfer_buffer);
+            if !previous_transfer_buffer.is_null() {
+                SDL_ReleaseGPUTransferBuffer(self.device, previous_transfer_buffer);
             }
         }
-        self.instance_buffer = ptr::null_mut();
-        self.instance_transfer_buffer = ptr::null_mut();
-        self.instance_capacity = instance_capacity;
-        self.create_instance_buffers()?;
         Ok(true)
     }
 
@@ -509,6 +516,15 @@ impl<'w> SpriteRenderer<'w> {
             return Ok(FrameStatus::Skipped);
         }
 
+        // 생성과 재할당이 버퍼를 다 만든 뒤에만 바꾸므로 null이면 안 되지만, null을 바인드하면 SDL이 확인하지 않고
+        // 죽으므로 스프라이트만 빼고 그린다. swapchain을 받은 command buffer는 취소할 수 없어 끝까지 제출한다.
+        let instance_buffers_ready =
+            !self.instance_buffer.is_null() && !self.instance_transfer_buffer.is_null();
+        if !instance_buffers_ready && !self.missing_instance_buffers_logged {
+            log::error!("instance buffers are missing; drawing frames without sprites");
+            self.missing_instance_buffers_logged = true;
+        }
+
         sprites.clear();
         let texture_set = self.set(set);
         let (textures, streaming, skin_size_px) = match texture_set {
@@ -527,7 +543,11 @@ impl<'w> SpriteRenderer<'w> {
         };
         prepare(sprites, &mut uploader);
         uploader.finish();
-        let instance_count = sprites.instances().len().min(self.instance_capacity);
+        let instance_count = if instance_buffers_ready {
+            sprites.instances().len().min(self.instance_capacity)
+        } else {
+            0
+        };
         if instance_count > 0 {
             self.upload_instances(command_buffer, &sprites.instances()[..instance_count]);
         }
@@ -553,15 +573,19 @@ impl<'w> SpriteRenderer<'w> {
             skin_size_px,
             padding: [0.0; 2],
         };
-        let instance_binding = SDL_GPUBufferBinding {
-            buffer: self.instance_buffer,
-            offset: 0,
-        };
-        // SAFETY: render_pass·pipeline·버퍼는 유효하고, 넘기는 포인터는 모두 이 블록의 지역 값을 가리킨다.
+        if instance_count > 0 {
+            let instance_binding = SDL_GPUBufferBinding {
+                buffer: self.instance_buffer,
+                offset: 0,
+            };
+            // SAFETY: render_pass는 진행 중이다. instance_count > 0이면 instance_buffers_ready였으므로
+            // instance_buffer는 null이 아닌 살아 있는 버퍼다. SDL은 바인드할 때 null을 확인하지 않는다.
+            unsafe { SDL_BindGPUVertexBuffers(render_pass, 0, &instance_binding, 1) };
+        }
+        // SAFETY: render_pass와 command_buffer는 진행 중이고, 넘기는 포인터는 모두 이 블록의 지역 값을 가리킨다.
         // Projection은 repr(C)이고 셰이더의 std140 블록과 크기·배치가 같다.
         unsafe {
             SDL_SetGPUViewport(render_pass, &viewport);
-            SDL_BindGPUVertexBuffers(render_pass, 0, &instance_binding, 1);
             SDL_PushGPUVertexUniformData(
                 command_buffer,
                 0,
@@ -835,25 +859,25 @@ impl<'w> SpriteRenderer<'w> {
         Ok(sampler)
     }
 
-    fn create_instance_buffers(&mut self) -> Result<(), GpuError> {
-        let size_bytes = self
-            .instance_capacity
-            .checked_mul(size_of::<SpriteInstance>())
-            .and_then(|size| u32::try_from(size).ok())
-            .ok_or_else(|| {
-                GpuError::new(
-                    "create_instance_buffers",
-                    format!("instance capacity {} is too large", self.instance_capacity),
-                )
-            })?;
+    /// 둘 다 만들었을 때만 돌려준다. 실패하면 이 호출에서 만든 것은 해제하고 self는 건드리지 않는다.
+    fn create_instance_buffers(
+        &self,
+        instance_capacity: usize,
+    ) -> Result<(*mut SDL_GPUBuffer, *mut SDL_GPUTransferBuffer), GpuError> {
+        let size_bytes = instance_buffer_size_bytes(instance_capacity).ok_or_else(|| {
+            GpuError::new(
+                "create_instance_buffers",
+                format!("instance capacity {instance_capacity} is too large"),
+            )
+        })?;
         let buffer_info = SDL_GPUBufferCreateInfo {
             usage: SDL_GPU_BUFFERUSAGE_VERTEX,
             size: size_bytes,
             ..Default::default()
         };
         // SAFETY: device는 유효하고 info는 지역 값이다.
-        self.instance_buffer = unsafe { SDL_CreateGPUBuffer(self.device, &buffer_info) };
-        if self.instance_buffer.is_null() {
+        let instance_buffer = unsafe { SDL_CreateGPUBuffer(self.device, &buffer_info) };
+        if instance_buffer.is_null() {
             return Err(GpuError::from_sdl("SDL_CreateGPUBuffer"));
         }
         let transfer_info = SDL_GPUTransferBufferCreateInfo {
@@ -862,12 +886,15 @@ impl<'w> SpriteRenderer<'w> {
             ..Default::default()
         };
         // SAFETY: 위와 같다.
-        self.instance_transfer_buffer =
+        let instance_transfer_buffer =
             unsafe { SDL_CreateGPUTransferBuffer(self.device, &transfer_info) };
-        if self.instance_transfer_buffer.is_null() {
-            return Err(GpuError::from_sdl("SDL_CreateGPUTransferBuffer"));
+        if instance_transfer_buffer.is_null() {
+            let error = GpuError::from_sdl("SDL_CreateGPUTransferBuffer");
+            // SAFETY: instance_buffer는 방금 만들었고 어디에도 넘기지 않았다.
+            unsafe { SDL_ReleaseGPUBuffer(self.device, instance_buffer) };
+            return Err(error);
         }
-        Ok(())
+        Ok((instance_buffer, instance_transfer_buffer))
     }
 
     /// 매 프레임 같은 transfer buffer를 cycle로 다시 쓴다. GPU가 아직 이전 내용을 읽는 중이면 SDL이 다른 내부 버퍼를 준다.
@@ -1100,6 +1127,13 @@ fn letterbox_viewport(
     }
 }
 
+/// SDL 버퍼 크기는 u32라서 넘으면 `None`이다.
+fn instance_buffer_size_bytes(instance_capacity: usize) -> Option<u32> {
+    instance_capacity
+        .checked_mul(size_of::<SpriteInstance>())
+        .and_then(|size| u32::try_from(size).ok())
+}
+
 fn pipeline_index(blend: SpriteBlend) -> usize {
     match blend {
         SpriteBlend::Alpha => 0,
@@ -1118,7 +1152,9 @@ impl Drop for SpriteRenderer<'_> {
                 self.release_set(set);
             }
             for &texture in &self.resident {
-                SDL_ReleaseGPUTexture(self.device, texture);
+                if !texture.is_null() {
+                    SDL_ReleaseGPUTexture(self.device, texture);
+                }
             }
             if !self.sampler.is_null() {
                 SDL_ReleaseGPUSampler(self.device, self.sampler);
@@ -1139,5 +1175,36 @@ impl Drop for SpriteRenderer<'_> {
             }
             SDL_DestroyGPUDevice(self.device);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INSTANCE_SIZE_BYTES: usize = size_of::<SpriteInstance>();
+
+    #[test]
+    fn instance_buffer_size_is_capacity_times_instance_size() {
+        assert_eq!(instance_buffer_size_bytes(0), Some(0));
+        assert_eq!(
+            instance_buffer_size_bytes(4096),
+            Some((4096 * INSTANCE_SIZE_BYTES) as u32)
+        );
+    }
+
+    #[test]
+    fn instance_buffer_size_fits_up_to_u32_max() {
+        let max_capacity = u32::MAX as usize / INSTANCE_SIZE_BYTES;
+        assert_eq!(
+            instance_buffer_size_bytes(max_capacity),
+            Some((max_capacity * INSTANCE_SIZE_BYTES) as u32)
+        );
+        assert_eq!(instance_buffer_size_bytes(max_capacity + 1), None);
+    }
+
+    #[test]
+    fn instance_buffer_size_rejects_usize_overflow() {
+        assert_eq!(instance_buffer_size_bytes(usize::MAX), None);
     }
 }

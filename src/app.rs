@@ -1205,7 +1205,6 @@ impl window::App for App {
     }
 
     fn close(&mut self) {
-        // 플레이 세션을 버려 입력 스레드를 끝낸다. 창 시스템 연결을 창보다 먼저 놓아야 한다.
         self.phase = Phase::Quit;
     }
 

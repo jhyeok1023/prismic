@@ -10,40 +10,48 @@ v1.2.0(`acc3786`) 기준 전체 코드 리뷰에서 고칠 필요가 있는 문�
 
 인터넷에서 받은 차트·스킨은 적대적 입력으로 본다. abort(할당 실패)는 #6의 `catch_unwind`로 잡히지 않고, 부팅 스캔·화면 스킨 읽기는 캐시가 없어 실행할 때마다 다시 죽는다.
 
-- [ ] **극단적인 BPM·STOP·마디 길이로 수백 GB 할당 → abort** (재현)
+- [x] **극단적인 BPM·STOP·마디 길이로 수백 GB 할당 → abort** (재현)
   - `crates/prismic-bms/src/timing.rs:12-14, 55-56, 65, 220`, `crates/prismic-library/src/details.rs:130-131`, `src/result.rs:81-84, 158-163`
   - `#BPM 1e-300`, `#STOPxx 1e300`, `#xxx02:1e308`이 모두 통과해 시각이 `i64::MAX`로 포화되고, `note_types_per_second`가 `length_ns / 1초`만큼 `vec!`을 잡는다(129 GB). bmson은 `l`이 큰 노트로 같은 경로에 들어간다. `#xxx02:1e308`은 `inf * 0 = NaN` beat도 만든다.
   - 포화된 시각에 더하는 `time_ns + BAD_WINDOW_NS + 1`(`crates/prismic-judge/src/judge.rs:256`), `note.time_ns + AUTOPLAY_MIN_PRESS_NS`(`src/play.rs:1252`)도 넘친다.
   - 방향: 타이밍을 만들 때 유한하지 않거나 상한(예: 24시간)을 넘는 시각이 나오면 `LoadError`로 거부. 분포·`PlayLog` 열 수에도 상한.
-- [ ] **`#SRC_IMAGESET` 개수 값으로 약 120 GB 할당 → abort** (재현)
+  - 수정: `BeatTiming::build`가 마지막 구간과 마지막 beat의 시각이 유한하고 24시간(`MAX_CHART_TIME_SEC`) 이하인지 보고 아니면 `LoadError::ChartTooLong`. 입력 값 자체는 더 막지 않는다(기믹 차트 호환). 노트 분포 열 수는 `note_distribution_column_count`로 3600열 상한. bmson `y + l`은 `saturating_add`.
+- [x] **`#SRC_IMAGESET` 개수 값으로 약 120 GB 할당 → abort** (재현)
   - `crates/prismic-skin/src/select.rs:592-594`
   - 파일의 `count`로 바로 `Vec::with_capacity(count)`. 빈 열은 0으로 읽히고 0번 `#IMAGESET`이 유효해서 반복도 끝까지 돈다. 곡 선택 스킨은 부팅 때 읽으므로 설정을 바꾸기 전까지 실행할 때마다 죽는다.
   - 방향: `count`를 실제 열 수로 자르고 파일 값으로 미리 잡지 않는다.
-- [ ] **`#BANNER`·`#STAGEFILE`·스킨 경로가 아무 파일이나 읽음 (`/dev/zero`, FIFO)**
+  - 수정: `count`를 실제 열 수로 자른다.
+- [x] **`#BANNER`·`#STAGEFILE`·스킨 경로가 아무 파일이나 읽음 (`/dev/zero`, FIFO)**
   - 차트: `crates/prismic-bms/src/lib.rs:180-194`, `crates/prismic-bga/src/image.rs:36-37`, `src/select_skin.rs:1165`, `src/song_load.rs:353`
   - 스킨: `crates/prismic-skin/src/path.rs:52-58`, `lr2font.rs:65,123`, `image.rs:119`
   - 절대 경로와 `..`가 그대로 `join`된다. 키음·BGA는 `DirectoryIndex`가 `is_file()`만 남기지만 배너·스테이지파일·`#INCLUDE`·`#IMAGE`·`#LR2FONT`는 `fs::read`를 바로 부른다. `/dev/zero`면 메모리 고갈, FIFO면 로더 스레드가 영원히 멈춘다.
   - 방향: `metadata().is_file()` 확인, 크기 상한을 두고 읽기(`File::take`), 차트·스킨 폴더 밖과 절대 경로 거부.
-- [ ] **`#INCLUDE` 팬아웃으로 스킨 읽기가 사실상 끝나지 않음** (재현)
+  - 수정: 새 크레이트 `prismic-fs`(`read_regular_file`·`ensure_regular_file`)로 일반 파일만, 크기 상한(차트·이미지 64 MiB, 스킨 텍스트 16 MiB, 키음 512 MiB)을 두고 읽는다. 차트 파일 자체, `.lr2skin` 헤더, 스킨 배경 동영상도 포함. 폴더 밖 경로는 beatoraja처럼 막지 않는다(사용자 결정).
+- [x] **`#INCLUDE` 팬아웃으로 스킨 읽기가 사실상 끝나지 않음** (재현)
   - `crates/prismic-skin/src/condition.rs:76-96`
   - 순환과 깊이(16)만 막고, 같은 파일을 여러 번 포함하는 건 막지 않는다. 6갈래 × 깊이 7에 1.17초, 깊이 16이면 약 6¹⁵번 읽는다. 부팅이 화면 스킨을 기다리므로(ADR 0010) 부팅에서 멈춘다.
   - 방향: 포함 파일 수·총 줄 수 상한, 넘으면 `SkinError`.
-- [ ] **라이브러리 스캔이 심볼릭 링크 순환을 따라감** (재현)
+  - 수정: 실행한 include 1,024회·읽은 줄 1,000,000줄 상한, 넘으면 `SkinError::IncludeLimit`.
+- [x] **라이브러리 스캔이 심볼릭 링크 순환을 따라감** (재현)
   - `crates/prismic-library/src/lib.rs:112-132`
   - `loop -> .` 링크 하나면 곡이 41번 나오고, 두 개면 약 2⁴⁰개 폴더를 돈다(20초 뒤에도 안 끝남).
   - 방향: 방문한 `(dev, ino)`를 기록해 건너뛰기, 깊이 상한.
-- [ ] **짧은 동영상 BGA로 곡 로딩이 영원히 멈춤** (코드 추적)
+  - 수정: 전역 `(dev, ino)` 방문 집합, 이름순 선순회, 깊이 32. 일반 파일이 아닌 차트 확장자 항목은 건너뛴다. 런처 `collect_skin_files`도 같이 고침.
+- [x] **짧은 동영상 BGA로 곡 로딩이 영원히 멈춤** (코드 추적)
   - `crates/prismic-bga/src/stream.rs:331-336, 343-348, 403-405`
   - `filled` 큐(8칸)를 End 표시가 버퍼 없이 차지해 `spare`가 비지 않으면 `is_prerolled()`가 영원히 거짓이다. 7프레임 이하 클립을 두 번 시작하는 차트(`#00104:01`, `#00204:01`)로 멈추고, 취소해도 로드 스레드와 `bga-video` 스레드가 새어 나간다. 큐가 가득 찬 동안 디코딩한 프레임도 조용히 버려진다.
   - 방향: `filled`를 `2 * FRAMES_PER_VIDEO`로 늘리거나 가득 찬 큐를 preroll 완료로 본다. 넘친 프레임은 End처럼 보류.
-- [ ] **GPU 인스턴스 버퍼 재할당 실패 시 NULL 핸들로 다음 프레임 세그폴트**
+  - 수정: 못 보낸 항목(프레임·End)을 `blocked`에 들고 있다가 먼저 보내고, 들고 있으면 preroll 완료로 본다. 프레임 0개 클립을 9번 넘게 시작해도 멈추던 경우도 같이 고쳐짐.
+- [x] **GPU 인스턴스 버퍼 재할당 실패 시 NULL 핸들로 다음 프레임 세그폴트**
   - `crates/prismic-gpu/src/lib.rs:419-437`, `render_frame`(`:556-564`)
   - 기존 버퍼를 먼저 해제하고 `instance_capacity`를 올린 뒤 `create_instance_buffers()?`가 실패하면 NULL이 남는다. SDL은 바인드 때 NULL을 확인하지 않는다(`SDL_gpu_vulkan.c` `VULKAN_BindVertexBuffers`). 곡 로드 실패로 메뉴에 돌아간 다음 프레임에 죽는다. 작은 BPM으로 곡 길이를 늘리면 노트 분포 그래프 예산이 u32를 넘어 일부러 이 경로를 탈 수 있다.
   - 방향: 새 버퍼를 지역 변수로 먼저 만들고 둘 다 성공하면 교체. `render_frame`은 NULL이면 그리지 않기.
-- [ ] **`prismic-sdl-native`의 safe API가 수명 규칙을 문서로만 지킴 (unsound)**
+  - 수정: 새 버퍼 둘을 먼저 만들고 성공하면 교체. 실패하면 옛 버퍼와 용량이 남는다. `render_frame`은 버퍼가 NULL이면 스프라이트 없이 clear·submit만 한다.
+- [x] **`prismic-sdl-native`의 safe API가 수명 규칙을 문서로만 지킴 (unsound)**
   - `crates/prismic-sdl-native/src/lib.rs:47-58, 67-97, 104-121`
   - `WaylandDisplay::connect()`가 `'static`이고 `Clone + Send`인 `Connection`을 돌려주는데, `Arc<()>` 가드는 `WaylandDisplay` 복제만 센다. `NativeInput`도 창이나 `VideoSubsystem`을 빌리지 않는다. `forbid(unsafe_code)` 크레이트에서 해제된 `wl_display`를 쓸 수 있다. 지금 코드는 필드 선언 순서(`crates/prismic-input/src/wayland.rs:66-72`)에 기대어 맞게 쓰고 있다.
   - 방향: `connect()`가 `Connection`과 가드를 함께 가진 래퍼를 돌려주게 하거나 `unsafe fn`으로 바꾸기. `NativeInput`에 `VideoSubsystem` 복제나 수명 매개변수.
+  - 수정: prismic이 `wl_display`를 프로세스 수명 동안 열어 두고 SDL이 `SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER`로 가져다 쓴다. `NativeInput`과 드롭 대기를 없앴다(docs/adr/0038-process-owned-wayland-display.md).
 
 ## P1 — 기록·점수 오류, 지원 범위와 어긋남
 
@@ -71,12 +79,13 @@ v1.2.0(`acc3786`) 기준 전체 코드 리뷰에서 고칠 필요가 있는 문�
   - `src/window.rs:180-186, 222-225`, `src/main.rs:82`, `crates/prismic-sdl-native/src/lib.rs:111-120`
   - 되감기(unwind) 중 `gpu`(`NativeInput`)가 `app`보다 먼저 드롭되고, `NativeInput::drop`이 `app` 안의 입력 스레드가 쥔 `WaylandDisplay`를 기다리며 무한 대기한다. 창은 멈추고 BGM은 계속 나온다.
   - 방향: `run`에 드롭 가드로 `app.close()`를 부르거나, `NativeInput::drop`이 시간 제한 뒤 포기.
+  - P0 sdl-native 수정으로 `NativeInput::drop` 대기가 없어져 원인은 사라졌다. 실제 패닉으로 확인하지는 않았다.
 
 ## P2 — 견고성·효율
 
 차트·스킨 값
 
-- [ ] **bmson 정수 오버플로** (재현): `crates/prismic-bms/src/bmson.rs:387`(`y + l`), `:195`(`start_ns += length_ns`). debug는 패닉, release는 끝 시각이 시작보다 앞선 롱노트가 된다. `saturating_add`·`checked_add`로 바꾸고 `end_y < y`는 거부.
+- [ ] **bmson 정수 오버플로** (재현): `crates/prismic-bms/src/bmson.rs:387`(`y + l`), `:195`(`start_ns += length_ns`). debug는 패닉, release는 끝 시각이 시작보다 앞선 롱노트가 된다. `saturating_add`·`checked_add`로 바꾸고 `end_y < y`는 거부. (`y + l`은 P0 타이밍 수정에서 `saturating_add`로 고침, `start_ns` 누적은 24시간 상한으로 넘치지 않음)
 - [ ] **`#TOTAL`이 NaN·inf·0·음수를 받음**: `crates/prismic-bms/src/parse.rs:285` → `crates/prismic-judge/src/gauge.rs:42, 65, 81`. `NaN`이면 게이지가 NaN이 되어 항상 FAILED. `#BPM`처럼 유한한 양수만 받고 아니면 IIDX 기본식으로.
 - [ ] **범위 밖 헤더 경고가 이차 시간** (재현): `crates/prismic-bms/src/parse.rs:253-262`. 서로 다른 헤더 16만 줄(1.3 MB)에 31초, 부팅 때마다 돈다. `BTreeMap`으로 바꾸거나 종류 수 상한.
 - [ ] **스킨 정수값 미검증**: `src/skin_budget.rs:44, 48-53, 57, 59-66`(keta·게이지 parts가 스프라이트 예산 `with_capacity`로 그대로), `crates/prismic-skin/src/assembler.rs:289, 322, 619`, `header.rs:226`, `lr2font.rs:170`(debug 오버플로 패닉, 재현). 그리기 쪽과 같은 상한(16자리 등)을 파싱 때 적용하고 `checked_`/`saturating_` 연산.

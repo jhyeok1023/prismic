@@ -2,21 +2,24 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::ffi::c_void;
+use std::io;
 use std::ptr;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::OnceLock;
 
-use sdl3::sys::properties::{SDL_GetNumberProperty, SDL_GetPointerProperty};
+use sdl3::sys::properties::{
+    SDL_GetGlobalProperties, SDL_GetNumberProperty, SDL_GetPointerProperty, SDL_SetPointerProperty,
+};
 use sdl3::sys::video::{
-    SDL_GetWindowProperties, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER,
-    SDL_PROP_WINDOW_X11_WINDOW_NUMBER,
+    SDL_GetWindowProperties, SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER,
+    SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, SDL_PROP_WINDOW_X11_WINDOW_NUMBER,
 };
 use sdl3::video::Window;
 use wayland_backend::sys::client::Backend;
 use wayland_client::Connection;
 
-const RELEASE_POLL_INTERVAL: Duration = Duration::from_millis(5);
-const RELEASE_WARN_INTERVAL: Duration = Duration::from_secs(1);
+// SDL과 같이 쓰는 wl_display의 주인. static은 버려지지 않으므로 프로세스가 끝날 때까지 연결을 끊지 않는다.
+// 그래서 이 연결 위에 만든 Backend는 언제 버려지든 살아 있는 wl_display를 쓴다(docs/adr/0038-process-owned-wayland-display.md).
+static SHARED_WAYLAND: OnceLock<Connection> = OnceLock::new();
 
 /// 플레이 입력을 받을 창 시스템 연결. 창에 포커스가 있을 때만 키를 받는다.
 #[derive(Clone)]
@@ -28,95 +31,197 @@ pub enum NativeInputSource {
     },
 }
 
-/// SDL이 연 Wayland 연결. 이 값(클론 포함)이 하나라도 남아 있으면 `NativeInput`을 버릴 때 기다린다.
-#[derive(Clone)]
+/// SDL 창이 쓰는 Wayland 연결. 프로세스가 끝날 때까지 끊기지 않으므로 언제 버려도 된다.
+#[derive(Clone, Copy)]
 pub struct WaylandDisplay {
-    display: DisplayPtr,
-    _alive: Arc<()>,
+    shared: &'static Connection,
 }
 
-#[derive(Clone, Copy)]
-struct DisplayPtr(*mut c_void);
-
-// SAFETY: libwayland의 wl_display는 여러 스레드에서 쓸 수 있다. 스레드마다 다른 이벤트 큐를 쓰는 것이
-// libwayland가 정한 다중 스레드 사용법이고, `connect`가 만드는 Backend는 자기 큐를 따로 만든다.
-unsafe impl Send for DisplayPtr {}
-// SAFETY: 위와 같다. 포인터 값만 읽는다.
-unsafe impl Sync for DisplayPtr {}
-
 impl WaylandDisplay {
-    /// SDL 연결 위에 자기 이벤트 큐를 가진 새 `Connection`을 만든다. SDL의 이벤트 처리와 섞이지 않는다.
-    ///
-    /// 돌려받은 `Connection`과 거기서 만든 객체(이벤트 큐, 프록시)는 모두 이 `WaylandDisplay`보다 먼저 버려야 한다.
+    /// 같은 wl_display 위에 자기 이벤트 큐를 가진 새 `Connection`을 만든다. SDL의 이벤트 처리와 섞이지 않는다.
     pub fn connect(&self) -> Connection {
-        // SAFETY: display는 SDL 창이 살아 있는 동안 유효하다. `NativeInput`은 창보다 먼저 버려지고,
-        // 버려질 때 모든 `WaylandDisplay` 클론이 사라질 때까지 기다린다. 호출자는 문서대로 Connection을
-        // 이 값보다 먼저 버리므로 Backend가 display보다 오래 살지 않는다. 남의 연결로 만든 Backend는
-        // 버릴 때 연결을 끊지 않는다.
-        let backend = unsafe { Backend::from_foreign_display(self.display.0.cast()) };
+        // 공유 Connection을 복제하지 않고 Backend를 새로 만드는 것은 libwayland 큐를 입력 스레드마다 따로 두려는 것이다.
+        // 큐를 같이 쓰면 한 스레드의 디스패치가 다른 스레드 이벤트를 소켓에서 가져가 그 스레드의 poll이 깨지 않는다.
+        let display = self.shared.backend().display_ptr();
+        // SAFETY: display는 `SHARED_WAYLAND`(또는 테스트에서 누수시킨 'static Connection)가 연 연결이다.
+        // 그 Connection은 버려지지 않으므로 wl_display는 이 Backend와 모든 클론보다 오래 산다.
+        let backend = unsafe { Backend::from_foreign_display(display) };
         Connection::from_backend(backend)
     }
 }
 
-/// SDL 창에서 꺼낸 입력 연결의 소유자. SDL 창보다 먼저 버려야 한다.
-pub struct NativeInput {
-    source: Option<NativeInputSource>,
-    alive: Arc<()>,
+/// Wayland 컴포지터에 접속하고, SDL 비디오가 그 wl_display를 쓰도록 SDL 전역 속성에 넣는다.
+/// SDL 비디오 서브시스템을 초기화하기 전에 불러야 한다. 그 뒤에 부르면 SDL은 자기 연결을 쓰고,
+/// `input_source`는 그 창에 `None`을 준다.
+///
+/// # Errors
+///
+/// 컴포지터에 접속하지 못했거나 SDL 전역 속성을 정하지 못하면 돌려준다. 그러면 SDL이 스스로 접속한다.
+pub fn share_wayland_display() -> io::Result<()> {
+    let shared = match SHARED_WAYLAND.get() {
+        Some(shared) => shared,
+        None => {
+            let connection = Connection::connect_to_env().map_err(io::Error::other)?;
+            SHARED_WAYLAND.get_or_init(|| connection)
+        }
+    };
+    set_sdl_wayland_display(shared)
 }
 
-impl NativeInput {
-    /// 창의 비디오 드라이버가 Wayland나 X11이 아니면 `source`가 `None`이다.
-    pub fn new(window: &Window) -> Self {
-        let alive = Arc::new(());
-        // SAFETY: window.raw()는 살아 있는 SDL 창이고, 속성 ID와 이름 상수는 SDL이 정한 값이다.
-        // 없는 속성이면 기본값(null, 0)이 온다.
-        let (display, x11_window) = unsafe {
-            let properties = SDL_GetWindowProperties(window.raw());
-            (
-                SDL_GetPointerProperty(
-                    properties,
-                    SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER,
-                    ptr::null_mut(),
-                ),
-                SDL_GetNumberProperty(properties, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0),
+fn set_sdl_wayland_display(shared: &'static Connection) -> io::Result<()> {
+    let display = shared.backend().display_ptr();
+    // SAFETY: 속성 이름은 SDL이 정한 상수다. display는 'static Connection의 연결이라 SDL이 비디오를 끝낸 뒤에도
+    // 유효하다. SDL은 밖에서 받은 wl_display를 끊지 않는다(SDL 3.4 `Wayland_DeleteDevice`의 `display_externally_owned`).
+    let stored = unsafe {
+        SDL_SetPointerProperty(
+            SDL_GetGlobalProperties(),
+            SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER,
+            display.cast(),
+        )
+    };
+    if stored {
+        Ok(())
+    } else {
+        Err(io::Error::other(sdl3::get_error().to_string()))
+    }
+}
+
+/// 창이 받는 키를 플레이 입력으로 받을 연결. 창의 비디오 드라이버가 Wayland나 X11이 아니거나,
+/// Wayland 창이 `share_wayland_display`의 연결을 쓰지 않으면 `None`이다.
+pub fn input_source(window: &Window) -> Option<NativeInputSource> {
+    // SAFETY: window.raw()는 살아 있는 SDL 창이고, 속성 이름은 SDL이 정한 상수다.
+    // 없는 속성이면 기본값(null, 0)이 온다.
+    let (window_display, x11_window) = unsafe {
+        let properties = SDL_GetWindowProperties(window.raw());
+        (
+            SDL_GetPointerProperty(
+                properties,
+                SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER,
+                ptr::null_mut(),
+            ),
+            SDL_GetNumberProperty(properties, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0),
+        )
+    };
+    let source = classify(window_display, SHARED_WAYLAND.get(), x11_window);
+    if source.is_none() && !window_display.is_null() {
+        log::warn!("the SDL window uses its own Wayland connection; no keyboard input for play");
+    }
+    source
+}
+
+// SDL이 연 wl_display는 SDL이 비디오를 끝낼 때 끊으므로 쓰지 않는다.
+fn classify(
+    window_display: *mut c_void,
+    shared: Option<&'static Connection>,
+    x11_window: i64,
+) -> Option<NativeInputSource> {
+    if !window_display.is_null() {
+        return shared
+            .filter(|shared| shared.backend().display_ptr().cast::<c_void>() == window_display)
+            .map(|shared| NativeInputSource::Wayland(WaylandDisplay { shared }));
+    }
+    match u32::try_from(x11_window) {
+        Ok(window) if window != 0 => Some(NativeInputSource::X11 { window }),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+
+    use wayland_client::protocol::wl_registry::{self, WlRegistry};
+    use wayland_client::{Dispatch, QueueHandle};
+
+    use super::*;
+
+    const WL_DISPLAY_OBJECT_ID: u32 = 1;
+    const WL_DISPLAY_GET_REGISTRY_OPCODE: u32 = 1;
+
+    struct Ignore;
+
+    impl Dispatch<WlRegistry, ()> for Ignore {
+        fn event(
+            _: &mut Self,
+            _: &WlRegistry,
+            _: wl_registry::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    // 컴포지터 없이 소켓 쌍 위에 연 연결. 반대쪽 소켓으로 보낸 요청을 읽는다.
+    fn leaked_connection() -> (&'static Connection, UnixStream) {
+        let (client, server) = UnixStream::pair().unwrap();
+        let connection = Connection::from_socket(client).unwrap();
+        (Box::leak(Box::new(connection)), server)
+    }
+
+    fn display_ptr(connection: &Connection) -> *mut c_void {
+        connection.backend().display_ptr().cast()
+    }
+
+    #[test]
+    fn connect_works_after_earlier_connections_are_dropped() {
+        let (shared, mut server) = leaked_connection();
+        let display = WaylandDisplay { shared };
+        drop(display.connect());
+
+        let connection = display.connect();
+        let queue = connection.new_event_queue::<Ignore>();
+        let _registry = connection.display().get_registry(&queue.handle(), ());
+        connection.flush().unwrap();
+        drop(queue);
+        drop(connection);
+
+        let mut header = [0; 8];
+        server.read_exact(&mut header).unwrap();
+        let object_id = u32::from_ne_bytes(header[..4].try_into().unwrap());
+        let size_and_opcode = u32::from_ne_bytes(header[4..].try_into().unwrap());
+        assert_eq!(object_id, WL_DISPLAY_OBJECT_ID);
+        assert_eq!(size_and_opcode & 0xffff, WL_DISPLAY_GET_REGISTRY_OPCODE);
+    }
+
+    #[test]
+    fn classify_uses_the_shared_wayland_display() {
+        let (shared, _server) = leaked_connection();
+        let source = classify(display_ptr(shared), Some(shared), 0);
+        assert!(matches!(source, Some(NativeInputSource::Wayland(_))));
+    }
+
+    #[test]
+    fn classify_rejects_a_wayland_display_sdl_opened() {
+        let (shared, _server) = leaked_connection();
+        let (other, _other_server) = leaked_connection();
+        assert!(classify(display_ptr(other), Some(shared), 0).is_none());
+        assert!(classify(display_ptr(other), None, 0).is_none());
+    }
+
+    #[test]
+    fn classify_falls_back_to_the_x11_window() {
+        assert!(matches!(
+            classify(ptr::null_mut(), None, 7),
+            Some(NativeInputSource::X11 { window: 7 })
+        ));
+        assert!(classify(ptr::null_mut(), None, 0).is_none());
+        assert!(classify(ptr::null_mut(), None, -1).is_none());
+    }
+
+    #[test]
+    fn sdl_global_property_holds_the_shared_display() {
+        let (shared, _server) = leaked_connection();
+        set_sdl_wayland_display(shared).unwrap();
+        // SAFETY: 속성 이름은 SDL이 정한 상수다. 없는 속성이면 null이 온다.
+        let stored = unsafe {
+            SDL_GetPointerProperty(
+                SDL_GetGlobalProperties(),
+                SDL_PROP_GLOBAL_VIDEO_WAYLAND_WL_DISPLAY_POINTER,
+                ptr::null_mut(),
             )
         };
-        let source = if !display.is_null() {
-            Some(NativeInputSource::Wayland(WaylandDisplay {
-                display: DisplayPtr(display),
-                _alive: Arc::clone(&alive),
-            }))
-        } else if let Ok(window) = u32::try_from(x11_window)
-            && window != 0
-        {
-            Some(NativeInputSource::X11 { window })
-        } else {
-            None
-        };
-        Self { source, alive }
-    }
-
-    pub fn source(&self) -> Option<NativeInputSource> {
-        self.source.clone()
-    }
-}
-
-impl Drop for NativeInput {
-    fn drop(&mut self) {
-        self.source = None;
-        // 남은 클론이 SDL이 끊은 wl_display를 쓰면 해제된 메모리를 건드린다. 클론은 입력 스레드가 들고
-        // 플레이가 끝나면 놓으므로 기다리면 사라진다.
-        let started = Instant::now();
-        let mut warned_at = started;
-        while Arc::strong_count(&self.alive) > 1 {
-            if warned_at.elapsed() >= RELEASE_WARN_INTERVAL {
-                log::warn!(
-                    "waiting {:.1} s for the play input to release the Wayland connection",
-                    started.elapsed().as_secs_f64()
-                );
-                warned_at = Instant::now();
-            }
-            std::thread::sleep(RELEASE_POLL_INTERVAL);
-        }
+        assert_eq!(stored, display_ptr(shared));
     }
 }

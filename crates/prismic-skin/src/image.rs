@@ -108,6 +108,9 @@ impl std::fmt::Display for ImageError {
     }
 }
 
+/// 이미지 파일 크기 상한. 스킨 아틀라스 PNG는 수십 MB를 넘지 않는다.
+/// 스킨 경로는 아무 파일이나 가리킬 수 있어서 FIFO·`/dev/zero`로 로더가 멈추거나 메모리를 다 쓰지 않게 한다.
+const IMAGE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 const CIM_HEADER_BYTES: usize = 12;
 /// 압축 해제 크기 상한. 스킨에서 본 가장 큰 이미지(3840x1080 RGB)보다 넉넉히 크다.
 const CIM_MAX_DECOMPRESSED_BYTES: usize = 256 * 1024 * 1024;
@@ -116,16 +119,17 @@ const RGBA_BYTES: usize = 4;
 const OPAQUE_ALPHA: u8 = 255;
 
 pub(crate) fn load_image(path: &Path) -> Result<SkinImage, ImageError> {
-    let bytes = std::fs::read(path).map_err(ImageError::Io)?;
     let extension = path
         .extension()
         .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    match extension.as_str() {
-        "cim" => decode_cim(&bytes),
-        "png" => decode_png(&bytes),
-        _ => Err(ImageError::Unsupported),
-    }
+    let decode = match extension.as_str() {
+        "cim" => decode_cim,
+        "png" => decode_png,
+        _ => return Err(ImageError::Unsupported),
+    };
+    let bytes = prismic_fs::read_regular_file(path, IMAGE_MAX_BYTES).map_err(ImageError::Io)?;
+    decode(&bytes)
 }
 
 /// `.cim`은 공식 문서가 없다. 배포된 스킨 파일에서 확인한 구조:

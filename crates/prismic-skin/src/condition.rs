@@ -5,9 +5,13 @@ use std::rc::Rc;
 use crate::SkinError;
 use crate::csv::{Line, lex};
 use crate::path::PathResolver;
-use crate::text::decode_skin_text;
+use crate::text::{decode_skin_text, read_skin_text_file};
 
 const MAX_INCLUDE_DEPTH: usize = 16;
+// 깊이 한도만으로는 같은 파일을 여러 갈래로 include하는 팬아웃(6^15회 읽기)을 못 막는다.
+// 일반 LR2 스킨은 include가 수십 개, 줄이 1만 미만이라 각각 20배·100배 여유를 둔다.
+const MAX_INCLUDE_COUNT: usize = 1024;
+const MAX_TOTAL_LINES: usize = 1_000_000;
 
 /// 로드 시점 op 값. 커스텀 옵션 op는 고른 것만 참, 나머지 커스텀 op는 거짓이다.
 pub(crate) struct OpTable {
@@ -52,6 +56,8 @@ pub(crate) struct Expander<'a> {
     pub(crate) resolver: &'a PathResolver<'a>,
     branches: Vec<Branch>,
     include_stack: Vec<PathBuf>,
+    include_count: usize,
+    total_lines: usize,
     output: Vec<Line>,
 }
 
@@ -62,6 +68,8 @@ impl<'a> Expander<'a> {
             resolver,
             branches: Vec::new(),
             include_stack: Vec::new(),
+            include_count: 0,
+            total_lines: 0,
             output: Vec::new(),
         }
     }
@@ -82,11 +90,16 @@ impl<'a> Expander<'a> {
         if self.include_stack.contains(&canonical) {
             return Err(SkinError::IncludeCycle(path.to_path_buf()));
         }
-        let bytes = std::fs::read(path).map_err(|source| SkinError::Io {
+        let bytes = read_skin_text_file(path).map_err(|source| SkinError::Io {
             path: path.to_path_buf(),
             source,
         })?;
         let lines = lex(&decode_skin_text(&bytes), &Rc::new(path.to_path_buf()));
+        self.include_count += 1;
+        self.total_lines = self.total_lines.saturating_add(lines.len());
+        if self.include_count > MAX_INCLUDE_COUNT || self.total_lines > MAX_TOTAL_LINES {
+            return Err(SkinError::IncludeLimit(path.to_path_buf()));
+        }
         self.include_stack.push(canonical);
         for line in lines {
             self.process(line)?;

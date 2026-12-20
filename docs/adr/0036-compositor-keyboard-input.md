@@ -1,6 +1,6 @@
 # 0036. Linux 플레이 입력은 evdev 대신 창 시스템(Wayland·X11)에서 받는다
 
-- 상태: 채택
+- 상태: 채택(연결의 wl_display 수명 장치는 0038로 일부 대체됨)
 - 날짜: 2026-12-14
 - 0002의 입력 장치 결정을 대체한다. 입력 스레드에서 판정하고 키음을 예약하는 결정은 그대로다.
 
@@ -31,7 +31,7 @@
 ### 연결(`crates/prismic-sdl-native`, unsafe 허용)
 
 - `NativeInput::new(&Window)`가 SDL 창 속성에서 `SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER`나 `SDL_PROP_WINDOW_X11_WINDOW_NUMBER`를 읽는다. `Gpu`가 이것을 들고 있다.
-- `WaylandDisplay::connect`는 SDL의 wl_display 위에 새 `wayland_client::Connection`(자기 큐)을 만든다. SDL이 연결을 끊은 뒤에 Backend가 남아 있으면 해제된 메모리를 쓰게 된다. 이를 막는 장치는 다음과 같다.
+- `WaylandDisplay::connect`는 SDL의 wl_display 위에 새 `wayland_client::Connection`(자기 큐)을 만든다. SDL이 연결을 끊은 뒤에 Backend가 남아 있으면 해제된 메모리를 쓰게 된다. 이를 막는 장치는 다음과 같다. (0038로 대체됨: 이 장치는 safe 코드가 피해 갈 수 있었다. 지금은 prismic이 wl_display를 열어 프로세스 내내 들고 SDL이 그것을 쓴다.)
   - `WaylandDisplay` 클론마다 `Arc` 표지가 있다. `NativeInput`을 버릴 때 표지가 모두 사라질 때까지 기다린다.
   - `window::run`은 창을 버리기 전에 `App::close`를 부른다. 앱은 여기서 플레이 세션을 버려 입력 스레드를 끝낸다.
   - 입력 쪽 구조체는 `WaylandDisplay`를 마지막 필드로 둔다. 그래서 Connection과 프록시가 먼저 버려진다.

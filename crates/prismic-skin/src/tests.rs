@@ -219,6 +219,72 @@ fn include_shares_condition_state_and_resolves_case_insensitively() {
     assert_eq!(image_sizes(&loaded), [Some((4, 4))]);
 }
 
+const INCLUDE_FAN_OUT: usize = 6;
+
+fn include_line(name: &str) -> String {
+    format!("#INCLUDE,.\\LR2files\\Theme\\T\\{name}\n")
+}
+
+fn load_play_error(skin: &TempSkin, path: &Path) -> SkinError {
+    load_play_skin(
+        path,
+        &skin.skins_root(),
+        &SkinSettings::default(),
+        &SystemOps::default(),
+    )
+    .expect_err("skin should fail to load")
+}
+
+#[test]
+fn include_fan_out_over_the_count_limit_is_an_error() {
+    let skin = TempSkin::new();
+    let depth = 8;
+    for level in 0..depth {
+        let body = include_line(&format!("l{}.csv", level + 1)).repeat(INCLUDE_FAN_OUT);
+        skin.write(&format!("l{level}.csv"), body.as_bytes());
+    }
+    skin.write(&format!("l{depth}.csv"), b"");
+    let path = skin.write(
+        "play.lr2skin",
+        format!("{HEADER}{}", include_line("l0.csv")).as_bytes(),
+    );
+    assert!(matches!(
+        load_play_error(&skin, &path),
+        SkinError::IncludeLimit(_)
+    ));
+}
+
+#[test]
+fn include_total_lines_over_the_limit_is_an_error() {
+    let skin = TempSkin::new();
+    skin.write("big.csv", "#BAR\n".repeat(400_000).as_bytes());
+    let path = skin.write(
+        "play.lr2skin",
+        format!("{HEADER}{}", include_line("big.csv").repeat(3)).as_bytes(),
+    );
+    assert!(matches!(
+        load_play_error(&skin, &path),
+        SkinError::IncludeLimit(_)
+    ));
+}
+
+#[test]
+fn including_the_same_file_a_few_times_is_allowed() {
+    let skin = TempSkin::new();
+    skin.write("part.csv", b"#BAR\n");
+    let path = skin.write(
+        "play.lr2skin",
+        format!("{HEADER}{}", include_line("part.csv").repeat(3)).as_bytes(),
+    );
+    load_play_skin(
+        &path,
+        &skin.skins_root(),
+        &SkinSettings::default(),
+        &SystemOps::default(),
+    )
+    .unwrap();
+}
+
 #[test]
 fn include_cycle_is_an_error() {
     let skin = TempSkin::new();
@@ -725,6 +791,23 @@ fn select_skin_image_sets_pick_listed_sources_and_skip_unreadable_ones() {
     );
     assert_eq!(set.element.source, set.sources[0]);
     assert_eq!(set.element.keyframes.len(), 1);
+}
+
+#[test]
+fn select_skin_image_set_count_is_clamped_to_the_present_columns() {
+    let skin = TempSkin::new();
+    skin.write_cim("a.cim", 40, 40);
+    let text = format!(
+        "{SELECT_HEADER}#IMAGE,.\\LR2files\\Theme\\T\\a.cim\n\
+         #IMAGESET,0,0,0,0,10,10,1,1\n\
+         #SRC_IMAGESET,0,0,40,2000000000,0\n\
+         #DST_IMAGE,0,0,5,6,10,10,0,255,255,255,255\n"
+    );
+    let select = load_select(&skin, &text);
+    let [SelectObject::ImageSet(set)] = select.objects.as_slice() else {
+        panic!("{:?}", select.objects);
+    };
+    assert_eq!(set.sources.len(), 1);
 }
 
 #[test]
@@ -1363,4 +1446,37 @@ fn cached_images_share_pixels_and_build_the_same_skin() {
         &shared.rgba,
         &cached.images[0].as_ref().unwrap().rgba
     ));
+}
+
+#[test]
+fn include_pointing_at_a_fifo_fails_without_blocking() {
+    let skin = TempSkin::new();
+    let fifo = skin.skins_root().join("T/fifo.csv");
+    match std::process::Command::new("mkfifo").arg(&fifo).status() {
+        Ok(status) if status.success() => {}
+        result => {
+            eprintln!("skipping: mkfifo unavailable ({result:?})");
+            return;
+        }
+    }
+    let path = skin.write(
+        "play.lr2skin",
+        format!("{HEADER}{}", include_line("fifo.csv")).as_bytes(),
+    );
+    let skins_root = skin.skins_root();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    // 막히면 테스트가 끝나지 않으므로 다른 스레드에서 읽고 시간 제한을 둔다.
+    std::thread::spawn(move || {
+        let result = load_play_skin(
+            &path,
+            &skins_root,
+            &SkinSettings::default(),
+            &SystemOps::default(),
+        );
+        let _ = sender.send(matches!(result, Err(SkinError::Io { .. })));
+    });
+    let failed_with_io_error = receiver
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("loading the skin blocked on the FIFO");
+    assert!(failed_with_io_error);
 }

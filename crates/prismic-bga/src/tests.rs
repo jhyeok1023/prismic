@@ -9,6 +9,14 @@ use crate::image::{BgaImage, black_transparent, decode_image, pad_to_standard_si
 use crate::schedule::{Segment, video_segments};
 
 const FIXTURE_VIDEO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/red_64x48_1s.mpg");
+/// 25fps 3프레임. 끝 표시를 포함해 구간 하나가 큐 4칸을 쓴다.
+const SHORT_FIXTURE_VIDEO: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/data/red_64x48_3frames.mpg"
+);
+/// 비디오 스트림은 있지만 패킷이 없다. 열리고 프레임 없이 끝난다.
+const EMPTY_FIXTURE_VIDEO: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/empty_64x48.avi");
 const NANOS_PER_SECOND: i64 = 1_000_000_000;
 const WAIT_LIMIT: Duration = Duration::from_secs(5);
 
@@ -277,4 +285,123 @@ fn video_restart_plays_from_first_frame_again() {
         restarted
     );
     assert_eq!(result.videos.counters().decode_errors, 0);
+}
+
+/// 로드가 끝나지 않는 버그를 테스트 실패로 드러내려고 다른 스레드에서 읽는다.
+fn load_bga_within_limit(chart: prismic_bms::Chart) -> BgaLoadResult {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(load_bga(&chart));
+    });
+    receiver
+        .recv_timeout(WAIT_LIMIT)
+        .expect("load_bga did not finish")
+}
+
+#[test]
+fn short_video_played_three_times_finishes_loading_and_keeps_every_frame() {
+    let dir = TempDir::new();
+    std::fs::copy(SHORT_FIXTURE_VIDEO, dir.path("short.mpg")).unwrap();
+    let chart = write_chart(&dir, "#BMP01 short.mpg", "#00004:01\n#00104:01\n#00204:01");
+    let mut result = load_bga_within_limit(chart);
+    let videos = &mut result.videos;
+    let frame_ns = NANOS_PER_SECOND / 25;
+    let frame = |start_ns: i64| format!("frame {start_ns} {}", 64 * 48 * 4);
+    for segment in 0..3 {
+        let start_ns = segment * 2 * NANOS_PER_SECOND;
+        // 각 프레임의 표시 시각에서 그 프레임이 나와야 한다. 빠진 프레임이 있으면 변화가 없어 실패한다.
+        for index in 0..3 {
+            assert_eq!(
+                wait_for_update(videos, start_ns + index * frame_ns, &frame(start_ns)),
+                frame(start_ns),
+                "segment {segment} frame {index}"
+            );
+        }
+        let ended = format!("ended {start_ns}");
+        assert_eq!(
+            wait_for_update(videos, start_ns + 3 * frame_ns, &ended),
+            ended
+        );
+    }
+    assert_eq!(result.videos.counters().late_frames, 0);
+}
+
+#[test]
+fn video_without_frames_played_many_times_finishes_loading() {
+    let dir = TempDir::new();
+    std::fs::copy(EMPTY_FIXTURE_VIDEO, dir.path("empty.avi")).unwrap();
+    let segment_count = 20;
+    let channels: String = (0..segment_count)
+        .map(|measure| format!("#{measure:03}04:01\n"))
+        .collect();
+    let chart = write_chart(&dir, "#BMP01 empty.avi", &channels);
+    let mut result = load_bga_within_limit(chart);
+    assert!(
+        matches!(result.assets[0], BgaAsset::Video { .. }),
+        "{:?}",
+        result.assets[0]
+    );
+    let last_start_ns = (segment_count - 1) * 2 * NANOS_PER_SECOND;
+    let ended = format!("ended {last_start_ns}");
+    assert_eq!(
+        wait_for_update(&mut result.videos, last_start_ns + NANOS_PER_SECOND, &ended),
+        ended
+    );
+}
+
+fn make_fifo(path: &Path) -> bool {
+    match std::process::Command::new("mkfifo").arg(path).status() {
+        Ok(status) if status.success() => true,
+        result => {
+            eprintln!("skipping: mkfifo unavailable ({result:?})");
+            false
+        }
+    }
+}
+
+#[test]
+fn banner_pointing_at_a_fifo_fails_without_blocking() {
+    let dir = TempDir::new();
+    if !make_fifo(&dir.path("banner.png")) {
+        return;
+    }
+    let chart = write_chart(&dir, "#BANNER banner.png", "");
+    let banner = chart.meta.banner.unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    // 막히면 테스트가 끝나지 않으므로 다른 스레드에서 읽고 시간 제한을 둔다.
+    std::thread::spawn(move || {
+        let _ = sender.send(load_image_resized(&banner, [300, 80]).is_err());
+    });
+    assert!(
+        receiver
+            .recv_timeout(WAIT_LIMIT)
+            .expect("reading the banner blocked")
+    );
+}
+
+#[test]
+fn looping_video_pointing_at_a_fifo_fails_without_blocking() {
+    let dir = TempDir::new();
+    let path = dir.path("background.mpg");
+    if !make_fifo(&path) {
+        return;
+    }
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(open_looping_video(&path).is_err());
+    });
+    assert!(
+        receiver
+            .recv_timeout(WAIT_LIMIT)
+            .expect("opening the video blocked")
+    );
+}
+
+#[test]
+fn stage_file_pointing_at_dev_zero_is_rejected() {
+    let dir = TempDir::new();
+    std::os::unix::fs::symlink("/dev/zero", dir.path("stage.png")).unwrap();
+    let chart = write_chart(&dir, "#STAGEFILE stage.png", "");
+    let error = load_image_resized(&chart.meta.stage_file.unwrap(), [640, 480]).unwrap_err();
+    assert!(error.contains("not a regular file"), "{error}");
 }

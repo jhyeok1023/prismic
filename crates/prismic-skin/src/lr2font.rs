@@ -10,7 +10,7 @@ use encoding_rs::SHIFT_JIS;
 use crate::csv;
 use crate::image::{SkinImage, SkinImageCache, load_image};
 use crate::path::find_case_insensitive;
-use crate::text::decode_skin_text;
+use crate::text::{decode_skin_text, read_skin_text_file};
 
 /// 글자 하나의 그림. `image`는 스킨 이미지(`SelectSkin::images`) 인덱스이고, `x`·`y`·`w`·`h`는 그 이미지의 픽셀 좌표다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +53,7 @@ const SECOND_RANGE_SJIS_OFFSET: i32 = 0xC081;
 /// 폰트가 쓰는 텍스처 파일. `chars`가 있으면 그 글자가 든 텍스처만이다.
 /// 찾지 못한 텍스처와 읽지 못한 폰트 파일은 뺀다.
 pub(crate) fn texture_paths(path: &Path, chars: Option<&BTreeSet<char>>) -> Vec<PathBuf> {
-    let Ok(bytes) = std::fs::read(path) else {
+    let Ok(bytes) = read_skin_text_file(path) else {
         return Vec::new();
     };
     let lines = csv::lex(&decode_skin_text(&bytes), &Rc::new(path.to_path_buf()));
@@ -100,7 +100,7 @@ pub(crate) fn load_lr2_font(
     chars: Option<&BTreeSet<char>>,
     prefetched: &SkinImageCache,
 ) -> std::io::Result<LoadedFont> {
-    let bytes = std::fs::read(path)?;
+    let bytes = read_skin_text_file(path)?;
     let lines = csv::lex(&decode_skin_text(&bytes), &Rc::new(path.to_path_buf()));
     let dir = path.parent().unwrap_or(Path::new(""));
     let needed = needed_texture_ids(&lines, chars);

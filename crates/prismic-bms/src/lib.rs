@@ -40,6 +40,8 @@ pub enum LoadError {
     InvalidBmson(String),
     /// bmson `mode_hint`가 beat 계열이 아니다(`popn-9k` 등).
     UnsupportedMode(String),
+    /// 차트 시각이 24시간을 넘거나 유한하지 않다(극단적인 BPM·STOP·마디 길이·pulse).
+    ChartTooLong,
 }
 
 impl std::fmt::Display for LoadError {
@@ -51,6 +53,7 @@ impl std::fmt::Display for LoadError {
             Self::NotSevenKey => write!(f, "chart has no notes on keys 6 and 7 (5K)"),
             Self::InvalidBmson(error) => write!(f, "invalid bmson: {error}"),
             Self::UnsupportedMode(mode) => write!(f, "unsupported bmson mode_hint `{mode}`"),
+            Self::ChartTooLong => write!(f, "chart is longer than 24 hours"),
         }
     }
 }
@@ -64,7 +67,9 @@ impl std::error::Error for LoadError {}
 ///
 /// # Errors
 ///
-/// 7K SP로 칠 수 있는 노트가 하나도 없으면 `LoadError::NoPlayableNotes`를 돌려준다.
+/// 7K SP로 칠 수 있는 노트가 하나도 없으면 `LoadError::NoPlayableNotes`,
+/// 차트 시각이 24시간을 넘거나 유한하지 않으면 `LoadError::ChartTooLong`을 돌려준다.
+/// 그래서 돌려준 차트의 시각은 모두 0 이상 24시간 이하다.
 pub fn load_chart(bytes: &[u8]) -> Result<Chart, LoadError> {
     load_chart_with_seed(bytes, rng::fresh_seed())
 }
@@ -91,11 +96,20 @@ pub fn load_chart_with_seed(bytes: &[u8], seed: u64) -> Result<Chart, LoadError>
 ///
 /// JSON을 읽지 못하면 `LoadError::InvalidBmson`, `mode_hint`가 `beat-7k`가 아니면
 /// `LoadError::NotSevenKey`·`LoadError::NotSinglePlay`·`LoadError::UnsupportedMode`,
-/// 7K SP로 칠 수 있는 노트가 없으면 `LoadError::NoPlayableNotes`를 돌려준다.
+/// 7K SP로 칠 수 있는 노트가 없으면 `LoadError::NoPlayableNotes`, 시각 상한은 `load_chart`와 같아
+/// 넘으면 `LoadError::ChartTooLong`을 돌려준다.
 pub fn load_bmson(bytes: &[u8]) -> Result<Chart, LoadError> {
     let mut chart = bmson::convert(bytes)?;
     chart.meta.sha256 = sha256_of(bytes);
     Ok(chart)
+}
+
+/// 차트 파일 크기 상한. 실제 BMS는 몇 MB, 큰 bmson도 수십 MB 안쪽이다.
+/// 차트 폴더의 FIFO나 `/dev/zero` 링크로 로더가 멈추거나 메모리를 다 쓰지 않게 한다.
+const CHART_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+fn read_chart_bytes(path: &Path) -> Result<Vec<u8>, LoadError> {
+    prismic_fs::read_regular_file(path, CHART_MAX_BYTES).map_err(LoadError::Io)
 }
 
 fn is_bmson_path(path: &Path) -> bool {
@@ -116,11 +130,12 @@ pub struct LibraryChart {
 ///
 /// # Errors
 ///
-/// 파일을 읽지 못하면 `LoadError::Io`, 1P 노트 채널이 없으면 `LoadError::NoPlayableNotes`,
+/// 파일을 읽지 못하면(일반 파일이 아니거나 64 MiB보다 큰 경우 포함) `LoadError::Io`, 1P 노트 채널이 없으면 `LoadError::NoPlayableNotes`,
 /// 2P 노트 채널이 있으면 `LoadError::NotSinglePlay`, 1P 건반 6·7번에 노트가 없으면(5K 차트)
-/// `LoadError::NotSevenKey`를 돌려준다. 확장자가 `.bmson`이면 `load_bmson`의 에러를 돌려준다.
+/// `LoadError::NotSevenKey`, 시각이 `load_chart`의 상한을 넘으면 `LoadError::ChartTooLong`을 돌려준다.
+/// 확장자가 `.bmson`이면 `load_bmson`의 에러를 돌려준다.
 pub fn load_library_chart(path: &Path, seed: u64) -> Result<LibraryChart, LoadError> {
-    let bytes = std::fs::read(path).map_err(LoadError::Io)?;
+    let bytes = read_chart_bytes(path)?;
     let mut library_chart = if is_bmson_path(path) {
         LibraryChart {
             chart: load_bmson(&bytes)?,
@@ -165,9 +180,9 @@ fn sha256_of(bytes: &[u8]) -> [u8; 32] {
 ///
 /// # Errors
 ///
-/// 파일을 읽지 못하면 `LoadError::Io`, 그 밖에는 `load_chart`·`load_bmson`과 같다.
+/// 파일을 읽지 못하면(일반 파일이 아니거나 64 MiB보다 큰 경우 포함) `LoadError::Io`, 그 밖에는 `load_chart`·`load_bmson`과 같다.
 pub fn load_chart_file(path: &Path) -> Result<Chart, LoadError> {
-    let bytes = std::fs::read(path).map_err(LoadError::Io)?;
+    let bytes = read_chart_bytes(path)?;
     let mut chart = if is_bmson_path(path) {
         load_bmson(&bytes)?
     } else {

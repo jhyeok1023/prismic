@@ -552,13 +552,133 @@ fn bmson_bar_lines_come_from_lines_or_default_to_four_beats() {
 
 #[test]
 fn bmson_generated_bar_lines_are_capped() {
+    // BPM이 아주 커야 마디 수는 상한을 넘으면서 시각은 `LoadError::ChartTooLong` 상한 안에 든다.
     for (resolution, y) in [("1e-300", 1000u64), ("240", 1_000_000_000_000_000_000)] {
         let text = format!(
-            r#"{{"version":"1.0.0","info":{{"title":"T","init_bpm":120,"resolution":{resolution}}},"sound_channels":[{{"name":"a.wav","notes":[{{"x":1,"y":{y},"l":0,"c":false}}]}}]}}"#
+            r#"{{"version":"1.0.0","info":{{"title":"T","init_bpm":1e308,"resolution":{resolution}}},"sound_channels":[{{"name":"a.wav","notes":[{{"x":1,"y":{y},"l":0,"c":false}}]}}]}}"#
         );
         let chart = load_bmson_text(&text);
         assert!(chart.bar_lines_ns.len() <= 1001);
     }
+}
+
+#[test]
+fn chart_times_beyond_the_cap_are_rejected() {
+    let cases = [
+        "#BPM 1e-300\n#00111:01\n",
+        "#BPM01 5e-324\n#00108:01\n#00111:01\n",
+        "#STOP01 1e300\n#00109:01\n#00111:01\n#00211:01\n",
+        // 무한대 마디 길이: 마디 처음의 노트는 inf × 0 = NaN beat가 된다.
+        "#00102:1e308\n#00111:01\n",
+        "#00102:1e300\n#00111:01\n",
+        // 2⁻⁹ BPM에서 첫 마디 4박은 34시간이다.
+        "#BPM 0.001953125\n#00011:01\n",
+    ];
+    for body in cases {
+        let source = format!("#PLAYER 1\n#BPM 120\n#WAV01 a.wav\n{body}");
+        assert!(
+            matches!(load_chart(source.as_bytes()), Err(LoadError::ChartTooLong)),
+            "{body:?}"
+        );
+    }
+    let library = library_chart(b"#PLAYER 1\n#BPM 1e-300\n#00118:01\n", 0);
+    assert!(matches!(library, Err(LoadError::ChartTooLong)));
+}
+
+#[test]
+fn extreme_but_bounded_timing_still_loads() {
+    // 2⁻⁸ BPM에서 첫 마디 4박은 61440초(17시간)로 상한 안이다.
+    let slow = load("#BPM 0.00390625\n#00011:01\n");
+    assert_eq!(slow.bar_lines_ns.last(), Some(&(61_440 * NANOS_PER_SECOND)));
+
+    let warp = load("#BPM 150\n#BPM01 1000000000\n#BPM02 150\n#00108:0102\n#00111:01\n#00211:01\n");
+    assert_eq!(
+        note_times_ns(&warp, Lane::Key1),
+        vec![1_600_000_000, 2_400_000_120],
+        "1e9 BPM 2박은 120ns"
+    );
+
+    let stop_at_huge_bpm = load("#BPM 1e300\n#STOP01 1e300\n#00109:01\n#00111:01\n");
+    assert_eq!(
+        stop_at_huge_bpm.stops,
+        vec![StopEvent {
+            time_ns: 0,
+            duration_ns: 1_250_000_000
+        }]
+    );
+}
+
+#[test]
+fn bmson_times_beyond_the_cap_are_rejected() {
+    let note = |y: u64, l: u64| {
+        format!(
+            r#""sound_channels":[{{"name":"a.wav","notes":[{{"x":1,"y":{y},"l":{l},"c":false}}]}}]"#
+        )
+    };
+    let cases = [
+        bmson("", &note(1_000_000_000_000_000_000, 0)),
+        bmson("", &note(240, u64::MAX)),
+        format!(
+            r#"{{"version":"1.0.0","info":{{"title":"T","init_bpm":120,"resolution":1e-300}},{}}}"#,
+            note(1000, 0)
+        ),
+        // 마지막 pulse의 STOP은 그 위치 오브젝트보다 뒤에 끝나므로 STOP이 끝나는 시각까지 봐야 걸린다.
+        bmson(
+            "",
+            &format!(
+                r#""lines":[{{"y":0}}],"stop_events":[{{"y":240,"duration":{}}}],{}"#,
+                i64::MAX,
+                note(240, 0)
+            ),
+        ),
+        bmson(
+            "",
+            &format!(r#""lines":[{{"y":9000000000000000}}],{}"#, note(240, 0)),
+        ),
+        bmson(
+            "",
+            &format!(
+                r#""bga":{{"bga_header":[{{"id":1,"name":"a.png"}}],"bga_events":[{{"y":9000000000000000,"id":1}}]}},{}"#,
+                note(240, 0)
+            ),
+        ),
+        // 기본 마디선은 마지막 노트 다음 마디까지 만들므로 그 마디선 시각도 본다.
+        bmson(
+            "",
+            &format!(
+                r#""bpm_events":[{{"y":240,"bpm":1e-300}}],{}"#,
+                note(240, 0)
+            ),
+        ),
+    ];
+    for text in cases {
+        assert!(
+            matches!(load_bmson(text.as_bytes()), Err(LoadError::ChartTooLong)),
+            "{text}"
+        );
+    }
+
+    let with_lines = bmson(
+        "",
+        &format!(
+            r#""lines":[{{"y":0}}],"bpm_events":[{{"y":240,"bpm":1e-300}}],{}"#,
+            note(240, 0)
+        ),
+    );
+    assert_eq!(load_bmson_text(&with_lines).notes[0].time_ns, 500_000_000);
+}
+
+#[test]
+fn bmson_long_note_end_saturates_instead_of_overflowing() {
+    let text = format!(
+        r#"{{"version":"1.0.0","info":{{"title":"T","init_bpm":1e308,"resolution":240}},"sound_channels":[{{"name":"a.wav","notes":[{{"x":1,"y":{},"l":1000,"c":false}}]}}]}}"#,
+        u64::MAX - 500
+    );
+    let note = load_bmson_text(&text).notes[0];
+    let NoteKind::Long { end_time_ns, .. } = note.kind else {
+        panic!("l이 있으면 롱노트다: {note:?}");
+    };
+    assert!(end_time_ns >= note.time_ns);
 }
 
 #[test]

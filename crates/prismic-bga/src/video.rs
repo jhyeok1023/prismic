@@ -30,6 +30,27 @@ impl VideoInfo {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum OpenError {
+    NotRegularFile(std::io::Error),
+    Ffmpeg(ffmpeg::Error),
+}
+
+impl From<ffmpeg::Error> for OpenError {
+    fn from(error: ffmpeg::Error) -> Self {
+        Self::Ffmpeg(error)
+    }
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotRegularFile(error) => write!(f, "{error}"),
+            Self::Ffmpeg(error) => write!(f, "{error}"),
+        }
+    }
+}
+
 /// 디코드 스레드에서만 쓴다. swscale 컨텍스트가 `Send`가 아니라 만든 스레드를 벗어날 수 없다.
 pub(crate) struct VideoDecoder {
     input: ffmpeg::format::context::Input,
@@ -54,7 +75,9 @@ struct Scaler {
 }
 
 impl VideoDecoder {
-    pub(crate) fn open(path: &Path) -> Result<Self, ffmpeg::Error> {
+    pub(crate) fn open(path: &Path) -> Result<Self, OpenError> {
+        // FFmpeg는 FIFO를 열면 쓰는 쪽을 기다리며 멈추고 장치 파일도 그대로 읽는다. 스킨 동영상 경로는 파일 목록을 거치지 않는다.
+        prismic_fs::ensure_regular_file(path).map_err(OpenError::NotRegularFile)?;
         FFMPEG_INIT.call_once(|| {
             if let Err(error) = ffmpeg::init() {
                 log::error!("FFmpeg init failed: {error}");
@@ -82,7 +105,7 @@ impl VideoDecoder {
         let decoder = context.decoder().video()?;
         let (width, height) = output_size(decoder.width(), decoder.height());
         if width == 0 || height == 0 {
-            return Err(ffmpeg::Error::InvalidData);
+            return Err(ffmpeg::Error::InvalidData.into());
         }
         Ok(Self {
             input,
