@@ -1,6 +1,6 @@
 use prismic_skin::{
-    JUDGMENT_KIND_COUNT, LANE_COUNT, OFFSET_HIDDEN_COVER, OFFSET_LANECOVER, OFFSET_LIFT,
-    OFFSET_SCRATCHANGLE_1P, OffsetTable, PlaySkin, ops,
+    JUDGMENT_KIND_COUNT, LANE_COUNT, LaneSprites, OFFSET_HIDDEN_COVER, OFFSET_LANECOVER,
+    OFFSET_LIFT, OFFSET_SCRATCHANGLE_1P, OffsetTable, PlaySkin, ops,
 };
 
 use crate::scroll::LaneCover;
@@ -184,8 +184,8 @@ impl SkinState {
         self.lane_length_px = skin
             .lanes
             .iter()
-            .find_map(|lane| lane.note_area)
-            .map_or(0.0, |area| (area.y + area.h) as f32);
+            .find_map(LaneSprites::lane_length_px)
+            .map_or(0.0, |length_px| length_px as f32);
     }
 
     /// 키를 누르면 키빔 ON 타이머를 켜고 OFF 타이머를 끈다. 떼면 반대다.

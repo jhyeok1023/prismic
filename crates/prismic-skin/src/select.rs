@@ -87,6 +87,8 @@ pub struct Track {
     pub keyframes: Vec<Destination>,
     /// `Element::draw_ops`와 같다.
     pub draw_ops: Vec<i32>,
+    /// `Element::draw_table`과 같다.
+    pub draw_table: Option<crate::element::DrawTable>,
     /// `Element::offset_ids`와 같다.
     pub offset_ids: Vec<i32>,
 }

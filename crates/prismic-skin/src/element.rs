@@ -48,10 +48,38 @@ pub struct Element {
     /// 플레이 중에 평가해야 하는 그리기 조건 op(음수는 부정). 모두 참일 때만 그린다.
     /// 로드 때 값이 정해지는 op는 이미 평가했고, 거짓이면 오브젝트를 만들지 않았다.
     pub draw_ops: Vec<i32>,
+    /// `draw_ops`와 함께 참이어야 그린다. LR2 스킨은 항상 `None`이다.
+    pub draw_table: Option<DrawTable>,
     /// SRC를 DST에 맞추는 방법(`#STRETCH`). 곡 선택 계열 스킨의 `#DST_IMAGE`만 쓴다.
     pub stretch: StretchType,
     /// DST에 더할 오프셋 번호(`OffsetTable`, 런타임 오프셋). 첫 DST 줄의 것만 쓴다.
     pub offset_ids: Vec<i32>,
+}
+
+/// AND로 나타낼 수 없는 그리기 조건. op `ops[..len]`의 참·거짓 조합을 비트 인덱스
+/// (i번째 op가 참이면 i번 비트가 1)로 삼아 `truth_bits`의 그 비트가 1이면 그린다.
+/// beatoraja Lua 스킨의 `draw` 함수를 로드 때 평가해 만든다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrawTable {
+    pub ops: [i32; DRAW_TABLE_MAX_OPS],
+    pub len: u8,
+    pub truth_bits: u16,
+}
+
+/// `DrawTable`이 담는 op 수 상한. 진리표가 `u16` 하나에 들어간다.
+pub const DRAW_TABLE_MAX_OPS: usize = 4;
+
+impl DrawTable {
+    /// `op(id)`로 각 op 값을 물어 그릴지 정한다.
+    pub fn eval(&self, mut op: impl FnMut(i32) -> bool) -> bool {
+        let mut index = 0u32;
+        for (bit, id) in self.ops.iter().take(usize::from(self.len)).enumerate() {
+            if op(*id) {
+                index |= 1 << bit;
+            }
+        }
+        self.truth_bits & (1 << index) != 0
+    }
 }
 
 /// `#STRETCH` 번호. 번호와 동작은 beatoraja `StretchType`과 같다.

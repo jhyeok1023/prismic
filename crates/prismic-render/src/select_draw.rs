@@ -267,6 +267,7 @@ impl SlotBodies {
                     &Element {
                         keyframes: track.keyframes.clone(),
                         draw_ops: track.draw_ops.clone(),
+                        draw_table: track.draw_table,
                         ..element.clone()
                     },
                     sizes,

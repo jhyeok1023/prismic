@@ -18,9 +18,10 @@ use prismic_render::{
 };
 use prismic_skin::{
     BAR_LAMP_KIND_COUNT, BAR_LAMP_NO_PLAY, BAR_RANK_KIND_COUNT, NoteChartKind, SceneTimes,
-    SelectSkin, SkinError, SkinImage, SkinOffset, SkinResolution, SkinSettings, SystemImage,
-    SystemOps, load_decide_skin, load_result_skin, load_select_skin,
+    SelectSkin, SkinImage, SkinOffset, SkinResolution, SkinSettings, SystemImage, SystemOps,
 };
+
+use crate::skin_format::{SkinLoadError, load_decide_skin, load_result_skin, load_select_skin};
 use prismic_text::TextRenderer;
 
 use crate::pacemaker::Target;
@@ -262,7 +263,7 @@ fn load(
     screen_skin: &ScreenSkin,
     skins_dir: &Path,
     atlas_size_px: [u32; 2],
-    load_skin: impl FnOnce(&Path, &Path, &SkinSettings) -> Result<SelectSkin, SkinError>,
+    load_skin: impl FnOnce(&Path, &Path, &SkinSettings) -> Result<SelectSkin, SkinLoadError>,
     name: &str,
 ) -> Option<LoadedScreen> {
     let relative = screen_skin.path.as_ref()?;

@@ -43,7 +43,7 @@ impl SkinImageCache {
         self.images.keys().map(PathBuf::as_path)
     }
 
-    pub(crate) fn insert(&mut self, path: PathBuf, image: SkinImage) {
+    pub fn insert(&mut self, path: PathBuf, image: SkinImage) {
         self.images.insert(path, image);
     }
 }

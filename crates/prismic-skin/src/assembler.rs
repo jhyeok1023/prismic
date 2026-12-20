@@ -222,7 +222,7 @@ pub(crate) fn prefetch_image_paths(
     paths
 }
 
-fn is_video(path: &std::path::Path) -> bool {
+pub(crate) fn is_video(path: &std::path::Path) -> bool {
     path.extension().is_some_and(|extension| {
         let extension = extension.to_string_lossy();
         VIDEO_EXTENSIONS

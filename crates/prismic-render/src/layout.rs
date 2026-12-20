@@ -194,8 +194,10 @@ struct LaneLayout {
     note_height_px: f32,
     /// 판정선 y. 판정 시각의 노트는 바닥이 여기에 닿는다. LIFT만큼 올라간 자리다.
     judge_y_px: f32,
-    /// 스킨이 정한(LIFT 전) 판정선 y. 레인 전체 길이이기도 하다.
+    /// 스킨이 정한(LIFT 전) 판정선 y.
     skin_judge_y_px: f32,
+    /// 판정선에서 레인 위끝까지 길이. 녹색 숫자와 LIFT 높이가 이 길이를 기준으로 한다.
+    lane_length_px: f32,
     note: Option<Sprite>,
     mine: Option<Sprite>,
     ln_start: Option<Sprite>,
@@ -219,6 +221,7 @@ impl LaneLayout {
             note_height_px: 0.0,
             judge_y_px: 0.0,
             skin_judge_y_px: (area.y + area.h) as f32,
+            lane_length_px: sprites.lane_length_px()? as f32,
             note: Sprite::resolve(sprites.note, sizes),
             mine: Sprite::resolve(sprites.mine, sizes),
             ln_start: Sprite::resolve(sprites.ln_start, sizes),
@@ -236,11 +239,11 @@ impl LaneLayout {
         self.x_px = self.area.x as f32 + offset.x_px;
         self.width_px = self.area.w as f32 + offset.w_px;
         self.note_height_px = self.area.h as f32 + offset.h_px;
-        self.judge_y_px = self.skin_judge_y_px * (1.0 - lift_fraction) - offset.up_px;
+        self.judge_y_px = self.skin_judge_y_px - self.lane_length_px * lift_fraction - offset.up_px;
     }
 
     fn lane_length_px(&self) -> f32 {
-        self.skin_judge_y_px
+        self.lane_length_px
     }
 
     /// 노트 바닥 y. `beats_ahead`는 판정선까지 남은 beat 수다.
@@ -341,7 +344,7 @@ impl NoteLayout {
             .iter()
             .flatten()
             .next()
-            .map_or(0.0, |lane| lane.skin_judge_y_px * self.lift_fraction)
+            .map_or(0.0, |lane| lane.lane_length_px * self.lift_fraction)
     }
 
     /// 판정선을 레인 전체 길이의 `lift_fraction`(0 이상 1 미만)만큼 올린다(beatoraja `LaneRenderer`의 lift).

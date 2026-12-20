@@ -3,8 +3,8 @@
 
 use prismic_bms::Note;
 use prismic_skin::{
-    ComboNumber, Destination, Element, GrooveGauge, HiddenCover, JUDGMENT_KIND_COUNT, Lr2Font,
-    NoteChartKind, NowJudge, NumberAlign, PlaySkin, SkinObject, SkinOffset, Slider,
+    ComboNumber, Destination, DrawTable, Element, GrooveGauge, HiddenCover, JUDGMENT_KIND_COUNT,
+    Lr2Font, NoteChartKind, NowJudge, NumberAlign, PlaySkin, SkinObject, SkinOffset, Slider,
     SliderDirection, StretchType,
 };
 
@@ -132,6 +132,19 @@ pub(crate) struct Animated {
     pub(crate) motion: Motion,
 }
 
+/// 오브젝트를 그릴 조건. `ops`가 모두 참이고 `table`이 있으면 그것도 참이어야 한다.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DrawGate<'a> {
+    ops: &'a [i32],
+    table: Option<DrawTable>,
+}
+
+impl<'a> DrawGate<'a> {
+    pub(crate) fn new(ops: &'a [i32], table: Option<DrawTable>) -> Self {
+        Self { ops, table }
+    }
+}
+
 /// 정렬된 DST 키프레임. 대표값(타이머, loop 등)은 0이 아닌 첫 키프레임 값을 쓴다
 /// (beatoraja `SkinObject.setDestination`).
 #[derive(Debug, Clone)]
@@ -143,6 +156,7 @@ pub(crate) struct Motion {
     blend: SpriteBlend,
     center_ratio: [f32; 2],
     draw_ops: Vec<i32>,
+    draw_table: Option<DrawTable>,
     offset_ids: Vec<i32>,
     /// 참이면 오프셋의 위치(x, y)는 더하지 않고 크기만 더한다. 다른 오브젝트 기준으로 놓이는 오브젝트(콤보 숫자)가
     /// 기준 오브젝트의 오프셋 이동을 이미 물려받기 때문이다(beatoraja `SkinObject.applyOffsets`의 relative).
@@ -165,7 +179,11 @@ impl Animated {
         sizes: &[ImageSize],
     ) -> Option<Self> {
         let sprite = Sprite::resolve(Some(element.source), sizes)?;
-        let motion = Motion::new(keyframes, &element.draw_ops, &element.offset_ids)?;
+        let motion = Motion::new(
+            keyframes,
+            DrawGate::new(&element.draw_ops, element.draw_table),
+            &element.offset_ids,
+        )?;
         Some(Self { sprite, motion })
     }
 
@@ -179,7 +197,7 @@ impl Motion {
     /// `offset_ids`는 그릴 때 `SkinClock::offset`으로 값을 물어 DST에 더할 오프셋 번호다.
     pub(crate) fn new(
         mut keyframes: Vec<Destination>,
-        draw_ops: &[i32],
+        draw: DrawGate<'_>,
         offset_ids: &[i32],
     ) -> Option<Self> {
         if keyframes.is_empty() {
@@ -209,7 +227,8 @@ impl Motion {
             accel: first_nonzero(|keyframe| keyframe.accel),
             blend,
             center_ratio: [CENTER_X_RATIO[center], CENTER_Y_RATIO_FROM_TOP[center]],
-            draw_ops: draw_ops.to_vec(),
+            draw_ops: draw.ops.to_vec(),
+            draw_table: draw.table,
             offset_ids: offset_ids.to_vec(),
             relative: false,
             keyframes,
@@ -243,6 +262,11 @@ impl Motion {
     /// 그리지 않는 시점(조건이 거짓, 타이머가 꺼짐, 첫 키프레임 전, loop -1인데 끝난 뒤)이면 `None`.
     pub(crate) fn place(&self, state: &dyn SkinClock, now_ns: i64) -> Option<Placement> {
         if !self.draw_ops.iter().all(|&op| state.op(op)) {
+            return None;
+        }
+        if let Some(table) = &self.draw_table
+            && !table.eval(|op| state.op(op))
+        {
             return None;
         }
         let mut time_ms = state.timer_ms(self.timer, now_ns)?;
@@ -993,7 +1017,7 @@ impl SkinRenderer {
                         .iter()
                         .map(|keyframe| normalized(*keyframe))
                         .collect(),
-                    &area.draw_ops,
+                    DrawGate::new(&area.draw_ops, area.draw_table),
                     &area.offset_ids,
                 )
                 .map(DrawObject::Bga),

@@ -10,6 +10,7 @@ log = "0.4"
 prismic-config = { path = "../prismic-config" }
 prismic-input = { path = "../prismic-input" }
 prismic-log = { path = "../prismic-log" }
+prismic-luaskin = { path = "../prismic-luaskin" }
 prismic-skin = { path = "../prismic-skin" }
 rfd = "0.18"
 

@@ -15,6 +15,13 @@ prismic uses the software listed below. The full license text of every Rust depe
 - Project: https://ffmpeg.org/
 - prismic does not bundle FFmpeg. It links the system FFmpeg libraries dynamically.
 
+## Lua
+
+- License: MIT (Copyright © 1994–2015 Lua.org, PUC-Rio)
+- Purpose: running beatoraja Lua skins (`.luaskin`)
+- Project: https://www.lua.org/
+- prismic bundles Lua 5.2, built from source by the `lua-src` crate through `mlua`.
+
 ## Rust dependencies
 
 - Licenses: MIT, Apache-2.0, BSD-3-Clause, ISC, Zlib, Unicode-3.0, Apache-2.0 WITH LLVM-exception, MPL-2.0, WTFPL

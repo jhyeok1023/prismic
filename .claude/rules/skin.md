@@ -1,6 +1,7 @@
 ---
 paths:
   - "crates/prismic-skin/**"
+  - "crates/prismic-luaskin/**"
   - "crates/prismic-text/**"
   - "crates/prismic-render/**"
   - "src/skin_*.rs"
@@ -21,3 +22,4 @@ paths:
 - 게임 안 텍스트는 `prismic-text`가 그린다. ab_glyph로 글리프를 래스터화해 아틀라스(RGBA8 스트리밍 텍스처 하나)에 쌓고 글자마다 스프라이트를 낸다. 가변 폰트는 `wght` 400으로 맞춘다(Fedora 기본 CJK 폰트가 가변 폰트이고 기본 인스턴스가 Thin이다). fontdue는 가변 축을 못 바꿔서 쓰지 않는다.
 - `[skin.<화면>] resolution`(`sd`·`hd`·`fullhd`·`uhd`)은 스킨 헤더의 `#RESOLUTION`을 덮어쓴다. `#RESOLUTION`이 없는 FHD 좌표 스킨(REMI-S)용이다(docs/adr/0030-skin-resolution-override.md).
 - 스킨이 가리키는 파일(`.lr2skin`, `#INCLUDE`, `#IMAGE`, `#LR2FONT`와 그 텍스처, 배경 동영상)은 일반 파일일 때만 크기 상한을 두고 읽는다(`prismic-fs`). FIFO·장치 파일로 로더가 멈추거나 메모리를 다 쓰지 않게 하려는 것이다. 스킨 폴더 밖 경로는 막지 않는다(LR2 스킨은 `Theme` 아래 다른 스킨 파일도 쓴다).
+- beatoraja Lua 스킨(`.luaskin`)은 `prismic-luaskin`이 샌드박스(스킨 폴더 안 파일만, HTTP 차단, 메모리·시간 상한)에서 실행해 `prismic-skin` 모델로 바꾼다. 플레이 중에는 Lua를 부르지 않는다. `draw`·`value`·`timer` 함수는 로드 때 굽고(op 조건·`DrawTable` 진리표·번호 통과), 굽지 못한 부품은 경고하고 건너뛴다(docs/adr/0039-beatoraja-lua-skin.md).

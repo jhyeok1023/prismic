@@ -261,6 +261,7 @@ fn skin() -> PlaySkin {
         ln_end: Some(source(60)),
         ln_body_inactive: Some(source(80)),
         note_area: Some(note_area()),
+        lane_length: None,
         ..LaneSprites::default()
     };
     PlaySkin {
@@ -342,6 +343,24 @@ fn note_bottom_sits_on_judge_line_and_moves_up_with_beats_ahead() {
         ]
     );
     assert_eq!(instance.uv[0], source_u0(0));
+}
+
+/// beatoraja 스킨은 레인 길이를 따로 준다. 같은 beat 수라도 노트는 그 길이를 기준으로 올라가야 녹색 숫자가 맞다.
+#[test]
+fn explicit_lane_length_sets_scroll_distance() {
+    let mut skin = skin();
+    skin.lanes[0].lane_length = Some(200);
+    let mut layout = NoteLayout::new(&skin, VISIBLE_BEATS);
+    let notes = [note(1.0, 2.0, NoteKind::Normal)];
+    let mut sprites = SpriteList::with_capacity(8);
+
+    layout.layout(&notes, &[NoteProgress::Pending], 0, 1.0, 0, &mut sprites);
+    let [instance] = sprites.instances() else {
+        panic!("expected one sprite, got {:?}", sprites.instances());
+    };
+    // 1beat 앞 = 레인 길이(200px)의 1/4 위.
+    let bottom_y_px = JUDGE_Y_PX - 50.0;
+    assert_eq!(instance.dst_px[1], bottom_y_px - NOTE_HEIGHT_PX as f32);
 }
 
 #[test]
@@ -924,6 +943,7 @@ fn bga_skin() -> PlaySkin {
                 ..note_area()
             }],
             draw_ops: Vec::new(),
+            draw_table: None,
             offset_ids: Vec::new(),
         })],
         ..skin()
@@ -1328,6 +1348,7 @@ mod select {
         Track {
             keyframes: vec![keyframe],
             draw_ops: Vec::new(),
+            draw_table: None,
             offset_ids: Vec::new(),
         }
     }
@@ -1898,6 +1919,7 @@ fn text_draws_with_the_system_font_and_prewarm_draws_each_height() {
                     },
                 ],
                 draw_ops: Vec::new(),
+                draw_table: None,
                 offset_ids: Vec::new(),
             },
         })],

@@ -13,7 +13,6 @@ use prismic_config::ScreenSkin;
 use prismic_library::Difficulty;
 use prismic_skin::{
     PlaySkin, PlaySkinLoad, SkinImage, SkinImageCache, SkinObject, SystemImage, SystemOps,
-    load_play_skin_with,
 };
 
 use crate::bga_assets;
@@ -254,7 +253,8 @@ fn load_and_report_skin(
         image_cache: Some(image_cache),
         font_chars: Some(&font_chars),
     };
-    let mut skin = load_play_skin_with(skin_path, skins_dir, &settings, &system_ops, load)?;
+    let mut skin =
+        crate::skin_format::load_play_skin(skin_path, skins_dir, &settings, &system_ops, load)?;
     fill_system_images(&mut skin, chart);
     print_skin_summary(&skin, started.elapsed().as_secs_f64());
     Ok(skin)

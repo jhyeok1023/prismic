@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub use assembler::SkinVideo;
-pub use element::{Destination, Element, Source, StretchType};
+pub use element::{DRAW_TABLE_MAX_OPS, Destination, DrawTable, Element, Source, StretchType};
 pub use header::{
     CustomFile, CustomOffset, CustomOption, OFFSET_AXIS_COUNT, OFFSET_HIDDEN_COVER, OFFSET_ID_MAX,
     OFFSET_JUDGE_1P, OFFSET_LANECOVER, OFFSET_LIFT, OFFSET_NOTES_1P, OFFSET_SCRATCHANGLE_1P,
@@ -143,6 +143,48 @@ pub fn custom_file_candidates(file: &CustomFile, skins_root: &Path) -> Vec<Strin
         .filter_map(|candidate| candidate.file_stem())
         .map(|stem| stem.to_string_lossy().into_owned())
         .collect()
+}
+
+/// `paths`를 여러 스레드로 디코딩한다(PNG, `.cim`). 결과는 `paths` 순서이고, 읽지 못한 파일은 경고를 남기고 `None`이다.
+/// LR2가 아닌 스킨 로더(`prismic-luaskin`)가 쓴다.
+pub fn load_skin_images(paths: &[PathBuf]) -> Vec<Option<SkinImage>> {
+    paths
+        .iter()
+        .zip(image::load_images_in_parallel(paths))
+        .map(|(path, result)| match result {
+            Ok(image) => Some(image),
+            Err(error) => {
+                log::warn!("failed to load skin image {}: {error}", path.display());
+                None
+            }
+        })
+        .collect()
+}
+
+/// 스킨 이미지 파일 하나를 읽는다. 읽지 못하면 경고를 남기고 `None`.
+pub fn load_skin_image(path: &Path) -> Option<SkinImage> {
+    image::load_image(path)
+        .map_err(|error| log::warn!("failed to load skin image {}: {error}", path.display()))
+        .ok()
+}
+
+/// `path`를 실제 파일로 바꾼다. 경로 성분 대소문자가 달라도 찾고, 파일 이름의 `*` 와일드카드는
+/// `choice`(확장자 뺀 파일 이름이나 `*` 부분, `Random`이면 무시)에 맞는 파일, 없으면 정렬 순서 첫 파일로 바꾼다.
+/// `|...|` 구간 규칙은 LR2 경로와 같다.
+pub fn resolve_skin_file(path: &Path, choice: Option<&str>) -> Option<PathBuf> {
+    let resolver = path::PathResolver {
+        skins_root: Path::new("/"),
+        file_choices: vec![(
+            path::normalize(&path.to_string_lossy()),
+            choice.map(str::to_owned),
+        )],
+    };
+    resolver.resolve(&path.to_string_lossy())
+}
+
+/// beatoraja가 동영상으로 여는 확장자면 참.
+pub fn is_skin_video(path: &Path) -> bool {
+    assembler::is_video(path)
 }
 
 /// LR2 7K 플레이 스킨을 읽는다. 스킨 속 `LR2files\Theme\...` 경로는 `skins_root` 아래로 바꿔 찾는다.

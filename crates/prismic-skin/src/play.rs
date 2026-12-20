@@ -46,6 +46,16 @@ pub struct LaneSprites {
     pub hcn_reactive: Option<Source>,
     /// `#DST_NOTE`의 첫 줄. `x`·`w`는 레인 가로 위치, `y + h`는 판정선 쪽 노트 바닥, `h`는 노트 높이다.
     pub note_area: Option<Destination>,
+    /// 판정선에서 레인 위끝까지 길이(px, LIFT 전). `None`이면 LR2처럼 스킨 맨 위(y = 0)까지다.
+    pub lane_length: Option<i32>,
+}
+
+impl LaneSprites {
+    /// 판정선에서 레인 위끝까지 길이(px, LIFT 전). `note_area`가 없으면 `None`이다.
+    pub fn lane_length_px(&self) -> Option<i32> {
+        let area = self.note_area?;
+        Some(self.lane_length.unwrap_or(area.y + area.h))
+    }
 }
 
 /// `add_x`·`add_y`·`parts` 등은 `#SRC_GROOVEGAUGE` 원값이다.
@@ -100,6 +110,8 @@ pub struct BgaArea {
     pub keyframes: Vec<Destination>,
     /// `Element::draw_ops`와 같다.
     pub draw_ops: Vec<i32>,
+    /// `Element::draw_table`과 같다.
+    pub draw_table: Option<crate::element::DrawTable>,
     /// `Element::offset_ids`와 같다.
     pub offset_ids: Vec<i32>,
 }

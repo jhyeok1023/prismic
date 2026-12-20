@@ -22,6 +22,7 @@ mod preview;
 mod result;
 mod select_skin;
 mod skin_budget;
+mod skin_format;
 mod skin_property;
 mod song_folder;
 mod song_load;
@@ -30,7 +31,8 @@ mod window;
 
 use window::{WindowMode, WindowSettings};
 
-const USAGE: &str = "usage: prismic [--fullscreen] [<chart path> [play skin .lr2skin path]]";
+const USAGE: &str =
+    "usage: prismic [--fullscreen] [<chart path> [play skin .lr2skin/.luaskin path]]";
 const FULLSCREEN_FLAG: &str = "--fullscreen";
 const BYTES_PER_MIB: f64 = 1024.0 * 1024.0;
 /// 한 프레임에 노트와 마디선에 쓰는 최대 스프라이트 수. 노트 하나는 최대 3개(LN 몸통·시작·끝)다.

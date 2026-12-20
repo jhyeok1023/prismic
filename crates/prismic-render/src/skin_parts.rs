@@ -10,7 +10,7 @@ use prismic_skin::{
 };
 
 use crate::layout::{ImageSize, SpriteInstance, SpriteList};
-use crate::skin_draw::{Animated, Motion, Placement, normalized};
+use crate::skin_draw::{Animated, DrawGate, Motion, Placement, normalized};
 use crate::skin_state::SkinClock;
 
 /// 공백에 그림이 없으면 글자 높이의 이 비율만큼 띄운다(beatoraja `SkinTextImage`).
@@ -182,7 +182,11 @@ pub(crate) fn motion_of(track: &Track) -> Option<Motion> {
         .iter()
         .map(|keyframe| normalized(*keyframe))
         .collect();
-    Motion::new(keyframes, &track.draw_ops, &track.offset_ids)
+    Motion::new(
+        keyframes,
+        DrawGate::new(&track.draw_ops, track.draw_table),
+        &track.offset_ids,
+    )
 }
 
 /// 글자를 그리는 데 필요한, 화면과 상관없는 것들.

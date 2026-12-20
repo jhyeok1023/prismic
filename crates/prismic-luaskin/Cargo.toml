@@ -1,0 +1,11 @@
+[package]
+name = "prismic-luaskin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+log = "0.4"
+mlua = { version = "0.12.3", features = ["lua52", "vendored"] }
+prismic-fs = { path = "../prismic-fs" }
+prismic-skin = { path = "../prismic-skin" }
