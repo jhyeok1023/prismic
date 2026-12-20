@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/prismic-audio", "crates/prismic-bga", "crates/prismic-bms", "crates/prismic-config", "crates/prismic-discord", "crates/prismic-fs", "crates/prismic-gpu", "crates/prismic-input", "crates/prismic-judge", "crates/prismic-launcher", "crates/prismic-library", "crates/prismic-log", "crates/prismic-luaskin", "crates/prismic-pipewire", "crates/prismic-pskin", "crates/prismic-record", "crates/prismic-render", "crates/prismic-sdl-native", "crates/prismic-skin", "crates/prismic-text"]
+members = ["crates/prismic-audio", "crates/prismic-bga", "crates/prismic-bms", "crates/prismic-config", "crates/prismic-discord", "crates/prismic-fs", "crates/prismic-gpu", "crates/prismic-input", "crates/prismic-judge", "crates/prismic-launcher", "crates/prismic-library", "crates/prismic-log", "crates/prismic-luaskin", "crates/prismic-pipewire", "crates/prismic-pskin", "crates/prismic-record", "crates/prismic-render", "crates/prismic-sdl-native", "crates/prismic-skin", "crates/prismic-skin-loader", "crates/prismic-text"]
 
 [workspace.package]
 version = "1.2.0"
@@ -25,6 +25,8 @@ prismic-record = { path = "crates/prismic-record" }
 prismic-render = { path = "crates/prismic-render" }
 prismic-luaskin = { path = "crates/prismic-luaskin" }
 prismic-skin = { path = "crates/prismic-skin" }
+prismic-skin-loader = { path = "crates/prismic-skin-loader" }
+prismic-pskin = { path = "crates/prismic-pskin" }
 prismic-text = { path = "crates/prismic-text" }
 sdl3 = { version = "0.23", features = ["use-pkg-config"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

@@ -501,6 +501,7 @@ pub(crate) struct App {
     lane_cover: LaneCover,
     /// 곡 선택 옵션 패널로 바꾸면 다음 곡부터 쓴다.
     play_options: PlayOptions,
+    skin_pipeline: prismic_config::SkinPipeline,
     /// START, SELECT 순서의 옵션 패널 키.
     panel_keys: [Keycode; 2],
     key_bindings: Vec<prismic_input::KeyBinding>,
@@ -565,6 +566,7 @@ impl App {
             green_number: GreenNumber::new(config.play.green_number),
             lane_cover: lane_cover_of(&config.play),
             play_options: PlayOptions::of(&config.play),
+            skin_pipeline: config.experimental.skin_pipeline,
             panel_keys: panel_keys(&config.keys),
             key_bindings: prismic_input::bindings_from_names(config.keys.lane_names()),
             option_panel: OptionPanel::default(),
@@ -601,6 +603,7 @@ impl App {
             key_bindings: prismic_input::bindings_from_names(config.keys.lane_names()),
             // 곡 하나만 바로 읽으므로 미리 읽어 둘 것이 없다.
             image_cache: Arc::default(),
+            skin_pipeline: config.experimental.skin_pipeline,
         });
         let (text, result_screens) = match load_text() {
             Ok(text) => (
@@ -617,6 +620,7 @@ impl App {
             green_number: GreenNumber::new(config.play.green_number),
             lane_cover: lane_cover_of(&config.play),
             play_options: PlayOptions::of(&config.play),
+            skin_pipeline: config.experimental.skin_pipeline,
             panel_keys: panel_keys(&config.keys),
             key_bindings: prismic_input::bindings_from_names(config.keys.lane_names()),
             option_panel: OptionPanel::default(),
@@ -698,6 +702,7 @@ impl App {
             options: self.play_options,
             key_bindings: self.key_bindings.clone(),
             image_cache: self.play_skin_textures.cache(),
+            skin_pipeline: self.skin_pipeline,
         });
         let title = chart.title.clone();
         let song_presence = presence::song(&SongInfo {

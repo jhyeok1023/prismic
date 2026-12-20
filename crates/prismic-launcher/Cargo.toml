@@ -12,6 +12,8 @@ prismic-input = { path = "../prismic-input" }
 prismic-log = { path = "../prismic-log" }
 prismic-luaskin = { path = "../prismic-luaskin" }
 prismic-skin = { path = "../prismic-skin" }
+prismic-skin-loader = { path = "../prismic-skin-loader" }
+prismic-pskin = { path = "../prismic-pskin" }
 rfd = "0.18"
 
 [target.'cfg(target_os = "linux")'.dependencies]

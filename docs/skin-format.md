@@ -106,7 +106,7 @@ option "판정 위치" default="가운데" {
 }
 ```
 
-- 사용자 선택은 `config.toml` `[skin.<화면>] options`에 제목과 라벨로 저장한다(기존과 같다). 없으면 `default`, 그것도 없으면 첫 라벨이다.
+- 사용자 선택은 `config.toml` `[skin.<화면>] options`에 제목과 라벨 인덱스(0부터, `choice` 순서)로 저장한다(기존과 같다). 없거나 범위 밖이면 `default`, 그것도 없으면 첫 라벨이다.
 - 식에서 `option("판정 위치") == "위"`로 쓴다. 로드 때 값이 정해지므로 컴파일 때 상수로 접힌다.
 
 ### 4.2 파일 선택
@@ -465,10 +465,11 @@ DJ LEVEL은 열거형 값으로 준다(9.4절).
 | `score.combo-break` | int | 콤보 끊김 수 | 425 |
 | `score.miss` | int | 미스 카운트 | 76 |
 | `score.to-next-rank` | int | 다음 DJ LEVEL까지 점수 | 154 |
-| `best.ex`·`best.rate`·`best.max-combo`·`best.miss` | | 이전 최고 기록 | 150·170, 183·184, … |
+| `best.ex`·`best.rate`·`best.max-combo`·`best.miss` | | 이전 최고 기록 | 150·170, 183·184, 173, 176 |
 | `best.diff-ex`·`best.diff-max-combo`·`best.diff-miss` | int | 최고 기록과 차이 | 152·172, 175, 178 |
 | `target.ex`·`target.rate` | | 페이스메이커 타깃 | 121·151, 122·123·157·158 |
-| `target.diff-ex`·`target.max-combo`·`target.miss` | int | 타깃 관련 | 153, 173, 176 |
+| `target.diff-ex` | int | 타깃과 차이 | 153 |
+| `target.max-combo`·`target.miss` | int | 타깃의 최대 콤보·미스(옛 경로에 값이 없다) | 없음 |
 | `gauge.value` | float | 게이지(%) | 107·407 |
 | `chart.notes` | int | 노트 수 | 74, 106 |
 | `chart.notes.normal`·`.ln`·`.scratch`·`.scratch-ln` | int | 종류별 노트 수 | 350~353 |

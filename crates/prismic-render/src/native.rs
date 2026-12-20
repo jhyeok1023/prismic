@@ -4,6 +4,7 @@
 //! 프레임 사이 상태(사용자 타이머, 물리)는 `NativeRenderer::new`에서 컴파일된 스킨의 크기대로 잡아 두고
 //! `reset`으로 처음으로 돌린다. `draw`는 할당하지 않는다.
 
+mod legacy;
 mod parts;
 mod place;
 mod play;
@@ -14,10 +15,12 @@ use prismic_pskin::expr::Values;
 use prismic_pskin::model::{CompiledSkin, OffsetId, Part};
 use prismic_pskin::names::{PropId, TimerId};
 
+use crate::bga::BgaState;
 use crate::layout::{ImageSize, NoteProgress, SpriteList};
 use crate::skin_parts::SystemFont;
 use crate::skin_state::GaugeScale;
 
+pub use legacy::LegacyPlaySource;
 use place::Ctx;
 use play::PlayState;
 use timeline::Timeline;
@@ -66,6 +69,8 @@ pub struct NativePlayFrame<'a> {
     pub bar_line_beats: &'a [f64],
     pub bpm_line_beats: &'a [f64],
     pub stop_line_beats: &'a [f64],
+    /// 있으면 BGA 영역에 그린다. `NativeRenderer::draw`와 같은 `now_ns`로 `BgaState::update`를 먼저 불러 둬야 한다.
+    pub bga: Option<&'a BgaState>,
 }
 
 /// 컴파일된 스킨 하나를 그리는 렌더러.
@@ -178,9 +183,11 @@ fn draw_part(
         Part::NowJudge(now) => ctx.draw_now_judge(now, out),
         Part::Gauge(gauge) => ctx.draw_gauge(gauge, state, out),
         Part::Bga(motion) => {
-            state.bga_area_px = ctx
-                .place(motion, Default::default())
-                .map(|placed| placed.rect)
+            let placed = ctx.place(motion, Default::default());
+            state.bga_area_px = placed.as_ref().map(|placed| placed.rect);
+            if let (Some(placed), Some(bga)) = (placed, play.and_then(|play| play.bga)) {
+                bga.draw(placed.rect, placed.color, out);
+            }
         }
         Part::HiddenCover(cover) => ctx.draw_hidden_cover(cover, out),
         // 차트 그래프와 곡 바 목록은 앱이 주는 데이터(판정 기록, 노트 분포, 곡 목록)와 그리기 코드가 아직 없다.

@@ -11,8 +11,12 @@ use prismic_skin::{
 
 use crate::i18n::{Text, tr};
 
-/// LR2 스킨과 beatoraja Lua 스킨. 형식은 확장자로 구분한다.
-const SKIN_EXTENSIONS: [&str; 2] = ["lr2skin", prismic_luaskin::LUA_SKIN_EXTENSION];
+/// LR2 스킨, beatoraja Lua 스킨, 자체 형식 스킨. 형식은 확장자로 구분한다.
+const SKIN_EXTENSIONS: [&str; 3] = [
+    "lr2skin",
+    prismic_luaskin::LUA_SKIN_EXTENSION,
+    prismic_skin_loader::NATIVE_SKIN_EXTENSION,
+];
 /// 링크 순환은 방문 기록으로 막으므로 이 값은 비정상적으로 깊은 폴더에 대한 보조 장치다.
 const MAX_FOLDER_DEPTH: usize = 32;
 
@@ -123,6 +127,9 @@ fn collect_skin_files(
 }
 
 fn read_entry(skins_dir: &Path, path: &Path) -> Option<SkinEntry> {
+    if prismic_skin_loader::is_native_skin(path) {
+        return read_native_entry(skins_dir, path);
+    }
     let header = if prismic_luaskin::is_lua_skin(path) {
         prismic_luaskin::read_skin_header(path).map_err(|error| error.to_string())
     } else {
@@ -155,6 +162,67 @@ fn read_entry(skins_dir: &Path, path: &Path) -> Option<SkinEntry> {
         custom_options: header.custom_options,
         custom_files,
         custom_offsets: header.custom_offsets,
+    })
+}
+
+/// 자체 형식 스킨은 기본 설정으로 컴파일해 옵션·파일·오프셋 선언을 읽는다(이미지는 읽지 않는다).
+fn read_native_entry(skins_dir: &Path, path: &Path) -> Option<SkinEntry> {
+    use prismic_pskin::model::Screen as NativeScreen;
+    let skin = match prismic_skin_loader::compile_native_skin(path, &Default::default()) {
+        Ok(skin) => skin,
+        Err(error) => {
+            log::warn!("{error}");
+            return None;
+        }
+    };
+    let screen = match skin.screen {
+        NativeScreen::Play => Screen::Play,
+        NativeScreen::Select => Screen::Select,
+        NativeScreen::Decide => Screen::Decide,
+        NativeScreen::Result => Screen::Result,
+    };
+    let relative_path = path.strip_prefix(skins_dir).unwrap_or(path).to_path_buf();
+    Some(SkinEntry {
+        theme: prismic_config::theme_of(&relative_path),
+        relative_path,
+        screen,
+        title: skin.title,
+        maker: skin.maker,
+        custom_options: skin
+            .options
+            .into_iter()
+            .map(|option| CustomOption {
+                title: option.title,
+                labels: option.labels,
+                ops: Vec::new(),
+            })
+            .collect(),
+        custom_files: skin
+            .file_options
+            .into_iter()
+            .map(|file| CustomFileEntry {
+                title: file.title,
+                candidates: file.candidates,
+                default_name: file.chosen,
+            })
+            .collect(),
+        custom_offsets: skin
+            .offsets
+            .into_iter()
+            .map(|offset| prismic_skin::CustomOffset {
+                title: offset.title,
+                // 자체 형식은 오프셋을 제목으로만 가리킨다. 런처는 번호를 쓰지 않는다.
+                id: 0,
+                allowed: [
+                    offset.axes.x,
+                    offset.axes.y,
+                    offset.axes.w,
+                    offset.axes.h,
+                    offset.axes.angle,
+                    offset.axes.alpha,
+                ],
+            })
+            .collect(),
     })
 }
 

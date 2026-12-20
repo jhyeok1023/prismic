@@ -407,6 +407,7 @@ fn notes_are_placed_by_beat_and_cut_at_the_judge_line() {
         bar_line_beats: &[0.0, 1.0],
         bpm_line_beats: &[],
         stop_line_beats: &[],
+        bga: None,
     };
     let mut out = SpriteList::with_capacity(64);
     renderer.draw(0, &source, Some(&play), &mut BlockFont, &mut out);
@@ -490,4 +491,86 @@ fn gauge_lights_cells_by_percent_and_colors_below_the_clear_line() {
     assert_eq!(cell_of(&sprites[2]), 1);
     assert_eq!(cell_of(&sprites[3]), 3);
     assert_eq!(cell_of(&sprites[8]), 2);
+}
+
+struct NoLegacyValues;
+
+impl crate::PlaySource for NoLegacyValues {
+    fn number(&self, id: i32) -> Option<i32> {
+        (id == 100).then_some(1234)
+    }
+
+    fn text(&self, _id: i32) -> &str {
+        "title"
+    }
+
+    fn rate(&self, _id: i32) -> f32 {
+        0.5
+    }
+}
+
+/// 저장소의 예제 스킨을 옛 경로 상태(`SkinState`)와 번호 대응표를 거쳐 그린다. 시험 기간의 앱 경로와 같다.
+#[test]
+fn example_skin_draws_through_legacy_values() {
+    use crate::skin_state::{RecentJudge, SkinState};
+
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/skin-examples/minimal-play/play.pskin");
+    let skin = load(&path, &Settings::default())
+        .unwrap_or_else(|error| panic!("{error}"))
+        .skin;
+    let sizes = vec![Some(IMAGE_SIZE); skin.images.len() + skin.videos.len()];
+    let mut renderer = NativeRenderer::new(skin, &sizes);
+    renderer.reset();
+    let scale = GaugeScale {
+        clear_percent: 80.0,
+        max_percent: 100.0,
+    };
+    let mut state = SkinState::new(-1000 * NS_PER_MS, 10_000 * NS_PER_MS, 50.0, scale, vec![]);
+    state.on_key(1, true, 0);
+    state.on_judge(
+        1,
+        RecentJudge {
+            kind: 0,
+            combo: 12,
+            offset_ns: 0,
+        },
+        0,
+    );
+    let system_ops = prismic_skin::SystemOps::default();
+    let notes = [Note {
+        lane: Lane::Key1,
+        time_ns: 500 * NS_PER_MS,
+        beat: 1.0,
+        kind: NoteKind::Normal,
+        keysound: None,
+    }];
+    let progress = [NoteProgress::Pending];
+    let mut out = SpriteList::with_capacity(4096);
+    for now_ms in [0, 16, 33, 50, 100, 400] {
+        let now_ns = now_ms * NS_PER_MS;
+        state.update(now_ns, 0.0);
+        let source = super::LegacyPlaySource {
+            state: &state,
+            values: &NoLegacyValues,
+            system_ops: &system_ops,
+            custom_offsets: &[],
+            now_ns,
+        };
+        let frame = NativePlayFrame {
+            notes: &notes,
+            progress: &progress,
+            current_beat: 0.0,
+            visible_beats: 4.0,
+            bar_line_beats: &[],
+            bpm_line_beats: &[],
+            stop_line_beats: &[],
+            bga: None,
+        };
+        out.clear();
+        renderer.draw(now_ns, &source, Some(&frame), &mut BlockFont, &mut out);
+    }
+    let instances = out.instances();
+    // 배경·레인 판·판정선·노트·게이지·점수·판정 문자·콤보·제목이 모두 나와야 한다.
+    assert!(instances.len() > 60, "{}", instances.len());
 }

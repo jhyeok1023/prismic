@@ -6,7 +6,6 @@ use prismic_bga::{BgaAsset, BgaImage, BgaLoadResult, load_bga};
 use prismic_bms::Chart;
 use prismic_gpu::ImageRgba8;
 use prismic_render::{BgaSource, BgaTexture};
-use prismic_skin::{PlaySkin, SkinObject};
 
 /// 검은 칸을 채울 때 색을 곱해 쓰는 1×1 흰색.
 const BLANK_RGBA: [u8; 4] = [255; 4];
@@ -21,11 +20,7 @@ pub(crate) struct BgaLayout {
 }
 
 /// 스킨에 BGA 영역이 있을 때만 읽는다. 그릴 곳이 없으면 디코딩할 이유가 없다.
-pub(crate) fn load_for_skin(chart: &Chart, skin: Option<&PlaySkin>) -> Option<BgaLoadResult> {
-    let has_area = skin?
-        .objects
-        .iter()
-        .any(|object| matches!(object, SkinObject::Bga(_)));
+pub(crate) fn load_for_skin(chart: &Chart, has_area: bool) -> Option<BgaLoadResult> {
     if !has_area {
         return None;
     }

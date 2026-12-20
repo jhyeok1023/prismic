@@ -9,11 +9,14 @@ use prismic_audio::{
 };
 use prismic_bga::BgaLoadResult;
 use prismic_bms::{Chart, LaneOption, NoteKind, load_chart_file};
-use prismic_config::ScreenSkin;
+use prismic_config::{ScreenSkin, SkinPipeline};
 use prismic_library::Difficulty;
+use prismic_pskin::model::{ImageDef, OffsetDef, Part};
+use prismic_render::OffsetValue;
 use prismic_skin::{
     PlaySkin, PlaySkinLoad, SkinImage, SkinImageCache, SkinObject, SystemImage, SystemOps,
 };
+use prismic_skin_loader::NativeSkin;
 
 use crate::bga_assets;
 use crate::pacemaker::Target;
@@ -52,6 +55,39 @@ pub(crate) struct SongRequest {
     pub key_bindings: Vec<prismic_input::KeyBinding>,
     /// 부팅 때 디코딩한 플레이 스킨 이미지. 여기 있는 이미지는 디코딩하지 않는다.
     pub image_cache: Arc<SkinImageCache>,
+    /// `.pskin`은 `Native`에서만 읽는다(docs/adr/0040-native-skin-format.md).
+    pub skin_pipeline: SkinPipeline,
+}
+
+/// 플레이 스킨. 시험 기간에는 옛 모델과 자체 형식이 함께 있다(docs/adr/0040-native-skin-format.md).
+pub(crate) enum PlaySkinModel {
+    Legacy(Box<PlaySkin>),
+    Native(Box<NativePlaySkin>),
+}
+
+pub(crate) struct NativePlaySkin {
+    pub skin: NativeSkin,
+    /// 로드 때 정해지는 op. 새 렌더러는 옛 경로의 값을 번호 대응표로 읽는다.
+    pub system_ops: SystemOps,
+    /// `skin.skin.offsets` 순서의 사용자 오프셋.
+    pub custom_offsets: Vec<OffsetValue>,
+}
+
+impl PlaySkinModel {
+    fn has_bga_area(&self) -> bool {
+        match self {
+            Self::Legacy(skin) => skin
+                .objects
+                .iter()
+                .any(|object| matches!(object, SkinObject::Bga(_))),
+            Self::Native(native) => native
+                .skin
+                .skin
+                .parts
+                .iter()
+                .any(|part| matches!(part, Part::Bga(_))),
+        }
+    }
 }
 
 /// 노트 스크롤 설정. 플레이 중 START로 바뀌면 다음 곡에도 이어 쓴다.
@@ -93,7 +129,7 @@ impl PlayOptions {
 
 pub(crate) struct LoadedSong {
     pub chart: Chart,
-    pub skin: Option<PlaySkin>,
+    pub skin: Option<PlaySkinModel>,
     pub bank: KeysoundBank,
     pub timeline: Vec<TimelineEvent>,
     pub bga: Option<BgaLoadResult>,
@@ -154,6 +190,7 @@ fn load(request: &SongRequest) -> Result<LoadedSong, String> {
                 &chart,
                 request.options,
                 &request.image_cache,
+                request.skin_pipeline,
             )
             .map_err(|error| format!("{}: {error}", skin_path.display()))?,
         ),
@@ -180,7 +217,10 @@ fn load(request: &SongRequest) -> Result<LoadedSong, String> {
     let autoplay = request.options.autoplay;
     // BGA를 끄면 디코딩도 하지 않는다.
     let bga = if request.options.bga {
-        bga_assets::load_for_skin(&chart, skin.as_ref())
+        bga_assets::load_for_skin(
+            &chart,
+            skin.as_ref().is_some_and(PlaySkinModel::has_bga_area),
+        )
     } else {
         None
     };
@@ -244,20 +284,74 @@ fn load_and_report_skin(
     chart: &Chart,
     options: PlayOptions,
     image_cache: &SkinImageCache,
-) -> Result<PlaySkin, Box<dyn std::error::Error>> {
+    pipeline: SkinPipeline,
+) -> Result<PlaySkinModel, prismic_skin_loader::SkinLoadError> {
     let started = Instant::now();
     let system_ops = play_system_ops(&ChartTraits::of(chart), options);
     let settings = crate::select_skin::skin_settings(skin_settings);
+    if prismic_skin_loader::is_native_skin(skin_path) {
+        if pipeline != SkinPipeline::Native {
+            return Err(
+                "a .pskin skin needs [experimental] skin_pipeline = \"native\" in config.toml"
+                    .into(),
+            );
+        }
+        let mut skin = prismic_skin_loader::load_native_skin(
+            skin_path,
+            &prismic_skin_loader::native_settings(&settings),
+            image_cache,
+        )?;
+        fill_native_system_images(&mut skin, chart);
+        log::info!(
+            "skin: {} ({}x{}, native), {} parts, {} images, {:.2} s",
+            skin.skin.title,
+            skin.skin.width,
+            skin.skin.height,
+            skin.skin.parts.len(),
+            skin.images.len(),
+            started.elapsed().as_secs_f64()
+        );
+        let custom_offsets = skin
+            .skin
+            .offsets
+            .iter()
+            .map(|def| custom_offset(def, skin_settings))
+            .collect();
+        return Ok(PlaySkinModel::Native(Box::new(NativePlaySkin {
+            skin,
+            system_ops,
+            custom_offsets,
+        })));
+    }
     let font_chars = PlayInfo::new(chart, None).skin_text_chars();
     let load = PlaySkinLoad {
         image_cache: Some(image_cache),
         font_chars: Some(&font_chars),
     };
     let mut skin =
-        crate::skin_format::load_play_skin(skin_path, skins_dir, &settings, &system_ops, load)?;
+        prismic_skin_loader::load_play_skin(skin_path, skins_dir, &settings, &system_ops, load)?;
     fill_system_images(&mut skin, chart);
     print_skin_summary(&skin, started.elapsed().as_secs_f64());
-    Ok(skin)
+    Ok(PlaySkinModel::Legacy(Box::new(skin)))
+}
+
+/// LR2 오프셋 알파(0~255)를 비율로 바꾼다(옛 경로 `DstOffset::from_skin`과 같다).
+const OFFSET_ALPHA_MAX: f32 = 255.0;
+
+/// 스킨이 선언하지 않은 축은 0이다(docs/skin-format.md 4.3절).
+fn custom_offset(def: &OffsetDef, skin_settings: &ScreenSkin) -> OffsetValue {
+    let Some(value) = skin_settings.offsets.get(&def.title) else {
+        return OffsetValue::default();
+    };
+    let axis = |allowed: bool, value: i32| if allowed { value as f32 } else { 0.0 };
+    OffsetValue {
+        x_px: axis(def.axes.x, value.x),
+        up_px: axis(def.axes.y, value.y),
+        w_px: axis(def.axes.w, value.w),
+        h_px: axis(def.axes.h, value.h),
+        alpha: axis(def.axes.alpha, value.a) / OFFSET_ALPHA_MAX,
+        angle_deg: axis(def.axes.angle, value.r),
+    }
 }
 
 /// 로드 때 정해지는 op를 고르는 차트의 성질.
@@ -342,25 +436,48 @@ fn play_system_ops(chart: &ChartTraits, options: PlayOptions) -> SystemOps {
 /// 스킨의 스테이지파일·배너 자리에 이 차트의 이미지를 넣는다. 없거나 읽지 못하면 비워 두고 그 오브젝트는 그리지 않는다.
 fn fill_system_images(skin: &mut PlaySkin, chart: &Chart) {
     for slot in skin.system_images.clone() {
-        let path = match slot.kind {
-            SystemImage::StageFile => chart.meta.stage_file.as_deref(),
-            SystemImage::Banner => chart.meta.banner.as_deref(),
-            SystemImage::BackBmp => None,
-        };
-        let Some(path) = path else {
-            continue;
-        };
-        match prismic_bga::load_image_resized(path, system_image_size(slot.kind)) {
-            Ok(image) => {
-                if let Some(target) = skin.images.get_mut(slot.image) {
-                    *target = Some(SkinImage {
-                        width: image.width,
-                        height: image.height,
-                        rgba: image.rgba.into(),
-                    });
-                }
+        if let Some(image) = chart_system_image(slot.kind, chart)
+            && let Some(target) = skin.images.get_mut(slot.image)
+        {
+            *target = Some(image);
+        }
+    }
+}
+
+fn fill_native_system_images(skin: &mut NativeSkin, chart: &Chart) {
+    for (index, def) in skin.skin.images.iter().enumerate() {
+        let kind = match def {
+            ImageDef::System(prismic_pskin::model::SystemImage::StageFile) => {
+                SystemImage::StageFile
             }
-            Err(error) => log::info!("{}: {error}", path.display()),
+            ImageDef::System(prismic_pskin::model::SystemImage::Banner) => SystemImage::Banner,
+            ImageDef::System(prismic_pskin::model::SystemImage::BackBmp) => SystemImage::BackBmp,
+            ImageDef::File(_) => continue,
+        };
+        if let Some(image) = chart_system_image(kind, chart)
+            && let Some(target) = skin.images.get_mut(index)
+        {
+            *target = Some(image);
+        }
+    }
+}
+
+fn chart_system_image(kind: SystemImage, chart: &Chart) -> Option<SkinImage> {
+    let path = match kind {
+        SystemImage::StageFile => chart.meta.stage_file.as_deref(),
+        SystemImage::Banner => chart.meta.banner.as_deref(),
+        // `#BACKBMP`는 읽지 않는다.
+        SystemImage::BackBmp => None,
+    }?;
+    match prismic_bga::load_image_resized(path, system_image_size(kind)) {
+        Ok(image) => Some(SkinImage {
+            width: image.width,
+            height: image.height,
+            rgba: image.rgba.into(),
+        }),
+        Err(error) => {
+            log::info!("{}: {error}", path.display());
+            None
         }
     }
 }

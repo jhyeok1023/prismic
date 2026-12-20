@@ -8,15 +8,15 @@ use crate::expr::{self, Op, Scope, Slot};
 use crate::model::*;
 use crate::names::{self, PropId, TimerId, Ty};
 use crate::spring::Spring;
-use crate::tree::{Diagnostic, Loc, Node, Prop, Value};
+use crate::tree::{Diagnostic, Loc, Node, Prop, SourceFiles, Value};
 
 mod screen;
 
 /// 사용자 설정(`config.toml` `[skin.<화면>]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
-    /// 옵션 제목 → 라벨.
-    pub options: BTreeMap<String, String>,
+    /// 옵션 제목 → 라벨 인덱스(`config.toml` `[skin.<화면>] options`와 같다).
+    pub options: BTreeMap<String, usize>,
     /// 파일 선택 제목 → 확장자를 뺀 파일 이름.
     pub files: BTreeMap<String, String>,
 }
@@ -26,6 +26,8 @@ pub struct Settings {
 pub struct Compiled {
     pub skin: CompiledSkin,
     pub warnings: Vec<Diagnostic>,
+    /// 경고의 `Loc::file`이 가리키는 파일. `load`가 채운다.
+    pub files: SourceFiles,
 }
 
 /// 스킨 문서를 컴파일한다. `nodes`는 `expand::expand`를 거친 노드다. 경로는 `skin_dir` 기준이고 그 밖으로 나갈 수 없다.
@@ -44,6 +46,7 @@ pub fn compile(
         Ok(Compiled {
             skin: compiler.skin,
             warnings: compiler.warnings,
+            files: SourceFiles::default(),
         })
     } else {
         Err(compiler.errors)
@@ -687,16 +690,16 @@ impl<'a> Compiler<'a> {
             None => 0,
         };
         let chosen = match self.settings.options.get(&title) {
-            Some(label) => match labels.iter().position(|candidate| candidate == label) {
-                Some(index) => index,
-                None => {
-                    self.warnings.push(Diagnostic::new(
-                        node.loc,
-                        format!("setting '{label}' for option '{title}' is not a choice; using the default"),
-                    ));
-                    default_index
-                }
-            },
+            Some(&index) if index < labels.len() => index,
+            Some(index) => {
+                self.warnings.push(Diagnostic::new(
+                    node.loc,
+                    format!(
+                        "setting {index} for option '{title}' is out of range; using the default"
+                    ),
+                ));
+                default_index
+            }
             None => default_index,
         };
         if self.chosen_labels.contains_key(&title) {

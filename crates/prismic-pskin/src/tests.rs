@@ -199,7 +199,7 @@ fn compiles_the_sample_skin() {
 fn settings_choose_options_and_files() {
     let temp = sample_skin();
     let mut settings = Settings::default();
-    settings.options.insert("판정 위치".into(), "위".into());
+    settings.options.insert("판정 위치".into(), 1);
     settings.files.insert("배경".into(), "day".into());
     let compiled = load(&temp.path("play.pskin"), &settings).unwrap();
     assert_eq!(compiled.skin.parts.len(), 12);
@@ -208,9 +208,7 @@ fn settings_choose_options_and_files() {
         ImageDef::File(temp.path("img/bg/day.png"))
     );
 
-    settings
-        .options
-        .insert("판정 위치".into(), "없는 라벨".into());
+    settings.options.insert("판정 위치".into(), 9);
     let compiled = load(&temp.path("play.pskin"), &settings).unwrap();
     assert_eq!(compiled.warnings.len(), 1);
     assert_eq!(compiled.skin.parts.len(), 11);

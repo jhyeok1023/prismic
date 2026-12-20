@@ -21,7 +21,7 @@ use prismic_skin::{
     SelectSkin, SkinImage, SkinOffset, SkinResolution, SkinSettings, SystemImage, SystemOps,
 };
 
-use crate::skin_format::{SkinLoadError, load_decide_skin, load_result_skin, load_select_skin};
+use prismic_skin_loader::{SkinLoadError, load_decide_skin, load_result_skin, load_select_skin};
 use prismic_text::TextRenderer;
 
 use crate::pacemaker::Target;

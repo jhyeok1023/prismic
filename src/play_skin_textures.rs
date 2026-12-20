@@ -118,7 +118,7 @@ impl PlaySkinTextures {
 fn preload(source: &PlaySkinSource) -> SkinImageCache {
     let settings = crate::select_skin::skin_settings(&source.skin_settings);
     let no_font_chars = std::collections::BTreeSet::new();
-    match crate::skin_format::preload_play_skin_images(
+    match prismic_skin_loader::preload_play_skin_images(
         &source.skin_path,
         &source.skins_dir,
         &settings,

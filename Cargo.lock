@@ -2994,10 +2994,12 @@ dependencies = [
  "prismic-log",
  "prismic-luaskin",
  "prismic-pipewire",
+ "prismic-pskin",
  "prismic-record",
  "prismic-render",
  "prismic-sdl-native",
  "prismic-skin",
+ "prismic-skin-loader",
  "prismic-text",
  "rtrb",
  "sdl3",
@@ -3099,7 +3101,9 @@ dependencies = [
  "prismic-log",
  "prismic-luaskin",
  "prismic-pipewire",
+ "prismic-pskin",
  "prismic-skin",
+ "prismic-skin-loader",
  "rfd",
 ]
 
@@ -3185,6 +3189,17 @@ dependencies = [
  "log",
  "miniz_oxide 0.9.1",
  "prismic-fs",
+ "prismic-pskin",
+]
+
+[[package]]
+name = "prismic-skin-loader"
+version = "1.2.0"
+dependencies = [
+ "log",
+ "prismic-luaskin",
+ "prismic-pskin",
+ "prismic-skin",
 ]
 
 [[package]]

@@ -10,6 +10,7 @@ mod lr2font;
 pub mod ops;
 mod path;
 mod play;
+pub mod pskin_map;
 mod select;
 mod text;
 

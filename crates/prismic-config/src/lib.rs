@@ -52,6 +52,27 @@ pub struct Config {
     pub keys: KeysConfig,
     pub discord: DiscordConfig,
     pub launcher: LauncherConfig,
+    pub experimental: ExperimentalConfig,
+}
+
+/// 안정되면 지울 시험 기능 스위치(docs/adr/0040-native-skin-format.md).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExperimentalConfig {
+    pub skin_pipeline: SkinPipeline,
+}
+
+/// 스킨을 읽고 그리는 경로. `Native`에서만 `.pskin`을 읽는다.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SkinPipeline {
+    #[default]
+    Legacy,
+    Native,
+}
+
+impl SkinPipeline {
+    pub const ALL: [Self; 2] = [Self::Legacy, Self::Native];
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -665,6 +686,7 @@ mod tests {
         config.play.sudden_white = 250;
         config.play.lift_white = 100;
         config.discord.rich_presence = false;
+        config.experimental.skin_pipeline = SkinPipeline::Native;
 
         let text = toml::to_string_pretty(&config).unwrap();
         assert_eq!(parse(&text).unwrap(), config);
@@ -718,6 +740,38 @@ mod tests {
         assert!(Config::default().discord.rich_presence);
         let config = parse("[discord]\nrich_presence = false\n").unwrap();
         assert!(!config.discord.rich_presence);
+    }
+
+    #[test]
+    fn skin_pipeline_is_legacy_unless_set_and_round_trips_as_lowercase() {
+        assert_eq!(
+            Config::default().experimental.skin_pipeline,
+            SkinPipeline::Legacy
+        );
+        assert_eq!(
+            parse("").unwrap().experimental,
+            ExperimentalConfig::default()
+        );
+        assert_eq!(
+            parse("[experimental]\n")
+                .unwrap()
+                .experimental
+                .skin_pipeline,
+            SkinPipeline::Legacy
+        );
+        for (name, pipeline) in [
+            ("legacy", SkinPipeline::Legacy),
+            ("native", SkinPipeline::Native),
+        ] {
+            let config = parse(&format!("[experimental]\nskin_pipeline = \"{name}\"\n")).unwrap();
+            assert_eq!(config.experimental.skin_pipeline, pipeline);
+            let text = toml::to_string(&config).unwrap();
+            assert!(
+                text.contains(&format!("skin_pipeline = \"{name}\"")),
+                "{text}"
+            );
+        }
+        assert!(parse("[experimental]\nskin_pipeline = \"fast\"\n").is_err());
     }
 
     #[test]

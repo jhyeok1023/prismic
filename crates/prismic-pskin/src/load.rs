@@ -33,7 +33,10 @@ pub fn load(path: &Path, settings: &Settings) -> Result<Compiled, Diagnostics> {
         Ok(expanded) => expanded,
         Err(items) => return Err(fail(files, items)),
     };
-    compile::compile(&expanded, &skin_dir, settings).map_err(|items| fail(files, items))
+    match compile::compile(&expanded, &skin_dir, settings) {
+        Ok(compiled) => Ok(Compiled { files, ..compiled }),
+        Err(items) => Err(fail(files, items)),
+    }
 }
 
 fn read_nodes(path: &Path, file: u32) -> Result<Vec<Node>, Vec<Diagnostic>> {

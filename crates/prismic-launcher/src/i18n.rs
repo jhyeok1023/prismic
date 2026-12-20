@@ -86,6 +86,9 @@ pub(crate) enum Text {
     Autoplay,
     Bga,
     DiscordRichPresence,
+    SkinPipeline,
+    SkinPipelineLegacy,
+    SkinPipelineNative,
     Launched,
     NoExePath,
 }
@@ -341,6 +344,21 @@ pub(crate) fn tr(language: Language, text: Text) -> &'static str {
             "Show the song you are playing on Discord",
             "Discordにプレイ中の曲を表示",
             "在 Discord 上显示正在游玩的曲目",
+        ),
+        SkinPipeline => pick(
+            l,
+            "스킨 파이프라인(실험)",
+            "Skin pipeline (experimental)",
+            "スキンパイプライン（実験）",
+            "皮肤管线（实验）",
+        ),
+        SkinPipelineLegacy => pick(l, "기존", "Legacy", "従来", "旧版"),
+        SkinPipelineNative => pick(
+            l,
+            "새 형식(.pskin)",
+            "New format (.pskin)",
+            "新形式（.pskin）",
+            "新格式（.pskin）",
         ),
         Launched => pick(
             l,
@@ -624,7 +642,7 @@ pub(crate) fn launch_failed(language: Language, exe: &Path, error: &str) -> Stri
 mod tests {
     use super::*;
 
-    const ALL_TEXTS: [Text; 58] = {
+    const ALL_TEXTS: [Text; 61] = {
         use Text::*;
         [
             TabSkin,
@@ -683,6 +701,9 @@ mod tests {
             Autoplay,
             Bga,
             DiscordRichPresence,
+            SkinPipeline,
+            SkinPipelineLegacy,
+            SkinPipelineNative,
             Launched,
             NoExePath,
         ]

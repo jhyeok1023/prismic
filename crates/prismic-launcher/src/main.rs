@@ -17,7 +17,7 @@ use iced::{Element, Font, Length, Size, Subscription, Task};
 use prismic_config::{
     Config, GREEN_NUMBER_RANGE, KeysConfig, Language, MAX_FPS_CHOICES, OFFSET_MS_RANGE,
     OffsetValue, PresentModeSetting, QUANTUM_FRAME_CHOICES, Resolution, STANDARD_RESOLUTIONS,
-    ScreenSkin, SkinResolutionChoice, WHITE_NUMBER_RANGE,
+    ScreenSkin, SkinPipeline, SkinResolutionChoice, WHITE_NUMBER_RANGE,
 };
 
 use i18n::{Text, tr};
@@ -165,6 +165,7 @@ enum Message {
     AutoplayToggled(bool),
     BgaToggled(bool),
     DiscordToggled(bool),
+    SkinPipelineSelected(usize),
     KeyCaptureStarted(usize),
     KeyEvent(keyboard::Event),
     KeysReset,
@@ -361,6 +362,11 @@ impl Launcher {
             Message::AutoplayToggled(on) => self.config.play.autoplay = on,
             Message::BgaToggled(on) => self.config.play.bga = on,
             Message::DiscordToggled(on) => self.config.discord.rich_presence = on,
+            Message::SkinPipelineSelected(index) => {
+                if let Some(pipeline) = SkinPipeline::ALL.get(index) {
+                    self.config.experimental.skin_pipeline = *pipeline;
+                }
+            }
             Message::KeyCaptureStarted(slot) => {
                 self.capturing_key = Some(slot);
                 self.status = None;
@@ -1045,11 +1051,41 @@ impl Launcher {
     }
 
     fn etc_view(&self) -> Element<'_, Message> {
-        checkbox(self.config.discord.rich_presence)
-            .font(self.font)
-            .label(tr(self.language(), Text::DiscordRichPresence))
-            .on_toggle(Message::DiscordToggled)
-            .into()
+        let language = self.language();
+        let choices: Vec<LabelChoice> = SkinPipeline::ALL
+            .iter()
+            .enumerate()
+            .map(|(index, pipeline)| LabelChoice {
+                index,
+                label: match pipeline {
+                    SkinPipeline::Legacy => tr(language, Text::SkinPipelineLegacy),
+                    SkinPipeline::Native => tr(language, Text::SkinPipelineNative),
+                }
+                .to_owned(),
+            })
+            .collect();
+        let current = self.config.experimental.skin_pipeline;
+        let selected = SkinPipeline::ALL
+            .iter()
+            .position(|pipeline| *pipeline == current)
+            .and_then(|index| choices.get(index).cloned());
+        column![
+            checkbox(self.config.discord.rich_presence)
+                .font(self.font)
+                .label(tr(language, Text::DiscordRichPresence))
+                .on_toggle(Message::DiscordToggled),
+            labeled(
+                self.font,
+                tr(language, Text::SkinPipeline),
+                pick_list(choices, selected, |choice: LabelChoice| {
+                    Message::SkinPipelineSelected(choice.index)
+                })
+                .font(self.font)
+                .width(Length::Fill),
+            ),
+        ]
+        .spacing(SPACING)
+        .into()
     }
 
     fn play_view(&self) -> Element<'_, Message> {

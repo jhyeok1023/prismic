@@ -10,3 +10,4 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 log = "0.4"
 miniz_oxide = "0.9"
 prismic-fs = { path = "../prismic-fs" }
+prismic-pskin = { path = "../prismic-pskin" }

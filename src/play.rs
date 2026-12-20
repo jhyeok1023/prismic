@@ -31,11 +31,12 @@ mod native {
     };
     use prismic_record::BestRecord;
     use prismic_render::{
-        BgaState, GaugeScale, GreenNumber, LaneCover, NoteProgress, PlayObjects, RecentJudge,
-        ScrollMap, SkinRenderer, SkinState, SpriteList, SystemFont, TIMING_WINDOW_COUNT,
-        lane_beats, step_hi_speed,
+        BgaState, GaugeScale, GreenNumber, LaneCover, LegacyPlaySource, NativePlayFrame,
+        NativeRenderer, NoteProgress, OffsetValue, PlayObjects, RecentJudge, ScrollMap,
+        SkinRenderer, SkinState, SpriteList, SystemFont, TIMING_WINDOW_COUNT, lane_beats,
+        step_hi_speed,
     };
-    use prismic_skin::SkinImage;
+    use prismic_skin::{SkinImage, SystemOps};
     use prismic_text::{ATLAS_SIZE_PX, TextRenderer};
     use sdl3::keyboard::Keycode;
 
@@ -45,7 +46,9 @@ mod native {
     use crate::play_values::{PlayInfo, PlayView};
     use crate::result::{NoteDistribution, NoteJudgment, PlayLog, PlayResult};
     use crate::select_skin::AtlasFont;
-    use crate::song_load::{LoadedSong, PlayOptions, ScrollSettings};
+    use crate::song_load::{
+        LoadedSong, NativePlaySkin, PlayOptions, PlaySkinModel, ScrollSettings,
+    };
     use crate::texture_upload::{TEXTURE_UPLOAD_BYTES_PER_FRAME, UploadQueue};
     use crate::window::Gpu;
 
@@ -187,7 +190,7 @@ mod native {
             } = scroll_settings;
             let LoadedSong {
                 chart,
-                mut skin,
+                skin,
                 bank,
                 timeline,
                 bga,
@@ -204,15 +207,27 @@ mod native {
                 }
                 None => None,
             };
+            let (mut skin, native_skin) = match skin {
+                Some(PlaySkinModel::Legacy(skin)) => (Some(*skin), None),
+                Some(PlaySkinModel::Native(native)) => (None, Some(*native)),
+                None => (None, None),
+            };
             let info = PlayInfo::new(&chart, best)
                 .with_lane_option(options.lane_option)
                 .with_target(options.target);
-            gpu.ensure_sprite_capacity(crate::skin_budget::sprite_capacity(
-                skin.as_ref(),
-                crate::NOTE_SPRITE_CAPACITY,
-                info.chart_sizes(),
-            ))
-            .map_err(|error| error.to_string())?;
+            let sprite_capacity = match &native_skin {
+                Some(native) => crate::skin_budget::native_sprite_capacity(
+                    &native.skin.skin,
+                    crate::NOTE_SPRITE_CAPACITY,
+                ),
+                None => crate::skin_budget::sprite_capacity(
+                    skin.as_ref(),
+                    crate::NOTE_SPRITE_CAPACITY,
+                    info.chart_sizes(),
+                ),
+            };
+            gpu.ensure_sprite_capacity(sprite_capacity)
+                .map_err(|error| error.to_string())?;
 
             let chart = Arc::new(chart);
             let scroll = ScrollMap::new(&chart.timing);
@@ -237,14 +252,16 @@ mod native {
                 renderer.set_timing_windows(timing_windows_ms());
                 renderer
             });
-            let skin_images = skin
-                .as_mut()
-                .map(|skin| std::mem::take(&mut skin.images))
-                .unwrap_or_default();
-            let skin_paths = skin
-                .as_mut()
-                .map(|skin| std::mem::take(&mut skin.image_paths))
-                .unwrap_or_default();
+            let (skin_images, skin_paths) = match (&mut skin, native_skin.as_ref()) {
+                (Some(skin), _) => (
+                    std::mem::take(&mut skin.images),
+                    std::mem::take(&mut skin.image_paths),
+                ),
+                (None, Some(native)) => {
+                    (native.skin.images.clone(), native.skin.image_paths.clone())
+                }
+                (None, None) => (Vec::new(), Vec::new()),
+            };
             let (bga_assets, videos) = match bga {
                 Some(BgaLoadResult { assets, videos, .. }) => (assets, Some(videos)),
                 None => (Vec::new(), None),
@@ -298,14 +315,14 @@ mod native {
                     },
                 );
             }
-            let coordinate_size_px =
-                skin.as_ref()
-                    .map_or(crate::window::UNSKINNED_COORDINATE_SIZE_PX, |skin| {
-                        [
-                            skin.header.resolution.width_px,
-                            skin.header.resolution.height_px,
-                        ]
-                    });
+            let coordinate_size_px = match (&skin, &native_skin) {
+                (Some(skin), _) => [
+                    skin.header.resolution.width_px,
+                    skin.header.resolution.height_px,
+                ],
+                (None, Some(native)) => [native.skin.skin.width, native.skin.skin.height],
+                (None, None) => crate::window::UNSKINNED_COORDINATE_SIZE_PX,
+            };
             let set = gpu
                 .create_texture_set(
                     pending_images.len(),
@@ -337,17 +354,34 @@ mod native {
                 judge_complete: AtomicBool::new(keyboard.is_none()),
                 dropped_play_events: AtomicU64::new(0),
             });
-            let start_lead_ns = skin.as_ref().map_or(START_LEAD_NS, |skin| {
-                START_LEAD_NS.max(i64::from(skin.scene_times.play_start_ms) * NANOS_PER_MILLI)
+            let scene_times = match (&skin, &native_skin) {
+                (Some(skin), _) => Some(SceneTimesMs {
+                    play_start: skin.scene_times.play_start_ms,
+                    finish_margin: skin.scene_times.finish_margin_ms,
+                    fade_out: skin.scene_times.fade_out_ms,
+                    close: skin.scene_times.close_ms,
+                }),
+                (None, Some(native)) => {
+                    let scene = &native.skin.skin.scene;
+                    Some(SceneTimesMs {
+                        play_start: scene.play_start_ms,
+                        finish_margin: scene.finish_margin_ms,
+                        fade_out: scene.fade_out_ms,
+                        close: scene.close_ms,
+                    })
+                }
+                (None, None) => None,
+            };
+            let start_lead_ns = scene_times.map_or(START_LEAD_NS, |times| {
+                START_LEAD_NS.max(i64::from(times.play_start) * NANOS_PER_MILLI)
             });
             let last_note_end_ns = info.song_length_ns();
             let (finish_margin_ms, fade_out_ms, close_ms) =
-                skin.as_ref().map_or((0, 0, 0), |skin| {
-                    let times = &skin.scene_times;
+                scene_times.map_or((0, 0, 0), |times| {
                     (
-                        i64::from(times.finish_margin_ms.max(0)),
-                        i64::from(times.fade_out_ms.max(0)),
-                        i64::from(times.close_ms.max(0)),
+                        i64::from(times.finish_margin.max(0)),
+                        i64::from(times.fade_out.max(0)),
+                        i64::from(times.close.max(0)),
                     )
                 });
             let bar_line_beats: Vec<f64> = chart
@@ -355,6 +389,15 @@ mod native {
                 .iter()
                 .map(|&time_ns| scroll.beat_at(time_ns))
                 .collect();
+            let native = native_skin.map(|native| {
+                NativePlay::new(
+                    native,
+                    lane_beats(green_number, chart.meta.initial_bpm, lane_cover),
+                    bar_line_beats.clone(),
+                    bpm_line_beats(&chart),
+                    stop_line_beats(&chart, &scroll),
+                )
+            });
             let (start_sender, start_receiver) = mpsc::channel();
             let mut skin_state = SkinState::new(
                 -start_lead_ns,
@@ -374,6 +417,7 @@ mod native {
                 distribution: NoteDistribution::new(&chart, &log, last_note_end_ns),
                 log,
                 skin: renderer,
+                native,
                 skin_state,
                 chart,
                 scroll,
@@ -1110,11 +1154,65 @@ mod native {
         chart_ns
     }
 
+    /// 스킨 장면 시간(ms). 옛 모델과 자체 형식에서 같은 값만 모은다.
+    #[derive(Debug, Clone, Copy)]
+    struct SceneTimesMs {
+        play_start: i32,
+        finish_margin: i32,
+        fade_out: i32,
+        close: i32,
+    }
+
+    /// 자체 형식 스킨을 그리는 데 필요한 것(docs/adr/0040-native-skin-format.md).
+    struct NativePlay {
+        renderer: NativeRenderer,
+        system_ops: SystemOps,
+        custom_offsets: Vec<OffsetValue>,
+        visible_beats: f64,
+        bar_line_beats: Vec<f64>,
+        bpm_line_beats: Vec<f64>,
+        stop_line_beats: Vec<f64>,
+    }
+
+    impl NativePlay {
+        fn new(
+            native: NativePlaySkin,
+            visible_beats: f64,
+            bar_line_beats: Vec<f64>,
+            bpm_line_beats: Vec<f64>,
+            stop_line_beats: Vec<f64>,
+        ) -> Self {
+            let NativePlaySkin {
+                skin,
+                system_ops,
+                custom_offsets,
+            } = native;
+            let sizes: Vec<_> = skin
+                .images
+                .iter()
+                .map(|image| image.as_ref().map(|image| [image.width, image.height]))
+                .collect();
+            let mut renderer = NativeRenderer::new(skin.skin, &sizes);
+            renderer.reset();
+            Self {
+                renderer,
+                system_ops,
+                custom_offsets,
+                visible_beats,
+                bar_line_beats,
+                bpm_line_beats,
+                stop_line_beats,
+            }
+        }
+    }
+
     struct PlayScene {
         control: MixerControl,
         chart: Arc<Chart>,
         scroll: ScrollMap,
         skin: Option<SkinRenderer>,
+        /// 자체 형식 스킨. `skin`과 함께 있지 않다.
+        native: Option<NativePlay>,
         skin_state: SkinState,
         /// 플레이를 시작한 뒤 차트 시각 0까지의 시간. 스킨 `#PLAYSTART`(READY 연출)보다 짧지 않다.
         start_lead_ns: i64,
@@ -1387,12 +1485,13 @@ mod native {
         fn set_lane_cover(&mut self, lane_cover: LaneCover) {
             self.lane_cover = lane_cover;
             self.skin_state.set_lane_cover(self.start_held, lane_cover);
+            let visible_beats =
+                lane_beats(self.green_number, self.chart.meta.initial_bpm, lane_cover);
             if let Some(skin) = &mut self.skin {
-                skin.set_visible_beats(lane_beats(
-                    self.green_number,
-                    self.chart.meta.initial_bpm,
-                    lane_cover,
-                ));
+                skin.set_visible_beats(visible_beats);
+            }
+            if let Some(native) = &mut self.native {
+                native.visible_beats = visible_beats;
             }
         }
 
@@ -1410,8 +1509,12 @@ mod native {
                 return;
             }
             self.green_number = green_number;
+            let visible_beats = lane_beats(green_number, base_bpm, self.lane_cover);
             if let Some(skin) = &mut self.skin {
-                skin.set_visible_beats(lane_beats(green_number, base_bpm, self.lane_cover));
+                skin.set_visible_beats(visible_beats);
+            }
+            if let Some(native) = &mut self.native {
+                native.visible_beats = visible_beats;
             }
             log::info!(
                 "green number {} (HS {:.2})",
@@ -1517,9 +1620,9 @@ mod native {
             if let Some(bga) = &mut self.bga {
                 bga.update(now_ns, uploader);
             }
-            let Some(skin) = self.skin.as_mut() else {
+            if self.skin.is_none() && self.native.is_none() {
                 return;
-            };
+            }
             let view = PlayView {
                 info: &self.info,
                 score: &self.score,
@@ -1543,12 +1646,39 @@ mod native {
                 }
                 None => &mut NoFont,
             };
+            let bga = self.bga.as_ref().map(|bga| &bga.state);
+            if let Some(native) = &mut self.native {
+                let source = LegacyPlaySource {
+                    state: &self.skin_state,
+                    values: &view,
+                    system_ops: &native.system_ops,
+                    custom_offsets: &native.custom_offsets,
+                    now_ns,
+                };
+                let frame = NativePlayFrame {
+                    notes: &self.chart.notes,
+                    progress: &self.progress,
+                    current_beat,
+                    visible_beats: native.visible_beats,
+                    bar_line_beats: &native.bar_line_beats,
+                    bpm_line_beats: &native.bpm_line_beats,
+                    stop_line_beats: &native.stop_line_beats,
+                    bga,
+                };
+                native
+                    .renderer
+                    .draw(now_ns, &source, Some(&frame), system, sprites);
+                return;
+            }
+            let Some(skin) = self.skin.as_mut() else {
+                return;
+            };
             skin.draw(
                 &self.skin_state,
                 PlayObjects {
                     notes: &self.chart.notes,
                     progress: &self.progress,
-                    bga: self.bga.as_ref().map(|bga| &bga.state),
+                    bga,
                     values: &view,
                 },
                 system,
