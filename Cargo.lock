@@ -3162,6 +3162,7 @@ version = "1.2.0"
 dependencies = [
  "log",
  "prismic-bms",
+ "prismic-pskin",
  "prismic-skin",
 ]
 

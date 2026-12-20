@@ -6,5 +6,6 @@ license.workspace = true
 
 [dependencies]
 prismic-bms = { path = "../prismic-bms" }
+prismic-pskin = { path = "../prismic-pskin" }
 prismic-skin = { path = "../prismic-skin" }
 log = "0.4"

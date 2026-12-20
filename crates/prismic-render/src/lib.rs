@@ -2,6 +2,7 @@
 
 mod bga;
 mod layout;
+mod native;
 mod result_graph;
 mod scroll;
 mod select_draw;
@@ -11,6 +12,7 @@ mod skin_state;
 
 pub use bga::{BgaSource, BgaState, BgaTexture};
 pub use layout::{DrawBatch, NoteLayout, NoteProgress, SpriteBlend, SpriteInstance, SpriteList};
+pub use native::{NativePlayFrame, NativeRenderer, NativeSource, OffsetValue};
 pub use result_graph::{
     BpmGraph, GaugeHistory, NOTE_CHART_CATEGORY_COUNT, NoteColumn, TIMING_WINDOW_COUNT,
     bpm_chart_sprite_budget, note_chart_sprite_budget, timing_chart_sprite_budget,

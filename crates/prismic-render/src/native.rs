@@ -1,0 +1,196 @@
+//! 자체 스킨 형식(`.pskin`)의 렌더러 경로(docs/adr/0040-native-skin-format.md). `prismic_pskin::CompiledSkin`을
+//! 읽어 옛 경로(`SkinRenderer`)와 같은 `SpriteList`를 만든다. 시험 기간에는 두 경로가 함께 있다.
+//!
+//! 프레임 사이 상태(사용자 타이머, 물리)는 `NativeRenderer::new`에서 컴파일된 스킨의 크기대로 잡아 두고
+//! `reset`으로 처음으로 돌린다. `draw`는 할당하지 않는다.
+
+mod parts;
+mod place;
+mod play;
+mod timeline;
+
+use prismic_bms::Note;
+use prismic_pskin::expr::Values;
+use prismic_pskin::model::{CompiledSkin, OffsetId, Part};
+use prismic_pskin::names::{PropId, TimerId};
+
+use crate::layout::{ImageSize, NoteProgress, SpriteList};
+use crate::skin_parts::SystemFont;
+use crate::skin_state::GaugeScale;
+
+use place::Ctx;
+use play::PlayState;
+use timeline::Timeline;
+
+/// 오프셋 하나의 값(docs/skin-format.md 7.4절). 모두 px 또는 도이고 `up_px`는 위쪽이 양수다.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct OffsetValue {
+    pub x_px: f32,
+    pub up_px: f32,
+    pub w_px: f32,
+    pub h_px: f32,
+    pub alpha: f32,
+    pub angle_deg: f32,
+}
+
+/// 화면이 스킨에 보여 줄 값. 식이 읽는 값(`Values`)에 더해 시간·오프셋·글자를 준다.
+pub trait NativeSource: Values {
+    /// 게임 타이머(`names::TIMERS`)가 켜진 뒤 지난 시간(ms). 꺼져 있으면 `None`.
+    /// 사용자 타이머(`my.*`)는 렌더러가 돌리므로 묻지 않는다.
+    fn timer_elapsed_ms(&self, id: TimerId) -> Option<f32>;
+
+    /// 오프셋의 지금 값. `OffsetId`는 `names::SYSTEM_OFFSETS`, 그다음 `CompiledSkin::offsets` 순서다.
+    fn offset(&self, _id: OffsetId) -> OffsetValue {
+        OffsetValue::default()
+    }
+
+    /// 문자열 값. 모르면 빈 문자열(그리지 않는다).
+    fn text(&self, _id: PropId) -> &str {
+        ""
+    }
+
+    /// 그루브 게이지를 칸으로 나눌 기준(%).
+    fn gauge_scale(&self) -> GaugeScale;
+}
+
+/// 플레이 화면에서 노트·마디선을 그릴 때 필요한, 스킨 밖에서 바뀌는 상태.
+/// `notes`·`progress`는 `NoteLayout::layout`과 같은 약속을 따른다.
+#[derive(Clone, Copy)]
+pub struct NativePlayFrame<'a> {
+    pub notes: &'a [Note],
+    pub progress: &'a [NoteProgress],
+    pub current_beat: f64,
+    /// 레인 전체 길이에 해당하는 beat 수(`lane_beats`). 양수여야 한다.
+    pub visible_beats: f64,
+    /// 오름차순 beat.
+    pub bar_line_beats: &'a [f64],
+    pub bpm_line_beats: &'a [f64],
+    pub stop_line_beats: &'a [f64],
+}
+
+/// 컴파일된 스킨 하나를 그리는 렌더러.
+#[derive(Debug)]
+pub struct NativeRenderer {
+    skin: CompiledSkin,
+    /// 이미지, 그다음 동영상 순서(`Media::Video(i)`는 `images.len() + i`번). 모르는 크기는 `None`이다.
+    sizes: Vec<ImageSize>,
+    timeline: Timeline,
+    play: PlayState,
+}
+
+impl NativeRenderer {
+    /// `image_sizes`는 `skin.images`, 그다음 `skin.videos` 순서의 픽셀 크기다. 모자라면 그 그림은 그리지 않는다.
+    /// 스프라이트 번호(`SpriteList::push`의 `image`)도 같은 순서다.
+    pub fn new(skin: CompiledSkin, image_sizes: &[ImageSize]) -> Self {
+        let total = skin.images.len() + skin.videos.len();
+        let mut sizes = vec![None; total];
+        for (slot, size) in sizes.iter_mut().zip(image_sizes) {
+            *slot = *size;
+        }
+        let timeline = Timeline::new(&skin);
+        Self {
+            skin,
+            sizes,
+            timeline,
+            play: PlayState::new(),
+        }
+    }
+
+    pub fn skin(&self) -> &CompiledSkin {
+        &self.skin
+    }
+
+    /// 장면이 시작될 때 부른다. 물리·사용자 타이머·노트 진행 위치를 처음으로 돌린다.
+    pub fn reset(&mut self) {
+        self.timeline.reset();
+        self.play.reset();
+    }
+
+    /// 마지막 `draw`에서 BGA 영역이 그려질 사각형 `[x, y, w, h]`(스킨 px). 그려지지 않았으면 `None`.
+    /// 영역 안의 그림은 앱이 `BgaState`로 그린다.
+    pub fn bga_area_px(&self) -> Option<[f32; 4]> {
+        self.play.bga_area_px
+    }
+
+    /// `now_ns`는 장면 시각(단조 증가)이다. 사용자 타이머와 물리를 이 시각까지 진행한 뒤 부품을 문서 순서로 그린다.
+    /// `play`가 없으면 노트·마디선은 그리지 않는다.
+    pub fn draw(
+        &mut self,
+        now_ns: i64,
+        source: &dyn NativeSource,
+        play: Option<&NativePlayFrame<'_>>,
+        system: &mut dyn SystemFont,
+        out: &mut SpriteList,
+    ) {
+        self.timeline.advance(&self.skin, now_ns, source);
+        self.play.bga_area_px = None;
+        let ctx = Ctx::new(&self.skin, &self.sizes, &self.timeline, source);
+        for part in &self.skin.parts {
+            draw_part(&ctx, part, play, &mut self.play, system, out);
+        }
+    }
+}
+
+fn draw_part(
+    ctx: &Ctx<'_>,
+    part: &Part,
+    play: Option<&NativePlayFrame<'_>>,
+    state: &mut PlayState,
+    system: &mut dyn SystemFont,
+    out: &mut SpriteList,
+) {
+    match part {
+        Part::Sprite { motion, source } => ctx.draw_sprite(motion, source, Default::default(), out),
+        Part::Number(number) => ctx.draw_number(number, out),
+        Part::Text(text) => ctx.draw_text(text, system, out),
+        Part::Bar {
+            motion,
+            source,
+            value,
+            direction,
+        } => ctx.draw_bar(motion, source, *value, *direction, out),
+        Part::Slider {
+            motion,
+            source,
+            value,
+            direction,
+            range,
+        } => ctx.draw_slider(motion, source, *value, *direction, *range, out),
+        Part::ImageIndex {
+            motion,
+            source,
+            value,
+            cells_per_value,
+        } => ctx.draw_image_index(motion, source, *value, *cells_per_value, out),
+        Part::ImageSet {
+            motion,
+            sources,
+            value,
+        } => ctx.draw_image_set(motion, *sources, *value, out),
+        Part::JudgeLine(sprite) => {
+            ctx.draw_sprite(&sprite.motion, &sprite.source, Default::default(), out)
+        }
+        Part::Notes(notes) => {
+            if let Some(play) = play {
+                ctx.draw_notes(notes, play, state, out);
+            }
+        }
+        Part::NowJudge(now) => ctx.draw_now_judge(now, out),
+        Part::Gauge(gauge) => ctx.draw_gauge(gauge, state, out),
+        Part::Bga(motion) => {
+            state.bga_area_px = ctx
+                .place(motion, Default::default())
+                .map(|placed| placed.rect)
+        }
+        Part::HiddenCover(cover) => ctx.draw_hidden_cover(cover, out),
+        // 차트 그래프와 곡 바 목록은 앱이 주는 데이터(판정 기록, 노트 분포, 곡 목록)와 그리기 코드가 아직 없다.
+        Part::TimingChart(_)
+        | Part::GaugeChart(_)
+        | Part::NoteChart(_)
+        | Part::BpmChart(_)
+        | Part::BarList(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests;

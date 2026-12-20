@@ -101,6 +101,11 @@ impl SpriteList {
         &self.instances
     }
 
+    /// `start`번째부터 지금까지 넣은 인스턴스. 시스템 폰트가 직접 넣은 글자 스프라이트에 변형을 거는 데 쓴다.
+    pub(crate) fn instances_since_mut(&mut self, start: usize) -> &mut [SpriteInstance] {
+        self.instances.get_mut(start..).unwrap_or(&mut [])
+    }
+
     pub fn batches(&self) -> &[DrawBatch] {
         &self.batches
     }

@@ -1,0 +1,493 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use prismic_bms::{Lane, Note, NoteKind};
+use prismic_pskin::expr::{Slot, Values};
+use prismic_pskin::names::{PropId, TimerId, prop, timer};
+use prismic_pskin::{Settings, load};
+
+use super::{NativePlayFrame, NativeRenderer, NativeSource};
+use crate::layout::{NoteProgress, SpriteBlend, SpriteInstance, SpriteList};
+use crate::skin_parts::SystemFont;
+use crate::skin_state::GaugeScale;
+
+const IMAGE_SIZE: [u32; 2] = [100, 100];
+const NS_PER_MS: i64 = 1_000_000;
+
+struct TempSkin {
+    dir: PathBuf,
+}
+
+impl TempSkin {
+    fn new(pskin: &str) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "prismic-render-native-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(dir.join("img")).unwrap();
+        std::fs::write(dir.join("img/frame.png"), "").unwrap();
+        std::fs::write(dir.join("play.pskin"), pskin).unwrap();
+        Self { dir }
+    }
+}
+
+impl Drop for TempSkin {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn renderer(pskin: &str) -> NativeRenderer {
+    let temp = TempSkin::new(pskin);
+    let compiled = load(&temp.dir.join("play.pskin"), &Settings::default())
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(compiled.skin.validate());
+    NativeRenderer::new(compiled.skin, &[Some(IMAGE_SIZE)])
+}
+
+#[derive(Default)]
+struct Source {
+    judge_elapsed_ms: Option<f32>,
+    combo: i32,
+    judge_last: Option<u8>,
+    gauge: f32,
+}
+
+impl Values for Source {
+    fn value(&self, id: PropId) -> Slot {
+        match id {
+            prop::SCORE_COMBO => Slot::Int(self.combo),
+            prop::JUDGE_LAST => self.judge_last.map_or(Slot::None, Slot::Enum),
+            prop::GAUGE_VALUE => Slot::Float(self.gauge),
+            _ => Slot::None,
+        }
+    }
+
+    fn timer_on(&self, id: TimerId) -> bool {
+        self.timer_elapsed_ms(id).is_some()
+    }
+}
+
+impl NativeSource for Source {
+    fn timer_elapsed_ms(&self, id: TimerId) -> Option<f32> {
+        match id {
+            timer::JUDGE => self.judge_elapsed_ms,
+            timer::SCENE => Some(0.0),
+            _ => None,
+        }
+    }
+
+    fn gauge_scale(&self) -> GaugeScale {
+        GaugeScale {
+            clear_percent: 80.0,
+            max_percent: 100.0,
+        }
+    }
+}
+
+/// 글자 폭 10px의 가짜 시스템 폰트. 글자마다 사각형 하나를 낸다.
+struct BlockFont;
+
+impl SystemFont for BlockFont {
+    fn advance_px(&mut self, _ch: char, _px_size: u16) -> f32 {
+        10.0
+    }
+
+    fn draw_char(
+        &mut self,
+        _ch: char,
+        top_left_px: [f32; 2],
+        px_size: u16,
+        x_scale: f32,
+        color: [f32; 4],
+        out: &mut SpriteList,
+    ) {
+        let rect = [
+            top_left_px[0],
+            top_left_px[1],
+            10.0 * x_scale,
+            f32::from(px_size),
+        ];
+        out.push(
+            0,
+            SpriteBlend::Alpha,
+            SpriteInstance {
+                color,
+                ..SpriteInstance::plain(rect, [0.0, 0.0, 1.0, 1.0])
+            },
+        );
+    }
+}
+
+fn draw(renderer: &mut NativeRenderer, now_ms: i64, source: &Source) -> Vec<SpriteInstance> {
+    let mut out = SpriteList::with_capacity(256);
+    renderer.draw(now_ms * NS_PER_MS, source, None, &mut BlockFont, &mut out);
+    out.instances().to_vec()
+}
+
+fn assert_close(actual: f32, expected: f32, tolerance: f32) {
+    assert!(
+        (actual - expected).abs() <= tolerance,
+        "{actual} != {expected} (±{tolerance})"
+    );
+}
+
+const KEYFRAME_SKIN: &str = r##"
+pskin version=1 screen="play" width=1920 height=1080
+image "frame" path="img/frame.png"
+draw {
+    sprite x=0 y=0 w=100 h=50 { src image="frame" }
+    sprite timer="judge" after-end="hide" {
+        src image="frame"
+        key at-ms=0 x=100 y=100 w=100 h=100 alpha=1.0
+        key at-ms=200 x=300 alpha=0.0
+    }
+}
+"##;
+
+#[test]
+fn keyframes_interpolate_and_hide_after_the_end() {
+    let mut renderer = renderer(KEYFRAME_SKIN);
+    let mut source = Source::default();
+
+    let sprites = draw(&mut renderer, 0, &source);
+    assert_eq!(sprites.len(), 1, "judge timer is off");
+    assert_eq!(sprites[0].dst_px, [0.0, 0.0, 100.0, 50.0]);
+    assert_eq!(sprites[0].uv, [0.0, 0.0, 1.0, 1.0]);
+
+    for (judge_ms, expected_x, expected_alpha) in
+        [(0.0, 100.0, 1.0), (100.0, 200.0, 0.5), (200.0, 300.0, 0.0)]
+    {
+        source.judge_elapsed_ms = Some(judge_ms);
+        let sprites = draw(&mut renderer, 1000, &source);
+        if expected_alpha > 0.0 {
+            assert_eq!(sprites.len(), 2, "at {judge_ms}ms");
+            assert_close(sprites[1].dst_px[0], expected_x, 1e-3);
+            assert_close(sprites[1].color[3], expected_alpha, 1e-3);
+        } else {
+            assert_eq!(sprites.len(), 1, "zero alpha is not pushed");
+        }
+    }
+
+    source.judge_elapsed_ms = Some(201.0);
+    assert_eq!(
+        draw(&mut renderer, 1000, &source).len(),
+        1,
+        "hidden after the last key"
+    );
+}
+
+const NUMBER_SKIN: &str = r##"
+pskin version=1 screen="play" width=1920 height=1080
+image "frame" path="img/frame.png"
+atlas "digits" image="frame" cols=10 rows=1
+draw {
+    number value="score.combo" digits=3 align="right" pad="blank" x=500 y=10 w=10 h=20 { src atlas="digits" }
+    text literal="AB" x=100 y=200 w=1000 h=20
+    text literal="ABCD" align="right" x=500 y=300 w=20 h=20
+}
+"##;
+
+#[test]
+fn number_and_text_layout() {
+    let mut renderer = renderer(NUMBER_SKIN);
+    let source = Source {
+        combo: 42,
+        ..Source::default()
+    };
+    let sprites = draw(&mut renderer, 0, &source);
+    assert_eq!(sprites.len(), 2 + 2 + 4);
+    assert_eq!(sprites[0].dst_px, [510.0, 10.0, 10.0, 20.0]);
+    assert_close(sprites[0].uv[0], 0.4, 1e-6);
+    assert_eq!(sprites[1].dst_px, [520.0, 10.0, 10.0, 20.0]);
+    assert_close(sprites[1].uv[0], 0.2, 1e-6);
+    assert_eq!(sprites[2].dst_px[..2], [100.0, 200.0]);
+    assert_eq!(sprites[3].dst_px[0], 110.0);
+    // 폭 20px에 40px가 들어가므로 절반으로 줄이고 오른쪽 끝(500)에 맞춘다.
+    assert_close(sprites[4].dst_px[0], 480.0, 1e-3);
+    assert_close(sprites[4].dst_px[2], 5.0, 1e-3);
+
+    let zero = draw(&mut renderer, 0, &Source::default());
+    assert_eq!(zero.len(), 1 + 2 + 4, "combo 0 still draws one digit");
+}
+
+const SPRING_SKIN: &str = r##"
+pskin version=1 screen="play" width=1920 height=1080
+image "frame" path="img/frame.png"
+draw {
+    sprite x=0 y=0 w=10 h=10 {
+        src image="frame"
+        spring "move-x" target=100 initial=0 duration-ms=400 bounce=0.3
+    }
+    sprite x=0 y=20 w=10 h=10 {
+        src image="frame"
+        follow "move-y" target=100 initial=0 half-life-ms=100
+    }
+}
+"##;
+
+/// `step_ms`마다 그리면서 100ms 배수 시각의 `move-x`·`move-y` 값을 모은다.
+fn spring_trajectory(step_ms: i64) -> Vec<[f32; 2]> {
+    let mut renderer = renderer(SPRING_SKIN);
+    let source = Source::default();
+    let mut samples = Vec::new();
+    let mut now_ms = 0;
+    while now_ms <= 2000 {
+        let sprites = draw(&mut renderer, now_ms, &source);
+        if now_ms % 100 == 0 {
+            samples.push([sprites[0].dst_px[0], sprites[1].dst_px[1] - 20.0]);
+        }
+        now_ms += step_ms;
+    }
+    samples
+}
+
+#[test]
+fn spring_and_follow_do_not_depend_on_frame_rate() {
+    let coarse = spring_trajectory(25);
+    let medium = spring_trajectory(10);
+    let fine = spring_trajectory(1);
+    assert_eq!(coarse.len(), 21);
+    assert_eq!(coarse[0], [0.0, 0.0]);
+    for ((coarse, medium), fine) in coarse.iter().zip(&medium).zip(&fine) {
+        for axis in 0..2 {
+            assert_close(coarse[axis], fine[axis], 0.02);
+            assert_close(medium[axis], fine[axis], 0.02);
+        }
+    }
+    let overshoot = fine.iter().map(|sample| sample[0]).fold(f32::MIN, f32::max);
+    assert!(
+        overshoot > 100.0,
+        "bounce 0.3 overshoots the target: {overshoot}"
+    );
+    assert_close(fine[20][0], 100.0, 1.0);
+    // 반감기 100ms: 200ms 뒤에는 남은 거리가 4분의 1이다.
+    assert_close(fine[2][1], 75.0, 0.1);
+    assert_close(fine[10][1], 100.0 - 100.0 / 1024.0, 0.1);
+}
+
+#[test]
+fn physics_step_is_clamped_after_a_stall() {
+    let mut renderer = renderer(SPRING_SKIN);
+    let source = Source::default();
+    draw(&mut renderer, 0, &source);
+    let stalled = draw(&mut renderer, 60_000, &source);
+    assert!(
+        stalled[0].dst_px[0] < 100.0,
+        "one stalled frame advances at most 100ms"
+    );
+}
+
+const CUSTOM_TIMER_SKIN: &str = r##"
+pskin version=1 screen="play" width=1920 height=1080
+image "frame" path="img/frame.png"
+timer "my.combo-up" on-change="score.combo"
+draw {
+    sprite timer="my.combo-up" after-end="hide" {
+        src image="frame"
+        key at-ms=0 x=0 y=0 w=10 h=10
+        key at-ms=100 x=100
+    }
+    sprite x=0 y=50 w=10 h=10 {
+        src image="frame"
+        spring "move-x" target=0 duration-ms=400 bounce=0.5 {
+            kick on="my.combo-up" velocity=100
+        }
+    }
+}
+"##;
+
+#[test]
+fn custom_timers_start_on_change_and_reset_with_the_scene() {
+    let mut renderer = renderer(CUSTOM_TIMER_SKIN);
+    let mut source = Source::default();
+
+    let frame = draw(&mut renderer, 0, &source);
+    assert_eq!(frame.len(), 1, "the first frame only records the value");
+    source.combo = 1;
+    let frame = draw(&mut renderer, 16, &source);
+    assert_eq!(frame.len(), 2);
+    assert_close(frame[0].dst_px[0], 0.0, 1e-3);
+    let frame = draw(&mut renderer, 66, &source);
+    assert_close(frame[0].dst_px[0], 50.0, 1e-3);
+    assert!(frame[1].dst_px[0] > 0.0, "kick moves the spring");
+    let frame = draw(&mut renderer, 200, &source);
+    assert_eq!(frame.len(), 1, "after-end hide");
+
+    renderer.reset();
+    source.combo = 5;
+    let frame = draw(&mut renderer, 300, &source);
+    assert_eq!(frame.len(), 1);
+    assert_close(frame[0].dst_px[0], 0.0, 1e-3);
+}
+
+const TRANSFORM_SKIN: &str = r##"
+pskin version=1 screen="play" width=1920 height=1080
+image "frame" path="img/frame.png"
+draw {
+    sprite x=100 y=100 w=40 h=20 pivot="top-left" scale=2 rotate=90 move-x=5 move-y=-5 {
+        src image="frame"
+    }
+    sprite x=0 y=0 w=10 h=10 {
+        src image="frame"
+        track "alpha" timer="judge" after-end="hide" {
+            key at-ms=0 value=1.0
+            key at-ms=100 value=0.0
+        }
+    }
+}
+"##;
+
+#[test]
+fn transform_scales_around_the_pivot_and_tracks_override_properties() {
+    let mut renderer = renderer(TRANSFORM_SKIN);
+    let mut source = Source::default();
+    let sprites = draw(&mut renderer, 0, &source);
+    assert_eq!(sprites.len(), 2);
+    assert_eq!(sprites[0].dst_px, [105.0, 95.0, 80.0, 40.0]);
+    assert_close(sprites[0].rotation[0], -std::f32::consts::FRAC_PI_2, 1e-6);
+    assert_eq!(sprites[0].rotation[1..3], [105.0, 95.0]);
+    assert_eq!(
+        sprites[1].color[3], 1.0,
+        "a stopped timer uses the first track key"
+    );
+
+    source.judge_elapsed_ms = Some(50.0);
+    assert_close(draw(&mut renderer, 0, &source)[1].color[3], 0.5, 1e-3);
+    source.judge_elapsed_ms = Some(150.0);
+    assert_eq!(
+        draw(&mut renderer, 0, &source).len(),
+        1,
+        "track hides the part"
+    );
+}
+
+const PLAY_SKIN: &str = r##"
+pskin version=1 screen="play" width=1920 height=1080
+image "frame" path="img/frame.png"
+atlas "digits" image="frame" cols=10 rows=1
+draw {
+    notes {
+        lane "scratch" x=100 w=80 judge-y=800 note-h=10 {
+            note { src image="frame" }
+        }
+        bar-line { src image="frame"; key at-ms=0 x=100 y=799 w=80 h=2 }
+    }
+    now-judge shift-by-combo=#true {
+        judge "pgreat" timer="judge" { src image="frame"; key at-ms=0 x=800 y=500 w=200 h=80 }
+        combo "pgreat" digits=4 align="left" { src atlas="digits"; key at-ms=0 x=20 y=0 w=50 h=80 }
+    }
+    bga x=10 y=20 w=300 h=200
+}
+"##;
+
+fn normal_note(beat: f64) -> Note {
+    Note {
+        lane: Lane::Scratch,
+        time_ns: 0,
+        beat,
+        keysound: None,
+        kind: NoteKind::Normal,
+    }
+}
+
+#[test]
+fn notes_are_placed_by_beat_and_cut_at_the_judge_line() {
+    let mut renderer = renderer(PLAY_SKIN);
+    let source = Source::default();
+    let notes = [normal_note(0.5), normal_note(1.0), normal_note(5.0)];
+    let progress = [NoteProgress::Pending; 3];
+    let play = NativePlayFrame {
+        notes: &notes,
+        progress: &progress,
+        current_beat: 0.0,
+        visible_beats: 4.0,
+        bar_line_beats: &[0.0, 1.0],
+        bpm_line_beats: &[],
+        stop_line_beats: &[],
+    };
+    let mut out = SpriteList::with_capacity(64);
+    renderer.draw(0, &source, Some(&play), &mut BlockFont, &mut out);
+    let sprites = out.instances();
+    // 마디선 둘, 노트 둘(beat 5는 레인 위쪽 밖).
+    assert_eq!(sprites.len(), 4);
+    assert_close(sprites[0].dst_px[1], 799.0, 1e-3);
+    assert_close(sprites[1].dst_px[1], 799.0 - 200.0, 1e-3);
+    // beat 0.5: 바닥 y = 800 - 0.5 / 4 * 800 = 700, 윗변 690.
+    assert_close(sprites[2].dst_px[1], 690.0, 1e-3);
+    assert_eq!(sprites[2].dst_px[2], 80.0);
+    assert_eq!(renderer.bga_area_px(), Some([10.0, 20.0, 300.0, 200.0]));
+
+    let missed = [normal_note(0.0)];
+    let missed_play = NativePlayFrame {
+        notes: &missed,
+        progress: &progress[..1],
+        current_beat: 0.02,
+        bar_line_beats: &[],
+        ..play
+    };
+    out.clear();
+    renderer.draw(
+        NS_PER_MS,
+        &source,
+        Some(&missed_play),
+        &mut BlockFont,
+        &mut out,
+    );
+    let cut = out.instances().last().unwrap();
+    assert_close(cut.dst_px[3], 6.0, 1e-3);
+    assert_close(cut.uv[3], 0.6, 1e-6);
+}
+
+#[test]
+fn judge_text_shifts_by_combo_and_draws_digits_first() {
+    let mut renderer = renderer(PLAY_SKIN);
+    let mut source = Source {
+        combo: 12,
+        ..Source::default()
+    };
+    assert!(
+        draw(&mut renderer, 0, &source).is_empty(),
+        "no judgment yet"
+    );
+
+    source.judge_last = Some(0);
+    source.judge_elapsed_ms = Some(0.0);
+    let sprites = draw(&mut renderer, 0, &source);
+    // 콤보 두 자리, 판정 문자.
+    assert_eq!(sprites.len(), 3);
+    // 콤보 아래 변 = 판정 문자 아래 변(580) + y(0), 왼쪽 = 판정 문자 왼쪽(800) + 20.
+    assert_eq!(sprites[0].dst_px, [820.0, 500.0, 50.0, 80.0]);
+    assert_eq!(sprites[1].dst_px[0], 870.0);
+    // 숫자 길이 100px의 절반만큼 판정 문자를 왼쪽으로 민다.
+    assert_eq!(sprites[2].dst_px, [750.0, 500.0, 200.0, 80.0]);
+}
+
+const GAUGE_SKIN: &str = r##"
+pskin version=1 screen="play" width=1920 height=1080
+image "frame" path="img/frame.png"
+atlas "gauge" image="frame" cols=4 rows=1
+draw {
+    gauge cells=10 step-x=10 animation="increase" anim-range=0 x=100 y=1000 w=10 h=30 { src atlas="gauge" }
+}
+"##;
+
+#[test]
+fn gauge_lights_cells_by_percent_and_colors_below_the_clear_line() {
+    let mut renderer = renderer(GAUGE_SKIN);
+    let source = Source {
+        gauge: 35.0,
+        ..Source::default()
+    };
+    let sprites = draw(&mut renderer, 0, &source);
+    assert_eq!(sprites.len(), 10);
+    assert_eq!(sprites[9].dst_px[0], 190.0);
+    // 35%는 10칸 중 3칸(`value * cells / max`의 정수 부분)이 켜지고, 클리어 선(80%) 아래 칸은 파랑(+1)을 쓴다.
+    let cell_of = |sprite: &SpriteInstance| (sprite.uv[0] * 4.0).round() as i64;
+    assert_eq!(cell_of(&sprites[0]), 1);
+    assert_eq!(cell_of(&sprites[2]), 1);
+    assert_eq!(cell_of(&sprites[3]), 3);
+    assert_eq!(cell_of(&sprites[8]), 2);
+}
