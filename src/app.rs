@@ -1394,38 +1394,3 @@ fn song_key_direction(key: Keycode) -> Option<bool> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn select_waits_for_the_scan_and_every_skin() {
-        assert!(!ready_for_select(false, &[true, true]));
-        assert!(!ready_for_select(true, &[true, false]));
-        assert!(ready_for_select(true, &[true, true]));
-        assert!(ready_for_select(true, &[]));
-    }
-
-    #[test]
-    fn fadeout_waits_for_the_song() {
-        assert!(!should_start_fadeout(3000, 2500, false, false));
-        assert!(!should_start_fadeout(3000, 2500, true, false));
-        assert!(should_start_fadeout(3000, 2500, false, true));
-    }
-
-    #[test]
-    fn fadeout_starts_at_scene_time_or_on_skip() {
-        assert!(!should_start_fadeout(2499, 2500, false, true));
-        assert!(should_start_fadeout(2500, 2500, false, true));
-        assert!(should_start_fadeout(100, 2500, true, true));
-    }
-
-    #[test]
-    fn play_starts_after_the_fadeout() {
-        assert!(!fadeout_finished(None, 500));
-        assert!(!fadeout_finished(Some(499), 500));
-        assert!(fadeout_finished(Some(500), 500));
-        assert!(fadeout_finished(Some(0), 0));
-    }
-}

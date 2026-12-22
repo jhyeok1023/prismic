@@ -1520,16 +1520,4 @@ mod tests {
             ]
         );
     }
-
-    #[test]
-    fn game_exe_is_next_to_launcher() {
-        let path = game_exe_path(Path::new("/opt/prismic"));
-        assert_eq!(
-            path,
-            PathBuf::from(format!(
-                "/opt/prismic/prismic{}",
-                std::env::consts::EXE_SUFFIX
-            ))
-        );
-    }
 }

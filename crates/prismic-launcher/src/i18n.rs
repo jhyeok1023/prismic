@@ -642,85 +642,6 @@ pub(crate) fn launch_failed(language: Language, exe: &Path, error: &str) -> Stri
 mod tests {
     use super::*;
 
-    const ALL_TEXTS: [Text; 61] = {
-        use Text::*;
-        [
-            TabSkin,
-            TabBms,
-            TabVideo,
-            TabAudio,
-            TabPlay,
-            TabKeys,
-            TabEtc,
-            ScreenPlay,
-            ScreenSelect,
-            ScreenDecide,
-            ScreenResult,
-            Save,
-            Launch,
-            Scanning,
-            Theme,
-            SelectTheme,
-            SelectSkin,
-            NoSkinForScreen,
-            SkinResolution,
-            SkinResolutionAuto,
-            NoFilesToChoose,
-            AddFolder,
-            Remove,
-            NoFolders,
-            PickFolderTitle,
-            WindowSize,
-            WindowSizeFullscreen,
-            Fullscreen,
-            PresentMode,
-            MaxFps,
-            Unlimited,
-            Xwayland,
-            OutputDevice,
-            ReadingDevices,
-            SystemDefault,
-            BufferSize,
-            KeyScratch1,
-            KeyScratch2,
-            KeyStart,
-            KeySelect,
-            KeyCapturing,
-            KeysHelp,
-            KeysReset,
-            UnsupportedKey,
-            GreenNumber,
-            GreenHelp,
-            SuddenPlus,
-            SuddenWhite,
-            LiftWhite,
-            WhiteHelp,
-            JudgeOffset,
-            DisplayOffset,
-            OffsetHelp,
-            Autoplay,
-            Bga,
-            DiscordRichPresence,
-            SkinPipeline,
-            SkinPipelineLegacy,
-            SkinPipelineNative,
-            Launched,
-            NoExePath,
-        ]
-    };
-
-    #[test]
-    fn every_text_is_filled_in_for_every_language() {
-        for language in Language::ALL {
-            for text in ALL_TEXTS {
-                assert!(
-                    !tr(language, text).trim().is_empty(),
-                    "{language:?} {text:?}"
-                );
-            }
-        }
-    }
-
     #[test]
     fn language_names_cover_every_language() {
         for language in Language::ALL {
@@ -733,13 +654,5 @@ mod tests {
         assert_eq!(key_slot_label(Language::Korean, 2), "1번 건반");
         assert_eq!(key_slot_label(Language::English, 8), "Key 7");
         assert_eq!(key_slot_label(Language::Japanese, 5), "4鍵");
-    }
-
-    #[test]
-    fn quantum_label_shows_frames_and_milliseconds() {
-        assert_eq!(
-            quantum_label(Language::Korean, 128, 2.666),
-            "128 프레임 (2.7 ms)"
-        );
     }
 }

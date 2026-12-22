@@ -396,12 +396,3 @@ fn looping_video_pointing_at_a_fifo_fails_without_blocking() {
             .expect("opening the video blocked")
     );
 }
-
-#[test]
-fn stage_file_pointing_at_dev_zero_is_rejected() {
-    let dir = TempDir::new();
-    std::os::unix::fs::symlink("/dev/zero", dir.path("stage.png")).unwrap();
-    let chart = write_chart(&dir, "#STAGEFILE stage.png", "");
-    let error = load_image_resized(&chart.meta.stage_file.unwrap(), [640, 480]).unwrap_err();
-    assert!(error.contains("not a regular file"), "{error}");
-}

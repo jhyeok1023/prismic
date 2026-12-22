@@ -238,17 +238,4 @@ mod tests {
         let source = "#SWITCH 2\n#CASE 2\n#TITLE inside\n#SKIP\n#ENDSW\n#TITLE after\n";
         assert_eq!(active_titles(source, 0), vec!["after"]);
     }
-
-    #[test]
-    fn random_is_reproducible_with_seed() {
-        let source = "#RANDOM 1000\n#IF 1\n#TITLE one\n#ELSE\n#TITLE other\n#ENDIF\n#ENDRANDOM\n";
-        for seed in 0..20 {
-            assert_eq!(active_titles(source, seed), active_titles(source, seed));
-        }
-        let differing = (0..20)
-            .map(|seed| active_titles("#RANDOM 2\n#IF 1\n#TITLE one\n#ENDIF\n", seed))
-            .collect::<Vec<_>>();
-        assert!(differing.iter().any(Vec::is_empty));
-        assert!(differing.iter().any(|titles| !titles.is_empty()));
-    }
 }

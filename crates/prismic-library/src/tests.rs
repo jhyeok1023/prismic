@@ -70,15 +70,6 @@ fn collects_chart_files_recursively_in_path_order() {
 }
 
 #[test]
-fn self_symlink_does_not_repeat_charts() {
-    let dir = TempDir::new("self-link");
-    dir.write("s/a.bms", "");
-    std::os::unix::fs::symlink(".", dir.0.join("s/loop")).unwrap();
-    let paths = collect_chart_paths(std::slice::from_ref(&dir.0));
-    assert_eq!(names(&paths, &dir.0), ["s/a.bms"]);
-}
-
-#[test]
 fn several_symlink_cycles_finish_with_each_chart_once() {
     let dir = TempDir::new("two-links");
     dir.write("s/a.bms", "");

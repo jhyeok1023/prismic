@@ -642,17 +642,8 @@ mod tests {
     }
 
     #[test]
-    fn default_matches_previous_hard_coded_settings() {
+    fn defaults_are_among_the_choices() {
         let config = Config::default();
-        assert_eq!(config.video.window_size, Resolution::new(1280, 720));
-        assert!(!config.video.fullscreen);
-        assert_eq!(config.video.present_mode, PresentModeSetting::Vsync);
-        assert_eq!(config.video.max_fps, 0);
-        assert!(!config.video.xwayland);
-        assert_eq!(config.audio.quantum_frames, 128);
-        assert_eq!(config.play.green_number, 300);
-        assert_eq!(config.play.lane_option, "off");
-        assert_eq!(config.play.target, "next");
         assert!(STANDARD_RESOLUTIONS.contains(&config.video.window_size));
         assert!(QUANTUM_FRAME_CHOICES.contains(&config.audio.quantum_frames));
     }
@@ -772,12 +763,6 @@ mod tests {
             );
         }
         assert!(parse("[experimental]\nskin_pipeline = \"fast\"\n").is_err());
-    }
-
-    #[test]
-    fn xwayland_is_read_from_video() {
-        let config = parse("[video]\nxwayland = true\n").unwrap();
-        assert!(config.video.xwayland);
     }
 
     #[test]

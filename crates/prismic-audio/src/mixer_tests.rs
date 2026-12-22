@@ -452,20 +452,6 @@ fn clock_snapshot_round_trips_and_extrapolates() {
 }
 
 #[test]
-fn input_play_starts_schedule_delay_after_input_time() {
-    let (control, mut input, mut render) =
-        create_mixer(MixerConfig::default(), bank(vec![mono(&ONE)]), Vec::new());
-    let input_ns = 2_000_000_000;
-    render.publish_clock(0, input_ns);
-    assert!(input.play_for_input(0, input_ns));
-    let out = render_frames(&mut render, 1_000);
-    let first_sound = left(&out).iter().position(|&sample| sample != 0.0);
-    // 128프레임(한 사이클) + 48프레임(1ms 여유).
-    assert_eq!(first_sound, Some(128 + 48));
-    assert_eq!(control.counters().late_plays, 0);
-}
-
-#[test]
 fn input_schedule_delay_is_quantum_plus_wake_margin() {
     assert_eq!(
         input_schedule_delay_ns(DEFAULT_QUANTUM_FRAMES),

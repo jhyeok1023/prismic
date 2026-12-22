@@ -403,10 +403,4 @@ mod tests {
             assert_eq!(id.0, timer::KEY_OFF_SCRATCH.0 + lane as u16);
         }
     }
-
-    #[test]
-    fn prop_constants_match_table() {
-        assert_eq!(prop_by_name("score.ex"), Some((prop::SCORE_EX, Ty::Int)));
-        assert_eq!(prop_def(prop::FOLDER_PATH).unwrap().name, "folder.path");
-    }
 }

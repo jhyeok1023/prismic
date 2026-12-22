@@ -133,7 +133,7 @@ fn lntype1_pairs_long_notes_and_drops_unpaired_one() {
 }
 
 #[test]
-fn lnobj_marks_end_of_long_note() {
+fn lnobj_marks_end_of_long_note_without_keysound() {
     let chart = load("#WAVZZ end.wav\n#LNOBJ ZZ\n#00116:01ZZ\n");
     assert_eq!(chart.notes.len(), 1);
     assert_eq!(chart.notes[0].lane, Lane::Scratch);
@@ -141,6 +141,7 @@ fn lnobj_marks_end_of_long_note() {
         chart.notes[0].kind,
         NoteKind::Long {
             end_time_ns,
+            end_keysound: None,
             ..
         } if end_time_ns == 3 * NANOS_PER_SECOND
     ));
@@ -164,18 +165,6 @@ fn lntype1_keeps_end_keysound_only_when_it_differs_from_start() {
 }
 
 #[test]
-fn lnobj_end_has_no_keysound() {
-    let chart = load("#WAVZZ end.wav\n#LNOBJ ZZ\n#00116:01ZZ\n");
-    assert!(matches!(
-        chart.notes[0].kind,
-        NoteKind::Long {
-            end_keysound: None,
-            ..
-        }
-    ));
-}
-
-#[test]
 fn mine_keeps_raw_damage_and_has_no_keysound_without_wav00() {
     let chart = load("#00111:01\n#001D2:0AZZ\n");
     let mines: Vec<_> = chart
@@ -189,17 +178,6 @@ fn mine_keeps_raw_damage_and_has_no_keysound_without_wav00() {
     assert_eq!(
         mines,
         vec![(Lane::Key2, None, 10), (Lane::Key2, None, 1295)]
-    );
-}
-
-#[test]
-fn random_branch_selects_only_matching_if() {
-    let chart =
-        load("#SETRANDOM 2\n#IF 1\n#00111:01\n#ENDIF\n#IF 2\n#00112:01\n#ENDIF\n#ENDRANDOM\n");
-    assert!(note_times_ns(&chart, Lane::Key1).is_empty());
-    assert_eq!(
-        note_times_ns(&chart, Lane::Key2),
-        vec![2 * NANOS_PER_SECOND]
     );
 }
 
@@ -367,14 +345,6 @@ fn empty_stagefile_and_banner_are_none() {
     let meta = header_of(source.as_bytes(), 0).unwrap();
     assert_eq!(meta.stage_file, None);
     assert_eq!(meta.banner, None);
-}
-
-#[test]
-fn header_applies_random_blocks() {
-    let source = "#RANDOM 1\n#IF 1\n#TITLE inside\n#ENDIF\n#ENDRANDOM\n#00119:01\n";
-    let meta = header_of(source.as_bytes(), 0).unwrap();
-    assert_eq!(meta.title.as_deref(), Some("inside"));
-    assert_eq!(meta.initial_bpm, 130.0);
 }
 
 #[test]

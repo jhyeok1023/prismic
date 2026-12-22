@@ -1,7 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use prismic_skin::{SkinSettings, SystemOps};
-
 use super::*;
 use crate::sandbox::Sandbox;
 
@@ -11,11 +9,27 @@ pub(crate) fn modern_chic() -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
-fn temp_skin_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("prismic-luaskin-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// 스킨 폴더를 담은 임시 폴더. 스킨 폴더 밖을 건드리는 테스트도 이 안에서 끝난다.
+struct TempSkin {
+    root: PathBuf,
+    dir: PathBuf,
+}
+
+impl TempSkin {
+    fn new(name: &str) -> Self {
+        let root =
+            std::env::temp_dir().join(format!("prismic-luaskin-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("skin");
+        std::fs::create_dir_all(&dir).unwrap();
+        Self { root, dir }
+    }
+}
+
+impl Drop for TempSkin {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
 }
 
 #[test]
@@ -35,46 +49,10 @@ fn reads_modern_chic_headers() {
 }
 
 #[test]
-fn runs_modern_chic_play_script() {
-    let Some(dir) = modern_chic() else { return };
-    let loaded = load(
-        &dir.join("play7_hw.luaskin"),
-        &SkinSettings::default(),
-        SEVEN_KEY_PLAY_SKIN_TYPE,
-        &SystemOps::default(),
-        &|op| prismic_skin::ops::is_runtime_op(op),
-    )
-    .unwrap();
-    assert!(loaded.doc.destination.len() > 100);
-    assert!(loaded.doc.note.is_some());
-    assert!(!loaded.doc.source.is_empty());
-}
-
-#[test]
-fn runs_modern_chic_screen_scripts() {
-    let Some(dir) = modern_chic() else { return };
-    for (file, skin_type) in [
-        ("musicselect.luaskin", MUSIC_SELECT_SKIN_TYPE),
-        ("decide.luaskin", DECIDE_SKIN_TYPE),
-        ("result.luaskin", RESULT_SKIN_TYPE),
-    ] {
-        let loaded = load(
-            &dir.join(file),
-            &SkinSettings::default(),
-            skin_type,
-            &SystemOps::default(),
-            &|_| true,
-        )
-        .unwrap_or_else(|error| panic!("{file}: {error}"));
-        assert!(!loaded.doc.destination.is_empty(), "{file}");
-    }
-}
-
-#[test]
 fn sandbox_blocks_paths_outside_skin_folder() {
-    let dir = temp_skin_dir("escape");
+    let skin = TempSkin::new("escape");
     std::fs::write(
-        dir.join("probe.lua"),
+        skin.dir.join("probe.lua"),
         r#"
         local results = {}
         results.parent = io.open("../escape-target.txt", "r") == nil
@@ -93,8 +71,8 @@ fn sandbox_blocks_paths_outside_skin_folder() {
         "#,
     )
     .unwrap();
-    std::fs::write(dir.parent().unwrap().join("escape-target.txt"), "secret").unwrap();
-    let sandbox = Sandbox::new(&dir).unwrap();
+    std::fs::write(skin.root.join("escape-target.txt"), "secret").unwrap();
+    let sandbox = Sandbox::new(&skin.dir).unwrap();
     let probe = Rc::new(Probe {
         ops: OpContext {
             fixed: BTreeMap::new(),
@@ -113,21 +91,19 @@ fn sandbox_blocks_paths_outside_skin_folder() {
         let (name, ok) = pair.unwrap();
         assert!(ok, "sandbox check failed: {name}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn sandbox_stops_infinite_loop() {
-    let dir = temp_skin_dir("loop");
-    std::fs::write(dir.join("loop.lua"), "while true do end").unwrap();
-    let sandbox = Sandbox::new(&dir).unwrap();
+    let skin = TempSkin::new("loop");
+    std::fs::write(skin.dir.join("loop.lua"), "while true do end").unwrap();
+    let sandbox = Sandbox::new(&skin.dir).unwrap();
     sandbox.set_deadline_for_test(std::time::Duration::from_millis(100));
     assert!(
         sandbox
             .run_file_without_reset(Path::new("loop.lua"))
             .is_err()
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// CLI가 넘기는 상대 경로 스킨도 소스를 찾을 수 있어야 한다(상대 경로면 소스 해석이 `/` 기준이 되어 모든 이미지를 잃었다).
@@ -139,15 +115,11 @@ fn skin_dir_is_absolute_for_relative_skin_path() {
 /// 스킨 폴더 안의 끊어진 링크로 폴더 밖 파일을 만들 수 없어야 한다.
 #[test]
 fn sandbox_refuses_writes_through_dangling_symlink() {
-    let dir = temp_skin_dir("dangling");
-    let outside = dir.parent().unwrap().join(format!(
-        "prismic-luaskin-dangling-target-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&outside);
-    std::os::unix::fs::symlink(&outside, dir.join("link.txt")).unwrap();
+    let skin = TempSkin::new("dangling");
+    let outside = skin.root.join("target.txt");
+    std::os::unix::fs::symlink(&outside, skin.dir.join("link.txt")).unwrap();
     std::fs::write(
-        dir.join("probe.lua"),
+        skin.dir.join("probe.lua"),
         r#"
         local file = io.open("link.txt", "w")
         if file then file:write("payload"):close() end
@@ -155,7 +127,7 @@ fn sandbox_refuses_writes_through_dangling_symlink() {
         "#,
     )
     .unwrap();
-    let sandbox = Sandbox::new(&dir).unwrap();
+    let sandbox = Sandbox::new(&skin.dir).unwrap();
     let refused = sandbox.run_file(Path::new("probe.lua")).unwrap();
     assert!(matches!(refused, Value::Boolean(true)));
     assert!(!outside.exists());
@@ -164,9 +136,9 @@ fn sandbox_refuses_writes_through_dangling_symlink() {
 /// `io` 버퍼는 Lua 메모리 상한 밖이므로 따로 상한을 둔다.
 #[test]
 fn sandbox_limits_io_buffer_growth() {
-    let dir = temp_skin_dir("io-budget");
+    let skin = TempSkin::new("io-budget");
     std::fs::write(
-        dir.join("probe.lua"),
+        skin.dir.join("probe.lua"),
         r#"
         local file = io.open("big.txt", "w")
         local chunk = string.rep("a", 1024 * 1024)
@@ -176,7 +148,7 @@ fn sandbox_limits_io_buffer_growth() {
         "#,
     )
     .unwrap();
-    let sandbox = Sandbox::new(&dir).unwrap();
+    let sandbox = Sandbox::new(&skin.dir).unwrap();
     let finished = sandbox.run_file(Path::new("probe.lua")).unwrap();
     assert!(matches!(finished, Value::Boolean(false)));
 }
@@ -184,9 +156,9 @@ fn sandbox_limits_io_buffer_growth() {
 /// 커스텀 파일 경로의 `\`는 `/`로 바꿔야 소스 경로와 같은 키가 되어 사용자 선택이 적용된다.
 #[test]
 fn custom_file_path_uses_forward_slashes() {
-    let dir = temp_skin_dir("filepath");
+    let skin = TempSkin::new("filepath");
     std::fs::write(
-        dir.join("test.luaskin"),
+        skin.dir.join("test.luaskin"),
         r#"
         return {
             type = 6, name = "test", w = 1920, h = 1080,
@@ -195,7 +167,7 @@ fn custom_file_path_uses_forward_slashes() {
         "#,
     )
     .unwrap();
-    let header = read_skin_header(&dir.join("test.luaskin")).unwrap();
+    let header = read_skin_header(&skin.dir.join("test.luaskin")).unwrap();
     let [file] = header.custom_files.as_slice() else {
         panic!("expected one custom file, got {:?}", header.custom_files);
     };

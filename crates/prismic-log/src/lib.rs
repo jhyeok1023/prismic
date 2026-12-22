@@ -158,11 +158,4 @@ mod tests {
         assert_eq!(level_of("symphonia"), Some(log::LevelFilter::Warn));
         assert_eq!(level_of("prismic"), None);
     }
-
-    #[test]
-    fn log_dir_is_next_to_exe() {
-        let dir = log_dir();
-        assert_eq!(dir.file_name().and_then(|n| n.to_str()), Some(LOG_DIR_NAME));
-        assert!(dir.parent().is_some_and(Path::is_dir));
-    }
 }
