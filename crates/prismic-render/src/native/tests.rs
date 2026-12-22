@@ -7,11 +7,12 @@ use prismic_pskin::model::NoteChartKind;
 use prismic_pskin::names::{PropId, TimerId, prop, timer};
 use prismic_pskin::{Settings, load};
 
-use super::{NativePlayFrame, NativeRenderer, NativeSource};
+use super::{NativeBar, NativeBarList, NativePlayFrame, NativeRenderer, NativeSource};
 use crate::layout::{NoteProgress, SpriteBlend, SpriteInstance, SpriteList};
 use crate::result_graph::{
     BpmGraph, GaugeHistory, NOTE_CHART_CATEGORY_COUNT, NoteColumn, TimingHistory,
 };
+use crate::select_draw::{BarKind, BarLabels};
 use crate::skin_parts::SystemFont;
 use crate::skin_state::{GaugeScale, RecentOffsets};
 
@@ -789,4 +790,335 @@ fn bpm_chart_draws_segments_in_part_colors() {
 
     let without_white = draw_chart(part, 0, &source, None, &CHART_IMAGE_SIZES[..1]);
     assert!(without_white.is_empty());
+}
+
+/// 칸 간격 100px, 가운데 칸은 2번. `on` 칸은 왼쪽으로 50px 나와 있고 높이가 더 크다.
+fn bar_list_skin(scroll: &str) -> String {
+    format!(
+        r##"
+pskin version=1 screen="select" width=1920 height=1080
+image "frame" path="img/frame.png"
+atlas "cells" image="frame" cols=10 rows=1
+draw {{
+    bar-list center=2 {scroll} {{
+        body "song" {{ src image="frame" }}
+        body "folder" {{ src image="frame" }}
+        slot 0 {{ off {{ key at-ms=0 x=100 y=0 w=500 h=40 }} }}
+        slot 1 {{ off {{ key at-ms=0 x=100 y=100 w=500 h=40 }} }}
+        slot 2 {{ on {{ key at-ms=0 x=50 y=200 w=500 h=80 }} }}
+        slot 3 {{ off {{ key at-ms=0 x=100 y=300 w=500 h=40 }} }}
+        slot 4 {{ off {{ key at-ms=0 x=100 y=400 w=500 h=40 }} }}
+        level "hyper" digits=1 {{ src atlas="cells"; key at-ms=0 x=20 y=10 w=7 h=9 }}
+        {PARTS}
+    }}
+}}
+"##,
+        PARTS = r##"
+        title "normal" { key at-ms=0 x=60 y=5 w=400 h=30 }
+        lamp "clear" { src image="frame"; key at-ms=0 x=0 y=0 w=3 h=40 }
+        player-lamp "failed" { src image="frame"; key at-ms=0 x=0 y=0 w=4 h=40 }
+        label "ln" { src image="frame"; key at-ms=0 x=480 y=0 w=5 h=5 }
+        label "mine" { src image="frame"; key at-ms=0 x=490 y=0 w=6 h=6 }
+"##
+    )
+}
+
+struct BarSource {
+    list_id: u64,
+    count: usize,
+    selected: usize,
+    classic_scroll: f32,
+    template: NativeBar<'static>,
+}
+
+impl BarSource {
+    /// 바 `i`의 레벨은 `i`다. 레벨 숫자의 텍스처 좌표로 어느 바인지 알 수 있다.
+    fn new(count: usize, selected: usize) -> Self {
+        Self {
+            list_id: 0,
+            count,
+            selected,
+            classic_scroll: 0.0,
+            template: NativeBar {
+                kind: BarKind::Song,
+                title: "",
+                level: None,
+                difficulty: 3,
+                lamp: 0,
+                labels: BarLabels::default(),
+                lamp_distribution: [0; 4],
+                rank_distribution: [0; 28],
+            },
+        }
+    }
+}
+
+impl Values for BarSource {
+    fn value(&self, _id: PropId) -> Slot {
+        Slot::None
+    }
+
+    fn timer_on(&self, id: TimerId) -> bool {
+        id == timer::SCENE
+    }
+}
+
+impl NativeSource for BarSource {
+    fn timer_elapsed_ms(&self, id: TimerId) -> Option<f32> {
+        (id == timer::SCENE).then_some(0.0)
+    }
+
+    fn gauge_scale(&self) -> GaugeScale {
+        GaugeScale {
+            clear_percent: 80.0,
+            max_percent: 100.0,
+        }
+    }
+
+    fn bar_list(&self) -> Option<&dyn NativeBarList> {
+        Some(self)
+    }
+}
+
+impl NativeBarList for BarSource {
+    fn list_id(&self) -> u64 {
+        self.list_id
+    }
+
+    fn bar_count(&self) -> usize {
+        self.count
+    }
+
+    fn bar(&self, index: usize) -> NativeBar<'_> {
+        assert!(index < self.count);
+        NativeBar {
+            level: Some(index as i32),
+            ..self.template
+        }
+    }
+
+    fn selected_bar(&self) -> usize {
+        self.selected
+    }
+
+    fn classic_scroll(&self) -> f32 {
+        self.classic_scroll
+    }
+}
+
+fn draw_bars(
+    renderer: &mut NativeRenderer,
+    now_ms: i64,
+    source: &BarSource,
+) -> Vec<SpriteInstance> {
+    let mut out = SpriteList::with_capacity(256);
+    renderer.draw(now_ms * NS_PER_MS, source, None, &mut BlockFont, &mut out);
+    out.instances().to_vec()
+}
+
+const BODY_WIDTH_PX: f32 = 500.0;
+const LEVEL_WIDTH_PX: f32 = 7.0;
+/// 본문 왼쪽 위에서 레벨 숫자까지의 세로 거리.
+const LEVEL_Y_PX: f32 = 10.0;
+
+/// 그려진 바마다 (바 번호, 본문의 y). 위 칸부터다.
+fn drawn_bars(sprites: &[SpriteInstance]) -> Vec<(usize, f32)> {
+    sprites
+        .iter()
+        .filter(|sprite| sprite.dst_px[2] == LEVEL_WIDTH_PX)
+        .map(|sprite| {
+            let bar = (sprite.uv[0] * 10.0).round() as usize;
+            (bar, sprite.dst_px[1] - LEVEL_Y_PX)
+        })
+        .collect()
+}
+
+fn bar_y(sprites: &[SpriteInstance], bar: usize) -> f32 {
+    drawn_bars(sprites)
+        .into_iter()
+        .find(|(index, _)| *index == bar)
+        .unwrap_or_else(|| panic!("bar {bar} is not drawn"))
+        .1
+}
+
+#[test]
+fn bar_list_puts_the_selected_bar_in_the_center_and_wraps_around() {
+    let mut renderer = renderer(&bar_list_skin(""));
+    let sprites = draw_bars(&mut renderer, 0, &BarSource::new(9, 0));
+    assert_eq!(
+        drawn_bars(&sprites),
+        [(7, 0.0), (8, 100.0), (0, 200.0), (1, 300.0), (2, 400.0)]
+    );
+    assert_eq!(sprites[2].dst_px, [50.0, 200.0, 500.0, 80.0]);
+
+    assert!(draw_bars(&mut renderer, 0, &BarSource::new(0, 0)).is_empty());
+}
+
+#[test]
+fn bar_parts_are_drawn_over_the_bodies_from_the_body_corner() {
+    let mut renderer = renderer(&bar_list_skin(""));
+    let mut source = BarSource::new(9, 0);
+    source.template.title = "A";
+    source.template.lamp = 1;
+    source.template.labels = BarLabels {
+        charge_note: true,
+        mine: true,
+        random: true,
+    };
+    let sprites = draw_bars(&mut renderer, 0, &source);
+    let center: Vec<[f32; 4]> = sprites
+        .iter()
+        .skip(2)
+        .step_by(5)
+        .map(|sprite| sprite.dst_px)
+        .collect();
+    assert_eq!(
+        center[..4],
+        [
+            [50.0, 200.0, 500.0, 80.0],
+            [50.0, 200.0, 4.0, 40.0],
+            [110.0, 205.0, 10.0, 30.0],
+            [70.0, 210.0, 7.0, 9.0],
+        ],
+        "body, player-lamp fallback, normal title fallback, level"
+    );
+    let labels: Vec<f32> = sprites[20..]
+        .iter()
+        .map(|sprite| sprite.dst_px[2])
+        .collect();
+    assert_eq!(labels, [5.0, 6.0].repeat(5), "ln stands in for cn");
+
+    source.template.kind = BarKind::Folder;
+    let sprites = draw_bars(&mut renderer, 0, &source);
+    assert!(drawn_bars(&sprites).is_empty(), "folders have no level");
+}
+
+#[test]
+fn bar_graph_splits_its_width_by_lamp_count() {
+    let mut renderer = renderer(
+        r##"
+pskin version=1 screen="select" width=1920 height=1080
+image "frame" path="img/frame.png"
+atlas "lamps" image="frame" cols=4 rows=1
+draw {
+    bar-list center=0 {
+        body "folder" { src image="frame" }
+        slot 0 { on { key at-ms=0 x=100 y=50 w=500 h=40 } }
+        graph kind="lamp" { src atlas="lamps"; key at-ms=0 x=10 y=30 w=200 h=8 }
+    }
+}
+"##,
+    );
+    let mut source = BarSource::new(1, 0);
+    source.template.kind = BarKind::Folder;
+    assert_eq!(draw_bars(&mut renderer, 0, &source).len(), 1);
+    source.template.lamp_distribution = [1, 0, 0, 3];
+    let sprites = draw_bars(&mut renderer, 0, &source);
+    assert_eq!(sprites.len(), 3);
+    assert_eq!(sprites[1].dst_px, [110.0, 80.0, 150.0, 8.0]);
+    assert_close(sprites[1].uv[0], 0.75, 1e-6);
+    assert_eq!(sprites[2].dst_px, [260.0, 80.0, 50.0, 8.0]);
+    assert_close(sprites[2].uv[0], 0.0, 1e-6);
+}
+
+#[test]
+fn classic_scroll_moves_position_only_toward_the_neighbor() {
+    let mut renderer = renderer(&bar_list_skin(""));
+    let mut source = BarSource::new(9, 4);
+    source.classic_scroll = 0.25;
+    let sprites = draw_bars(&mut renderer, 0, &source);
+    assert_eq!(
+        sprites[2].dst_px,
+        [62.5, 225.0, 500.0, 80.0],
+        "the size stays"
+    );
+    assert_eq!(bar_y(&sprites, 6), 400.0, "no neighbor past the last slot");
+    source.classic_scroll = -0.25;
+    assert_eq!(bar_y(&draw_bars(&mut renderer, 0, &source), 4), 175.0);
+}
+
+const SPRING_SCROLL: &str = r#"scroll="spring" scroll-duration-ms=300 scroll-bounce=0.3"#;
+
+#[test]
+fn spring_scroll_moves_every_bar_continuously() {
+    let mut renderer = renderer(&bar_list_skin(SPRING_SCROLL));
+    let mut source = BarSource::new(9, 4);
+    let resting = draw_bars(&mut renderer, 0, &source);
+    assert_eq!(
+        bar_y(&resting, 4),
+        200.0,
+        "the first frame does not animate"
+    );
+
+    source.selected = 5;
+    let mut previous = [bar_y(&resting, 4), bar_y(&resting, 5)];
+    let mut previous_height = resting[2].dst_px[3];
+    let mut lowest = f32::MAX;
+    for now_ms in 1..=2000 {
+        let sprites = draw_bars(&mut renderer, now_ms, &source);
+        let current = [bar_y(&sprites, 4), bar_y(&sprites, 5)];
+        for (now, before) in current.iter().zip(previous) {
+            assert_close(*now, before, 2.0);
+        }
+        let tallest = sprites
+            .iter()
+            .filter(|sprite| sprite.dst_px[2] == BODY_WIDTH_PX)
+            .map(|sprite| sprite.dst_px[3])
+            .fold(0.0, f32::max);
+        assert_close(tallest, previous_height, 1.0);
+        lowest = lowest.min(current[1]);
+        previous = current;
+        previous_height = tallest;
+    }
+    assert!(lowest < 200.0, "bounce 0.3 passes the center: {lowest}");
+    assert_eq!(previous, [100.0, 200.0], "comes to an exact rest");
+}
+
+#[test]
+fn spring_scroll_takes_the_short_way_around() {
+    let mut renderer = renderer(&bar_list_skin(SPRING_SCROLL));
+    let mut source = BarSource::new(9, 8);
+    draw_bars(&mut renderer, 0, &source);
+    source.selected = 0;
+    let y = bar_y(&draw_bars(&mut renderer, 1, &source), 0);
+    assert!((290.0..300.0).contains(&y), "one bar forward: {y}");
+}
+
+#[test]
+fn spring_scroll_follows_the_input_direction_with_two_bars() {
+    for (classic_scroll, came_from_below) in [(1.0, true), (-1.0, false)] {
+        let mut renderer = renderer(&bar_list_skin(SPRING_SCROLL));
+        let mut source = BarSource::new(2, 0);
+        draw_bars(&mut renderer, 0, &source);
+        source.selected = 1;
+        source.classic_scroll = classic_scroll;
+        let sprites = draw_bars(&mut renderer, 1, &source);
+        let center_bar_y = drawn_bars(&sprites)[2].1;
+        assert_eq!(
+            center_bar_y < 200.0,
+            came_from_below,
+            "scroll {classic_scroll}: {center_bar_y}"
+        );
+    }
+}
+
+#[test]
+fn spring_scroll_jumps_when_the_list_changes_or_the_scene_restarts() {
+    let mut renderer = renderer(&bar_list_skin(SPRING_SCROLL));
+    let mut source = BarSource::new(9, 4);
+    draw_bars(&mut renderer, 0, &source);
+    source.selected = 5;
+    draw_bars(&mut renderer, 50, &source);
+
+    source.list_id = 1;
+    source.selected = 2;
+    let opened = draw_bars(&mut renderer, 60, &source);
+    assert_eq!(bar_y(&opened, 2), 200.0);
+    let settled = draw_bars(&mut renderer, 70, &source);
+    assert_eq!(bar_y(&settled, 2), 200.0, "no leftover velocity");
+
+    source.selected = 3;
+    draw_bars(&mut renderer, 80, &source);
+    renderer.reset();
+    assert_eq!(bar_y(&draw_bars(&mut renderer, 90, &source), 3), 200.0);
 }

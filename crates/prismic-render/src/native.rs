@@ -4,6 +4,7 @@
 //! 프레임 사이 상태(사용자 타이머, 물리)는 `NativeRenderer::new`에서 컴파일된 스킨의 크기대로 잡아 두고
 //! `reset`으로 처음으로 돌린다. `draw`는 할당하지 않는다.
 
+mod bars;
 mod charts;
 mod legacy;
 mod parts;
@@ -22,6 +23,8 @@ use crate::result_graph::{BpmGraph, GaugeHistory, NoteColumn, TimingHistory};
 use crate::skin_parts::SystemFont;
 use crate::skin_state::GaugeScale;
 
+use bars::SpringScroll;
+pub use bars::{NativeBar, NativeBarList};
 pub use legacy::LegacyPlaySource;
 use place::Ctx;
 use play::PlayState;
@@ -76,6 +79,11 @@ pub trait NativeSource: Values {
     fn bpm_graph(&self) -> Option<BpmGraph<'_>> {
         None
     }
+
+    /// 곡 바 목록. `None`이면 그리지 않는다.
+    fn bar_list(&self) -> Option<&dyn NativeBarList> {
+        None
+    }
 }
 
 /// 플레이 화면에서 노트·마디선을 그릴 때 필요한, 스킨 밖에서 바뀌는 상태.
@@ -104,6 +112,7 @@ pub struct NativeRenderer {
     sizes: Vec<ImageSize>,
     timeline: Timeline,
     play: PlayState,
+    bar_scroll: SpringScroll,
 }
 
 impl NativeRenderer {
@@ -121,6 +130,7 @@ impl NativeRenderer {
             sizes,
             timeline,
             play: PlayState::new(),
+            bar_scroll: SpringScroll::default(),
         }
     }
 
@@ -128,10 +138,11 @@ impl NativeRenderer {
         &self.skin
     }
 
-    /// 장면이 시작될 때 부른다. 물리·사용자 타이머·노트 진행 위치를 처음으로 돌린다.
+    /// 장면이 시작될 때 부른다. 물리·사용자 타이머·노트 진행 위치·곡 바 스크롤을 처음으로 돌린다.
     pub fn reset(&mut self) {
         self.timeline.reset();
         self.play.reset();
+        self.bar_scroll.reset();
     }
 
     /// 마지막 `draw`에서 BGA 영역이 그려질 사각형 `[x, y, w, h]`(스킨 px). 그려지지 않았으면 `None`.
@@ -154,7 +165,15 @@ impl NativeRenderer {
         self.play.bga_area_px = None;
         let ctx = Ctx::new(&self.skin, &self.sizes, &self.timeline, source);
         for part in &self.skin.parts {
-            draw_part(&ctx, part, play, &mut self.play, system, out);
+            draw_part(
+                &ctx,
+                part,
+                play,
+                &mut self.play,
+                &mut self.bar_scroll,
+                system,
+                out,
+            );
         }
     }
 }
@@ -164,6 +183,7 @@ fn draw_part(
     part: &Part,
     play: Option<&NativePlayFrame<'_>>,
     state: &mut PlayState,
+    bar_scroll: &mut SpringScroll,
     system: &mut dyn SystemFont,
     out: &mut SpriteList,
 ) {
@@ -217,8 +237,7 @@ fn draw_part(
         Part::GaugeChart(chart) => ctx.draw_gauge_chart(chart, out),
         Part::NoteChart(chart) => ctx.draw_note_chart(chart, play.is_some(), out),
         Part::BpmChart(chart) => ctx.draw_bpm_chart(chart, out),
-        // 곡 바 목록은 앱이 주는 데이터(곡 목록)와 그리기 코드가 아직 없다.
-        Part::BarList(_) => {}
+        Part::BarList(bars) => ctx.draw_bar_list(bars, bar_scroll, system, out),
     }
 }
 

@@ -122,6 +122,8 @@ beatoraja Lua 스킨(docs/adr/0039-beatoraja-lua-skin.md)은 이 모양에 맞�
 - 사용자 타이머 `on`은 장면 시작 때 조건이 참이면 첫 프레임에 켜진다. beatoraja `timer_observe_boolean`과 같게 해서 가져온 스킨이 차분 테스트에서 맞게 하려는 것이다. `on-change`는 첫 프레임에 값만 기록한다.
 - 차트 그래프와 곡 바 목록의 데이터는 `NativeSource`에 기본 구현(빈 데이터)이 있는 메서드로 더한다(옛 `PlaySource`·`SelectSource`와 같은 모양).
 - 차트 그래프 모양은 두 경로가 같은 함수(`prismic-render`의 `result_graph` `*_rects`)로 만든다. 옛 경로를 지울 때까지 식이 두 벌로 갈라지지 않게 하려는 것이다. 흰 1×1 이미지는 스킨 파일에 없고 `prismic-skin-loader`가 이미지 목록 끝(`CompiledSkin::white_image`)에 붙인다.
+- 곡 바 스프링 스크롤은 같은 목록 안에서는 거리와 상관없이 항상 쓰고, 폴더가 바뀌면 바로 옮긴다. 다른 목록 사이에는 이어지는 위치가 없기 때문이다. 앱은 목록이 바뀐 것을 `NativeBarList::list_id`로 알린다. 렌더러는 절대 위치가 아니라 선택한 바와의 차이를 상태로 두어 긴 목록에서도 정밀도를 잃지 않는다.
+- 곡 바 데이터(`NativeBar`)의 램프는 LR2 번호가 아니라 `bar.lamp` 열거형 순서다. LR2 번호는 옛 경로와 가져오기에만 남긴다.
 - 스킨 글꼴(비트맵)은 가져오기가 `prismic-text`가 다루는 형태로 바꿔서 렌더러가 한 형식만 알게 한다. LR2 가져오기에서는 검증된 `Lr2Font` 파서를 다시 쓴다.
 
 ## 결과

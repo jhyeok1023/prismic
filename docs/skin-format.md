@@ -660,9 +660,12 @@ bar-list center=8 {
 }
 ```
 
-- 스크롤: `scroll="classic"`(기본)은 beatoraja `BarRenderer`처럼 움직인다. 한 칸 움직이는 동안 남은 비율만큼 이웃 칸 쪽으로 선형으로 옮긴다. `scroll="spring"`이면 목록 위치가 7.7절 `spring`으로 선택한 곡을 따라간다(`scroll-duration-ms`, `scroll-bounce`). 사용자 설정(`[select] bar_scroll`)이 있으면 스킨 값보다 우선한다.
-- 칸은 0~59(beatoraja `SkinBar`와 같은 60칸)이고 `center`가 선택한 곡 칸이다. `on`은 선택한 칸에서만 쓴다.
-- 바 부품 좌표는 그 칸 본문의 왼쪽 위 기준이다.
+- 스크롤: `scroll="classic"`(기본)은 beatoraja `BarRenderer`처럼 움직인다. 한 칸 움직이는 동안 남은 비율만큼 이웃 칸 쪽으로 자리만 선형으로 옮긴다. `scroll="spring"`이면 목록 위치가 7.7절 `spring`으로 선택한 곡을 따라간다(`scroll-duration-ms`, `scroll-bounce`). 사용자 설정(`[select] bar_scroll`)이 있으면 스킨 값보다 우선한다.
+- 칸은 0~59(beatoraja `SkinBar`와 같은 60칸)이고 `center`가 선택한 곡 칸이다. `on`은 선택한 칸에서만 쓴다. 선택한 칸에 `on`이 없으면 `off`를 쓴다.
+- 스프링은 같은 목록 안에서 선택이 바뀔 때마다(여러 칸을 건너뛰어도) 쓴다. 목록 끝과 처음은 이어져 있어 가까운 쪽으로 돈다. 폴더를 열거나 닫아 목록이 바뀌면 스프링 없이 바로 옮긴다.
+- 스프링으로 움직이는 동안에는 이웃 칸과 자리뿐 아니라 크기·색·각도·배율도 섞는다. 가운데 칸에는 가장 가까운 바가 오므로 `on` 모양은 스크롤이 절반을 넘을 때 새 바로 넘어간다.
+- 이웃 칸이 없는 양 끝 칸은 스크롤 중에 움직이지 않는다. 끝 칸은 화면 밖에 두는 것이 좋다.
+- 바 부품 좌표는 그 칸 본문의 왼쪽 위 기준이다. 칸의 `move-x`·`move-y`는 바 부품도 함께 옮기지만 `scale`·`rotate`는 본문에만 건다.
 - 종류 이름: `body`는 `song`·`folder`, `title`은 `song`·`folder`·`normal`(`song`·`folder`가 없을 때 쓴다. LR2 제목 번호 2·4·0이다. 그 밖의 번호는 곡 바가 그 종류를 만들지 않으므로 가져오기가 버린다), `level`은 `chart.difficulty` 이름, `lamp`·`player-lamp`는 `bar.lamp` 이름이다. `label`은 `ln`·`cn`·`mine`·`random`(LR2 `#SRC_BAR_LABEL` 0·3·2·1)이다. CN 차트는 `cn`을 그리고, 없으면 `ln`을 그린다(beatoraja `BarRenderer`). LR2 4번은 곡 바가 쓰지 않으므로 가져오기가 버린다.
 - `lamp`가 없는 램프는 `player-lamp`(LR2 `#SRC_BAR_MY_LAMP`)를 쓴다.
 - `body`는 `src` 하나만 받는다(위치는 칸에서 온다). `slot`의 `on`·`off`는 `src` 없는 키프레임 묶음이다. `title`은 `text`, `level`은 `number`(`value` 없음), 나머지는 `sprite`와 같은 속성을 받는다.

@@ -109,9 +109,19 @@ impl Ctx<'_> {
         if content.is_empty() {
             return;
         }
-        let Some(placed) = self.place(&text.motion, Span::default()) else {
-            return;
-        };
+        if let Some(placed) = self.place(&text.motion, Span::default()) {
+            self.draw_placed_text(content, text.align, &placed, system, out);
+        }
+    }
+
+    pub(super) fn draw_placed_text(
+        &self,
+        content: &str,
+        align: Align,
+        placed: &Placed,
+        system: &mut dyn SystemFont,
+        out: &mut SpriteList,
+    ) {
         if placed.color[3] <= 0.0 {
             return;
         }
@@ -130,7 +140,7 @@ impl Ctx<'_> {
             1.0
         };
         let drawn_px = total_px * scale;
-        let mut pen_x = match text.align {
+        let mut pen_x = match align {
             Align::Left => x,
             Align::Center => x - drawn_px / 2.0,
             Align::Right => x - drawn_px,

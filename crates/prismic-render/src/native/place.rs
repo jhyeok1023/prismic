@@ -30,6 +30,38 @@ impl Placed {
         Self { rect, ..self }
     }
 
+    /// `move-x`·`move-y`를 `rect`에 합친다. 그려지는 자리는 같다.
+    pub(super) fn with_move_in_rect(mut self) -> Self {
+        self.rect[0] += std::mem::take(&mut self.transform.move_x);
+        self.rect[1] += std::mem::take(&mut self.transform.move_y);
+        self
+    }
+
+    /// 자리(x, y)만 `other` 쪽으로 `rate`만큼 옮긴다.
+    pub(super) fn moved_toward(mut self, other: &Self, rate: f32) -> Self {
+        for axis in 0..2 {
+            self.rect[axis] = lerp(self.rect[axis], other.rect[axis], rate);
+        }
+        self
+    }
+
+    /// 자리·크기·색·각도·배율을 `other`와 `rate`만큼 섞는다. `pivot`·`blend`·`fit`은 그대로다.
+    pub(super) fn mixed_with(mut self, other: &Self, rate: f32) -> Self {
+        self.rect = lerp4(self.rect, other.rect, rate);
+        self.color = lerp4(self.color, other.color, rate);
+        self.angle_deg = lerp(self.angle_deg, other.angle_deg, rate);
+        let (from, to) = (self.transform, other.transform);
+        self.transform = Transform {
+            scale: lerp(from.scale, to.scale, rate),
+            scale_x: lerp(from.scale_x, to.scale_x, rate),
+            scale_y: lerp(from.scale_y, to.scale_y, rate),
+            rotate_deg: lerp(from.rotate_deg, to.rotate_deg, rate),
+            move_x: lerp(from.move_x, to.move_x, rate),
+            move_y: lerp(from.move_y, to.move_y, rate),
+        };
+        self
+    }
+
     /// `block`의 `pivot` 지점을 기준으로 `rect`에 변형을 걸고, 스프라이트의 `dst_px`와 `rotation`을 돌려준다.
     /// 숫자·글자처럼 스프라이트 여럿이 한 부품일 때 `block`은 부품 전체를 감싸는 사각형이다.
     pub(super) fn transformed(&self, block: [f32; 4], rect: [f32; 4]) -> ([f32; 4], [f32; 4]) {
@@ -105,6 +137,10 @@ impl<'a> Ctx<'a> {
 
     pub(super) fn now_ns(&self) -> i64 {
         self.timeline.now_ns()
+    }
+
+    pub(super) fn dt_sec(&self) -> f32 {
+        self.timeline.dt_sec
     }
 
     pub(super) fn timer_ms(&self, id: TimerId) -> Option<f32> {

@@ -28,6 +28,8 @@ pub(super) struct Timeline {
     custom_value: Vec<Slot>,
     pub(super) physics: Vec<PhysicsState>,
     last_now_ns: Option<i64>,
+    /// 앞 프레임부터 지난 시간. 첫 프레임은 0이다.
+    pub(super) dt_sec: f32,
 }
 
 /// 식이 읽는 값. 게임 값은 앱에서, 타이머는 이 프레임의 스냅샷에서 읽는다(사용자 타이머도 식에서 보이게).
@@ -60,6 +62,7 @@ impl Timeline {
             custom_value: vec![Slot::None; custom_count],
             physics: vec![PhysicsState::default(); usize::from(skin.physics_count)],
             last_now_ns: None,
+            dt_sec: 0.0,
         }
     }
 
@@ -71,6 +74,7 @@ impl Timeline {
         self.custom_value.fill(Slot::None);
         self.physics.fill(PhysicsState::default());
         self.last_now_ns = None;
+        self.dt_sec = 0.0;
     }
 
     pub(super) fn now_ns(&self) -> i64 {
@@ -99,6 +103,7 @@ impl Timeline {
             ((now_ns - last).max(0) as f64 / NS_PER_SEC) as f32
         });
         self.last_now_ns = Some(now_ns);
+        self.dt_sec = dt_sec;
 
         self.prev_timers.copy_from_slice(&self.timers);
         for (index, slot) in self
