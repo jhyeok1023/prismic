@@ -3,7 +3,7 @@
 //! 앱이 이름으로 직접 값을 주도록 바꾼다(docs/adr/0040-native-skin-format.md).
 
 use prismic_pskin::expr::{Slot, Values};
-use prismic_pskin::model::OffsetId;
+use prismic_pskin::model::{NoteChartKind, OffsetId};
 use prismic_pskin::names::{PropId, SYSTEM_OFFSETS, TimerId};
 use prismic_skin::pskin_map::{self, LegacyValues};
 use prismic_skin::{
@@ -11,7 +11,9 @@ use prismic_skin::{
     OFFSET_SCRATCHANGLE_1P, SystemOps,
 };
 
+use super::charts::legacy_note_chart_kind;
 use super::{NativeSource, OffsetValue};
+use crate::result_graph::{BpmGraph, NoteColumn, TIMING_WINDOW_COUNT, TimingHistory};
 use crate::skin_draw::{DstOffset, PlaySource};
 use crate::skin_state::{GaugeScale, SkinClock, SkinState};
 
@@ -34,6 +36,8 @@ pub struct LegacyPlaySource<'a> {
     pub system_ops: &'a SystemOps,
     /// `CompiledSkin::offsets` 순서의 사용자 오프셋 값.
     pub custom_offsets: &'a [OffsetValue],
+    /// `TimingHistory::windows_ms`.
+    pub timing_windows_ms: [[i64; 2]; TIMING_WINDOW_COUNT],
     pub now_ns: i64,
 }
 
@@ -95,6 +99,21 @@ impl NativeSource for LegacyPlaySource<'_> {
 
     fn gauge_scale(&self) -> GaugeScale {
         self.state.gauge().1
+    }
+
+    fn timing_history(&self) -> Option<TimingHistory<'_>> {
+        Some(TimingHistory {
+            recent: self.state.recent_offsets(),
+            windows_ms: self.timing_windows_ms,
+        })
+    }
+
+    fn note_distribution(&self, kind: NoteChartKind) -> &[NoteColumn] {
+        self.values.note_distribution(legacy_note_chart_kind(kind))
+    }
+
+    fn bpm_graph(&self) -> Option<BpmGraph<'_>> {
+        self.values.bpm_graph()
     }
 }
 

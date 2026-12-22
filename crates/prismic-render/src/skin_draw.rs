@@ -15,7 +15,7 @@ use crate::layout::{
 };
 use crate::result_graph::{
     BpmChartDraw, BpmGraph, ImageIndexDraw, NoteChartDraw, NoteColumn, StretchedImageDraw,
-    TIMING_WINDOW_COUNT, TimingChartDraw,
+    TIMING_WINDOW_COUNT, TimingChartDraw, TimingHistory,
 };
 use crate::skin_parts::{BarGraphDraw, NumberDraw, SystemFont, TextContext, TextDraw};
 use crate::skin_state::{SkinClock, SkinState};
@@ -1067,8 +1067,7 @@ impl SkinRenderer {
         self.stop_lines.next = 0;
     }
 
-    /// 타이밍 그래프(`#SRC_TIMING_1P`)의 판정 창 띠. PGREAT, GREAT, GOOD, BAD, POOR 순서이고 칸마다
-    /// `[늦은 쪽 끝, 이른 쪽 끝]`(ms, FAST가 양수)이다.
+    /// 타이밍 그래프(`#SRC_TIMING_1P`)의 판정 창 띠. `TimingHistory::windows_ms`와 같다.
     pub fn set_timing_windows(&mut self, windows_ms: [[i64; 2]; TIMING_WINDOW_COUNT]) {
         self.timing_windows_ms = windows_ms;
     }
@@ -1187,7 +1186,11 @@ impl SkinRenderer {
                     index.draw(state, now_ns, value, out);
                 }
                 DrawObject::TimingChart(chart) => {
-                    chart.draw(state, now_ns, &self.timing_windows_ms, out);
+                    let history = TimingHistory {
+                        recent: state.recent_offsets(),
+                        windows_ms: self.timing_windows_ms,
+                    };
+                    chart.draw(state, now_ns, &history, out);
                 }
                 DrawObject::Notes => {
                     let note_offset = self

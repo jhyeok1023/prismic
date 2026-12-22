@@ -97,6 +97,12 @@ impl<'a> Ctx<'a> {
         expr::eval(self.skin.expr(expr), &values)
     }
 
+    /// 흰 1×1 이미지의 스프라이트 번호. 앱이 주지 않았으면 `None`.
+    pub(super) fn white_image(&self) -> Option<usize> {
+        let index = self.skin.white_image();
+        self.sizes.get(index).copied().flatten().map(|_| index)
+    }
+
     pub(super) fn now_ns(&self) -> i64 {
         self.timeline.now_ns()
     }

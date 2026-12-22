@@ -105,6 +105,14 @@ draw {
     text value="chart.title" font="sys" align="left" { key at-ms=0 x=780 y=520 w=480 h=28 }
     text value="chart.artist" font="sys" align="left" { key at-ms=0 x=780 y=556 w=480 h=20 }
 
+    note-chart kind="notes" delay-ms=1000 { key at-ms=0 x=780 y=590 w=440 h=60 }
+    bpm-chart delay-ms=1000 line-width=2 colors="#00ff00 #0000ff #ff0000 #ffff00 #ff00ff #7f7f7f" {
+        key at-ms=0 x=780 y=590 w=440 h=60 alpha=0.8
+    }
+    timing-chart judge-width-ms=120 line-width=2 decay=#true colors="#ffffff #00ff00 #000088 #008800 #888800 #880000 #000000" {
+        key at-ms=0 x=780 y=660 w=440 h=24 alpha=0.8
+    }
+
     sprite timer="ready" after-end="hide" { src image="white"; key at-ms=0 x=0 y=0 w=1280 h=720 color="#000000" alpha=1.0; key at-ms=1000 alpha=0.0 ease="out-cubic" }
     sprite timer="fade-out" { src image="white"; key at-ms=0 x=0 y=0 w=1280 h=720 color="#000000" alpha=0.0; key at-ms=500 alpha=1.0 }
     sprite timer="failed" { src image="white"; key at-ms=0 x=0 y=0 w=1280 h=720 color="#400000" alpha=0.0; key at-ms=1500 alpha=0.8 ease="in-quad" }

@@ -72,8 +72,12 @@ pub(crate) fn sprite_capacity(
     note_capacity + skin_sprites
 }
 
-/// `sprite_capacity`의 자체 형식 스킨판. 차트 그래프와 곡 바 목록은 새 렌더러가 아직 그리지 않아 0으로 센다.
-pub(crate) fn native_sprite_capacity(skin: &CompiledSkin, note_capacity: usize) -> usize {
+/// `sprite_capacity`의 자체 형식 스킨판.
+pub(crate) fn native_sprite_capacity(
+    skin: &CompiledSkin,
+    note_capacity: usize,
+    charts: ChartSizes,
+) -> usize {
     let skin_sprites: usize = skin
         .parts
         .iter()
@@ -100,11 +104,11 @@ pub(crate) fn native_sprite_capacity(skin: &CompiledSkin, note_capacity: usize) 
                     .unwrap_or(0);
                 1 + combo_digits
             }
-            Part::TimingChart(_)
-            | Part::GaugeChart(_)
-            | Part::NoteChart(_)
-            | Part::BpmChart(_)
-            | Part::BarList(_) => 0,
+            Part::TimingChart(chart) => timing_chart_sprite_budget(chart.judge_width_ms),
+            Part::NoteChart(_) => note_chart_sprite_budget(charts.note_columns),
+            Part::BpmChart(_) => bpm_chart_sprite_budget(charts.speed_changes),
+            // 플레이 화면은 게이지 기록과 곡 목록을 주지 않아 그려지지 않는다.
+            Part::GaugeChart(_) | Part::BarList(_) => 0,
         })
         .sum();
     note_capacity + skin_sprites

@@ -219,6 +219,7 @@ mod native {
                 Some(native) => crate::skin_budget::native_sprite_capacity(
                     &native.skin.skin,
                     crate::NOTE_SPRITE_CAPACITY,
+                    info.chart_sizes(),
                 ),
                 None => crate::skin_budget::sprite_capacity(
                     skin.as_ref(),
@@ -1653,6 +1654,7 @@ mod native {
                     values: &view,
                     system_ops: &native.system_ops,
                     custom_offsets: &native.custom_offsets,
+                    timing_windows_ms: timing_windows_ms(),
                     now_ns,
                 };
                 let frame = NativePlayFrame {

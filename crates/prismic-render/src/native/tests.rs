@@ -3,13 +3,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use prismic_bms::{Lane, Note, NoteKind};
 use prismic_pskin::expr::{Slot, Values};
+use prismic_pskin::model::NoteChartKind;
 use prismic_pskin::names::{PropId, TimerId, prop, timer};
 use prismic_pskin::{Settings, load};
 
 use super::{NativePlayFrame, NativeRenderer, NativeSource};
 use crate::layout::{NoteProgress, SpriteBlend, SpriteInstance, SpriteList};
+use crate::result_graph::{
+    BpmGraph, GaugeHistory, NOTE_CHART_CATEGORY_COUNT, NoteColumn, TimingHistory,
+};
 use crate::skin_parts::SystemFont;
-use crate::skin_state::GaugeScale;
+use crate::skin_state::{GaugeScale, RecentOffsets};
 
 const IMAGE_SIZE: [u32; 2] = [100, 100];
 const NS_PER_MS: i64 = 1_000_000;
@@ -507,6 +511,10 @@ impl crate::PlaySource for NoLegacyValues {
     fn rate(&self, _id: i32) -> f32 {
         0.5
     }
+
+    fn note_distribution(&self, _kind: prismic_skin::NoteChartKind) -> &[NoteColumn] {
+        &[[1; NOTE_CHART_CATEGORY_COUNT]; 10]
+    }
 }
 
 /// 저장소의 예제 스킨을 옛 경로 상태(`SkinState`)와 번호 대응표를 거쳐 그린다. 시험 기간의 앱 경로와 같다.
@@ -519,7 +527,8 @@ fn example_skin_draws_through_legacy_values() {
     let skin = load(&path, &Settings::default())
         .unwrap_or_else(|error| panic!("{error}"))
         .skin;
-    let sizes = vec![Some(IMAGE_SIZE); skin.images.len() + skin.videos.len()];
+    let white_image = skin.white_image();
+    let sizes = vec![Some(IMAGE_SIZE); white_image + 1];
     let mut renderer = NativeRenderer::new(skin, &sizes);
     renderer.reset();
     let scale = GaugeScale {
@@ -555,6 +564,7 @@ fn example_skin_draws_through_legacy_values() {
             values: &NoLegacyValues,
             system_ops: &system_ops,
             custom_offsets: &[],
+            timing_windows_ms: [[-16, 16], [-33, 33], [-116, 116], [-250, 250], [-250, 250]],
             now_ns,
         };
         let frame = NativePlayFrame {
@@ -573,4 +583,210 @@ fn example_skin_draws_through_legacy_values() {
     let instances = out.instances();
     // 배경·레인 판·판정선·노트·게이지·점수·판정 문자·콤보·제목이 모두 나와야 한다.
     assert!(instances.len() > 60, "{}", instances.len());
+    assert!(
+        out.batches().iter().any(|batch| batch.image == white_image),
+        "charts"
+    );
+}
+
+/// 차트 그래프 데이터만 주는 값.
+#[derive(Default)]
+struct ChartSource {
+    recent: RecentOffsets,
+    columns: Vec<NoteColumn>,
+    gauge_percent: Vec<f32>,
+    speed_changes: Vec<prismic_bms::SpeedChange>,
+    scene_ms: f32,
+}
+
+impl Values for ChartSource {
+    fn value(&self, _id: PropId) -> Slot {
+        Slot::None
+    }
+
+    fn timer_on(&self, id: TimerId) -> bool {
+        self.timer_elapsed_ms(id).is_some()
+    }
+}
+
+impl NativeSource for ChartSource {
+    fn timer_elapsed_ms(&self, id: TimerId) -> Option<f32> {
+        (id == timer::SCENE).then_some(self.scene_ms)
+    }
+
+    fn gauge_scale(&self) -> GaugeScale {
+        GaugeScale {
+            clear_percent: 80.0,
+            max_percent: 100.0,
+        }
+    }
+
+    fn timing_history(&self) -> Option<TimingHistory<'_>> {
+        Some(TimingHistory {
+            recent: &self.recent,
+            windows_ms: [[-1, 1], [-2, 2], [-5, 5], [-8, 8], [-9, 10]],
+        })
+    }
+
+    fn gauge_history(&self) -> Option<GaugeHistory<'_>> {
+        Some(GaugeHistory {
+            samples_percent: &self.gauge_percent,
+            sample_interval_ms: 500,
+            duration_ms: 1000,
+            border_percent: 80.0,
+            max_percent: 100.0,
+        })
+    }
+
+    fn note_distribution(&self, _kind: NoteChartKind) -> &[NoteColumn] {
+        &self.columns
+    }
+
+    fn bpm_graph(&self) -> Option<BpmGraph<'_>> {
+        Some(BpmGraph {
+            changes: &self.speed_changes,
+            main_bpm: 120.0,
+            min_bpm: 120.0,
+            max_bpm: 240.0,
+            length_ns: 1000 * NS_PER_MS,
+        })
+    }
+}
+
+const PLAYING: NativePlayFrame<'_> = NativePlayFrame {
+    notes: &[],
+    progress: &[],
+    current_beat: 0.0,
+    visible_beats: 4.0,
+    bar_line_beats: &[],
+    bpm_line_beats: &[],
+    stop_line_beats: &[],
+    bga: None,
+};
+
+/// 스킨 이미지가 하나이므로 흰 칸은 1번이다.
+const WHITE_IMAGE: usize = 1;
+
+/// 차트 부품 하나를 그린다. 스킨에는 이미지 `frame`과 흰 칸이 있다.
+fn draw_chart(
+    part: &str,
+    now_ms: i64,
+    source: &ChartSource,
+    play: Option<&NativePlayFrame<'_>>,
+    image_sizes: &[Option<[u32; 2]>],
+) -> Vec<SpriteInstance> {
+    let temp = TempSkin::new(&format!(
+        r##"
+pskin version=1 screen="play" width=1920 height=1080
+image "frame" path="img/frame.png"
+draw {{ {part} }}
+"##
+    ));
+    let skin = load(&temp.dir.join("play.pskin"), &Settings::default())
+        .unwrap_or_else(|error| panic!("{error}"))
+        .skin;
+    assert_eq!(skin.white_image(), WHITE_IMAGE);
+    let mut renderer = NativeRenderer::new(skin, image_sizes);
+    let mut out = SpriteList::with_capacity(256);
+    renderer.draw(now_ms * NS_PER_MS, source, play, &mut BlockFont, &mut out);
+    assert!(out.batches().iter().all(|batch| batch.image == WHITE_IMAGE));
+    out.instances().to_vec()
+}
+
+const CHART_IMAGE_SIZES: [Option<[u32; 2]>; 2] = [Some(IMAGE_SIZE), Some([1, 1])];
+
+#[test]
+fn timing_chart_uses_center_then_line_color_order() {
+    let mut source = ChartSource::default();
+    source.recent.push(3);
+    let sprites = draw_chart(
+        r##"timing-chart judge-width-ms=10 x=100 y=0 w=21 h=10 \
+            colors="#00ff00 #ff0000 #00000000 #00000000 #00000000 #00000000 #00000000""##,
+        0,
+        &source,
+        None,
+        &CHART_IMAGE_SIZES,
+    );
+    let with_color = |color: [f32; 4]| {
+        sprites
+            .iter()
+            .filter(|sprite| sprite.color == color)
+            .map(|sprite| sprite.dst_px)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(with_color([0.0, 1.0, 0.0, 1.0]), [[110.0, 0.0, 1.0, 10.0]]);
+    // FAST 3ms는 가운데에서 오른쪽으로 3칸이다.
+    assert_eq!(with_color([1.0, 0.0, 0.0, 1.0]), [[113.0, 0.0, 1.0, 10.0]]);
+}
+
+#[test]
+fn note_chart_reveals_from_the_left_and_shows_the_cursor_only_while_playing() {
+    let mut column = [0; NOTE_CHART_CATEGORY_COUNT];
+    column[0] = 2;
+    let source = ChartSource {
+        columns: vec![column; 4],
+        scene_ms: 500.0,
+        ..ChartSource::default()
+    };
+    let part =
+        "note-chart delay-ms=1000 background=#false no-gap=#true no-gap-x=#true x=0 y=0 w=40 h=100";
+
+    let cells = draw_chart(part, 2000, &source, None, &CHART_IMAGE_SIZES);
+    // 절반만 드러났으므로 4열 중 2열이고, 세로는 20칸 중 2칸이다.
+    assert_eq!(cells.len(), 2);
+    assert_eq!(cells[1].dst_px, [10.0, 90.0, 10.0, 10.0]);
+
+    let playing = draw_chart(part, 2000, &source, Some(&PLAYING), &CHART_IMAGE_SIZES);
+    assert_eq!(playing.len(), 3);
+    assert_eq!(playing[2].dst_px[0], 20.0, "cursor at 2 s");
+
+    let lead_in = draw_chart(part, -100, &source, Some(&PLAYING), &CHART_IMAGE_SIZES);
+    assert_eq!(lead_in.len(), 2, "no cursor before the song starts");
+}
+
+#[test]
+fn chart_multiplies_the_part_color_and_follows_its_transform() {
+    let source = ChartSource {
+        gauge_percent: vec![50.0, 50.0],
+        ..ChartSource::default()
+    };
+    let sprites = draw_chart(
+        r#"gauge-chart x=100 y=100 w=100 h=100 alpha=0.5 scale=2.0 pivot="top-left""#,
+        0,
+        &source,
+        None,
+        &CHART_IMAGE_SIZES,
+    );
+    assert_eq!(sprites[0].dst_px, [100.0, 100.0, 200.0, 200.0]);
+    // 클리어 기준(80%) 위쪽 20%.
+    assert_close(sprites[1].dst_px[3], 40.0, 1e-3);
+    assert!(sprites.iter().all(|sprite| sprite.color[3] == 0.5));
+}
+
+#[test]
+fn bpm_chart_draws_segments_in_part_colors() {
+    let change = |time_ms: i64, bpm: f64| prismic_bms::SpeedChange {
+        time_ns: time_ms * NS_PER_MS,
+        bpm,
+    };
+    let source = ChartSource {
+        speed_changes: vec![change(0, 120.0), change(1000, 240.0)],
+        ..ChartSource::default()
+    };
+    let part = r##"bpm-chart x=0 y=0 w=100 h=60 line-width=2 \
+        colors="#ff0000 #00ff00 #0000ff #ffff00 #ff00ff #00ffff""##;
+    let sprites = draw_chart(part, 0, &source, None, &CHART_IMAGE_SIZES);
+    let colors: Vec<[f32; 4]> = sprites.iter().map(|sprite| sprite.color).collect();
+    assert_eq!(
+        colors,
+        [
+            [0.0, 1.0, 1.0, 1.0],
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0, 1.0]
+        ],
+        "transition, main, max"
+    );
+
+    let without_white = draw_chart(part, 0, &source, None, &CHART_IMAGE_SIZES[..1]);
+    assert!(without_white.is_empty());
 }

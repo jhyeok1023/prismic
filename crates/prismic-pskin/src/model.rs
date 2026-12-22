@@ -678,6 +678,11 @@ impl CompiledSkin {
         expr.0.get(&self.code)
     }
 
+    /// 차트 그래프를 칠하는 흰 1×1 이미지의 번호. `images`, `videos` 다음 자리이고 스킨 파일에는 없다.
+    pub fn white_image(&self) -> usize {
+        self.images.len() + self.videos.len()
+    }
+
     pub fn timer_count(&self) -> usize {
         usize::from(crate::names::GAME_TIMER_COUNT) + self.custom_timers.len()
     }

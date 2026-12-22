@@ -95,6 +95,42 @@ pub struct GaugeScale {
     pub max_percent: f64,
 }
 
+/// 최근 판정 어긋남(ms, FAST가 양수) `RECENT_OFFSET_COUNT`개의 고리 버퍼.
+#[derive(Debug, Clone)]
+pub struct RecentOffsets {
+    values_ms: [i64; RECENT_OFFSET_COUNT],
+    next: usize,
+    count: usize,
+}
+
+impl Default for RecentOffsets {
+    fn default() -> Self {
+        Self {
+            values_ms: [0; RECENT_OFFSET_COUNT],
+            next: 0,
+            count: 0,
+        }
+    }
+}
+
+impl RecentOffsets {
+    pub fn push(&mut self, offset_ms: i64) {
+        self.values_ms[self.next] = offset_ms;
+        self.next = (self.next + 1) % RECENT_OFFSET_COUNT;
+        self.count = (self.count + 1).min(RECENT_OFFSET_COUNT);
+    }
+
+    /// 오래된 것부터 `(나이 순번, 값)`으로 돌려준다. 순번 0이 가장 오래된 칸이고
+    /// `RECENT_OFFSET_COUNT - 1`이 가장 최근이다. 아직 채우지 않은 칸은 건너뛴다.
+    pub(crate) fn iter_ms(&self) -> impl Iterator<Item = (usize, i64)> + '_ {
+        (0..RECENT_OFFSET_COUNT).filter_map(move |age| {
+            let index = (self.next + age) % RECENT_OFFSET_COUNT;
+            let filled = age >= RECENT_OFFSET_COUNT - self.count;
+            filled.then(|| (age, self.values_ms[index]))
+        })
+    }
+}
+
 /// 스킨이 읽는 플레이 상태(LR2 타이머와 플레이 중 op). 시각은 모두 디스플레이 시각과 같은 축의 차트 시각(ns)이다.
 /// 메인 스레드에서 판정 결과와 키 입력을 받아 갱신한다. 할당하지 않는다.
 #[derive(Debug, Clone)]
@@ -123,10 +159,8 @@ pub struct SkinState {
     lane_length_px: f32,
     lift_px: f32,
     lane_cover_px: f32,
-    /// 최근 PGREAT~BAD 판정의 어긋남(ms, FAST가 양수). `recent_offset_next`가 다음에 쓸 칸이다.
-    recent_offsets_ms: [i64; RECENT_OFFSET_COUNT],
-    recent_offset_next: usize,
-    recent_offset_count: usize,
+    /// 최근 PGREAT~BAD 판정의 어긋남.
+    recent_offsets: RecentOffsets,
     scratch_angle_deg: f64,
     /// 스크래치 첫째·둘째 키를 누르고 있는지. 턴테이블 회전 방향을 정한다.
     scratch_keys_held: [bool; 2],
@@ -168,9 +202,7 @@ impl SkinState {
             lane_length_px: 0.0,
             lift_px: 0.0,
             lane_cover_px: 0.0,
-            recent_offsets_ms: [0; RECENT_OFFSET_COUNT],
-            recent_offset_next: 0,
-            recent_offset_count: 0,
+            recent_offsets: RecentOffsets::default(),
             scratch_angle_deg: 0.0,
             scratch_keys_held: [false; 2],
             last_update_ns: None,
@@ -229,20 +261,12 @@ impl SkinState {
         }
         // beatoraja `AbstractJudgeManager.updateMicro`처럼 POOR 이하는 타이밍 그래프에 넣지 않는다.
         if judge.kind < POOR_KIND {
-            self.recent_offsets_ms[self.recent_offset_next] = -judge.offset_ns / NANOS_PER_MILLI;
-            self.recent_offset_next = (self.recent_offset_next + 1) % RECENT_OFFSET_COUNT;
-            self.recent_offset_count = (self.recent_offset_count + 1).min(RECENT_OFFSET_COUNT);
+            self.recent_offsets.push(-judge.offset_ns / NANOS_PER_MILLI);
         }
     }
 
-    /// 최근 판정 어긋남(ms, FAST가 양수)을 오래된 것부터 `(나이 순번, 값)`으로 돌려준다. 순번 0이 가장 오래된 칸이고
-    /// `RECENT_OFFSET_COUNT - 1`이 가장 최근이다. 아직 채우지 않은 칸은 건너뛴다.
-    pub(crate) fn recent_offsets_ms(&self) -> impl Iterator<Item = (usize, i64)> + '_ {
-        (0..RECENT_OFFSET_COUNT).filter_map(move |age| {
-            let index = (self.recent_offset_next + age) % RECENT_OFFSET_COUNT;
-            let filled = age >= RECENT_OFFSET_COUNT - self.recent_offset_count;
-            filled.then(|| (age, self.recent_offsets_ms[index]))
-        })
+    pub(crate) fn recent_offsets(&self) -> &RecentOffsets {
+        &self.recent_offsets
     }
 
     /// CN을 누르고 있는 동안 켜진다. 켜진 채로 다시 켜도 시작 시각은 그대로다.

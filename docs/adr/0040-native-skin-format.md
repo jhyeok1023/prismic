@@ -121,6 +121,7 @@ beatoraja Lua 스킨(docs/adr/0039-beatoraja-lua-skin.md)은 이 모양에 맞�
 - 새 렌더러는 BGA 영역에 BGA를 직접 그린다(`NativePlayFrame::bga`). 옛 경로와 같은 방식이다.
 - 사용자 타이머 `on`은 장면 시작 때 조건이 참이면 첫 프레임에 켜진다. beatoraja `timer_observe_boolean`과 같게 해서 가져온 스킨이 차분 테스트에서 맞게 하려는 것이다. `on-change`는 첫 프레임에 값만 기록한다.
 - 차트 그래프와 곡 바 목록의 데이터는 `NativeSource`에 기본 구현(빈 데이터)이 있는 메서드로 더한다(옛 `PlaySource`·`SelectSource`와 같은 모양).
+- 차트 그래프 모양은 두 경로가 같은 함수(`prismic-render`의 `result_graph` `*_rects`)로 만든다. 옛 경로를 지울 때까지 식이 두 벌로 갈라지지 않게 하려는 것이다. 흰 1×1 이미지는 스킨 파일에 없고 `prismic-skin-loader`가 이미지 목록 끝(`CompiledSkin::white_image`)에 붙인다.
 - 스킨 글꼴(비트맵)은 가져오기가 `prismic-text`가 다루는 형태로 바꿔서 렌더러가 한 형식만 알게 한다. LR2 가져오기에서는 검증된 `Lr2Font` 파서를 다시 쓴다.
 
 ## 결과

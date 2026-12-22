@@ -634,7 +634,7 @@ gauge cells=50 step-x=10 step-y=0 animation="random" anim-range=3 anim-cycle-ms=
 
 **`hidden-cover`**: HIDDEN+ 덮개. `disappear-line-y`, `line-follows-lift`, `follows-hidden-cover`(기존 `HiddenCover`와 같다).
 
-**`timing-chart`**: 최근 판정 차이 그래프. `judge-width-ms`(필수), `line-width`(1~4, 기본 1), `colors`(필수, 7개: 가운데, 선, PGREAT, GREAT, GOOD, BAD, POOR), `decay`. `src`는 없다(흰 칸을 칠한다).
+**`timing-chart`**: 최근 판정 차이 그래프. `judge-width-ms`(필수), `line-width`(1~4, 기본 1), `colors`(필수, 7개: 가운데, 선, PGREAT, GREAT, GOOD, BAD, POOR), `decay`. `src`는 없다(흰 칸을 칠한다). 부품의 색·알파는 `colors`에 곱하고, 변형은 그래프 전체에 건다(아래 `gauge-chart`·`note-chart`·`bpm-chart`도 같다).
 
 색 목록(`colors`)은 `"#rrggbb #rrggbbaa …"`처럼 공백이나 쉼표로 나눈 문자열이고, 개수가 정확해야 한다.
 
@@ -669,7 +669,7 @@ bar-list center=8 {
 - `graph kind="lamp"`는 프레임 하나가 `bar.lamp` 수(4)칸, `kind="rank"`는 28칸(점수율 27등분, beatoraja `DirectoryBar`)이다.
 - `center`와 그 칸의 `slot`은 필수다. `scroll-duration-ms`(기본 300)·`scroll-bounce`(기본 0)는 `scroll="spring"`일 때만 쓴다.
 
-**`gauge-chart`**·**`note-chart`**·**`bpm-chart`**: 기존 `GaugeChart`·`NoteChart`·`BpmChart` 속성을 kebab-case로 쓴다(`delay-ms`, `line-width`, `kind="notes|judge|early-late"`, `background=#false`, `order-reverse`, `no-gap`, `no-gap-x`, `colors`). `bpm-chart` `colors`는 6개(기본, 최소, 최대, 그 밖, STOP, 바뀌는 선)이고 필수다. 이 셋은 어느 화면에서나 쓸 수 있다.
+**`gauge-chart`**·**`note-chart`**·**`bpm-chart`**: 기존 `GaugeChart`·`NoteChart`·`BpmChart` 속성을 kebab-case로 쓴다(`delay-ms`, `line-width`, `kind="notes|judge|early-late"`, `background=#false`, `order-reverse`, `no-gap`, `no-gap-x`, `colors`). `bpm-chart` `colors`는 6개(기본, 최소, 최대, 그 밖, STOP, 바뀌는 선)이고 필수다. 이 셋은 어느 화면에서나 쓸 수 있지만, 화면이 데이터를 주지 않으면 그리지 않는다(플레이 화면은 게이지 기록을 주지 않는다). `note-chart`는 플레이 중에 지금 곡 위치에 흰 세로선을 긋는다.
 
 10.2절 부품은 플레이 화면, `bar-list`는 곡 선택 화면에서만 쓸 수 있다. `notes`·`now-judge`·`bar-list`는 스킨에 하나뿐이다.
 

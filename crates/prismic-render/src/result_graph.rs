@@ -1,17 +1,17 @@
 //! 결과 화면의 게이지 그래프, 노트 분포 그래프, 곡 선택의 BPM 그래프, 값으로 칸을 고르는 그림(`#SRC_BUTTON`), `#STRETCH`.
-//! 그래프는 흰 1x1 이미지를 색으로 칠한 사각형으로 그린다.
+//! 그래프는 흰 1x1 이미지를 색으로 칠한 사각형으로 그린다. 그래프 모양(`*_rects`)은 자체 형식 경로(`native`)와 함께 쓴다.
 
 use prismic_bms::SpeedChange;
 use prismic_skin::{
     BPM_CHART_COLOR_COUNT, BPM_CHART_COLOR_MAIN, BPM_CHART_COLOR_MAX, BPM_CHART_COLOR_MIN,
     BPM_CHART_COLOR_OTHER, BPM_CHART_COLOR_STOP, BPM_CHART_COLOR_TRANSITION, BpmChart, Element,
     GaugeChart, ImageIndex, NoteChart, NoteChartKind, StretchType, TIMING_COLOR_CENTER,
-    TIMING_COLOR_COUNT, TIMING_COLOR_LINE, TIMING_COLOR_PGREAT, TimingChart,
+    TIMING_COLOR_LINE, TIMING_COLOR_PGREAT, TimingChart,
 };
 
 use crate::layout::{ImageSize, SpriteInstance, SpriteList};
 use crate::skin_draw::{Animated, Placement};
-use crate::skin_state::{RECENT_OFFSET_COUNT, SkinClock, SkinState};
+use crate::skin_state::{RECENT_OFFSET_COUNT, RecentOffsets, SkinClock};
 
 /// 노트 분포 그래프 한 열(1초)의 분류별 노트 수. 분류 번호는 `NoteChartKind`마다 다르고
 /// beatoraja `SkinNoteDistributionGraph`와 같다(종류 7개, 판정 6개, FAST/SLOW 10개).
@@ -40,26 +40,31 @@ pub struct BpmGraph<'a> {
     pub length_ns: i64,
 }
 
-type Rgb = [f32; 3];
+pub(crate) type Rgba = [f32; 4];
 
-const fn rgb(hex: u32) -> Rgb {
+const fn rgb(hex: u32) -> Rgba {
     [
         ((hex >> 16) & 0xff) as f32 / 255.0,
         ((hex >> 8) & 0xff) as f32 / 255.0,
         (hex & 0xff) as f32 / 255.0,
+        1.0,
     ]
+}
+
+const fn gray(level: f32) -> Rgba {
+    [level, level, level, 1.0]
 }
 
 /// beatoraja `SkinGaugeGraphObject` 기본 색 중 NORMAL 게이지(그룹 2)의 색.
 /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/result/SkinGaugeGraphObject.java
-const GAUGE_BORDER_LINE: Rgb = rgb(0xff0000);
-const GAUGE_BORDER_AREA: Rgb = rgb(0x440000);
-const GAUGE_LINE: Rgb = rgb(0x00ff00);
-const GAUGE_AREA: Rgb = rgb(0x004400);
+const GAUGE_BORDER_LINE: Rgba = rgb(0xff0000);
+const GAUGE_BORDER_AREA: Rgba = rgb(0x440000);
+const GAUGE_LINE: Rgba = rgb(0x00ff00);
+const GAUGE_AREA: Rgba = rgb(0x004400);
 
 /// beatoraja `SkinNoteDistributionGraph.JGRAPH`.
 /// https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/SkinNoteDistributionGraph.java
-const NOTE_COLORS: [Rgb; 7] = [
+const NOTE_COLORS: [Rgba; 7] = [
     rgb(0x44ff44),
     rgb(0x228822),
     rgb(0xff4444),
@@ -68,7 +73,7 @@ const NOTE_COLORS: [Rgb; 7] = [
     rgb(0xcccccc),
     rgb(0x880000),
 ];
-const JUDGE_COLORS: [Rgb; 6] = [
+const JUDGE_COLORS: [Rgba; 6] = [
     rgb(0x555555),
     rgb(0x0088ff),
     rgb(0x00ff88),
@@ -76,7 +81,7 @@ const JUDGE_COLORS: [Rgb; 6] = [
     rgb(0xff8800),
     rgb(0xff0000),
 ];
-const EARLY_LATE_COLORS: [Rgb; 10] = [
+const EARLY_LATE_COLORS: [Rgba; 10] = [
     rgb(0x555555),
     rgb(0x44ff44),
     rgb(0x0088ff),
@@ -94,14 +99,14 @@ const NOTE_CELL_SIZE: f32 = 4.0;
 const NOTE_CHART_MIN_ROWS: u32 = 20;
 const NOTE_CHART_MAX_ROWS: u32 = 100;
 const NOTE_CHART_ROW_STEP: u32 = 10;
-const NOTE_CHART_BACKGROUND: [f32; 4] = [0.0, 0.0, 0.0, 0.8];
+const NOTE_CHART_BACKGROUND: Rgba = [0.0, 0.0, 0.0, 0.8];
 const NOTE_CHART_BAND_ROWS: u32 = 10;
 const NOTE_CHART_BAND_COLOR_STEP: f32 = 0.007;
 const NOTE_CHART_MINOR_GRID_SECONDS: usize = 10;
 const NOTE_CHART_MAJOR_GRID_SECONDS: usize = 60;
 const NOTE_CHART_MINOR_GRID_GRAY: f32 = 0.125;
 const NOTE_CHART_MAJOR_GRID_GRAY: f32 = 0.25;
-const WHITE_UV: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+pub(crate) const WHITE_UV: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 /// beatoraja `SkinNoteDistributionGraph`가 플레이 중 현재 위치에 긋는 선의 폭(그래프 텍스처 px).
 const NOTE_CHART_CURSOR_WIDTH: f32 = 3.0;
 const MILLIS_PER_SECOND: f32 = 1000.0;
@@ -117,34 +122,39 @@ struct Painter<'a> {
 }
 
 impl Painter<'_> {
-    fn fill(&self, rect_px: [f32; 4], color: Rgb, alpha: f32, out: &mut SpriteList) {
-        if rect_px[2] <= 0.0 || rect_px[3] <= 0.0 {
-            return;
-        }
+    fn fill(&self, rect_px: [f32; 4], color: Rgba, out: &mut SpriteList) {
         let tint = self.placement.color;
         out.push(
             self.animated.sprite.image,
             self.animated.motion.blend(),
             SpriteInstance {
-                color: [
-                    color[0] * tint[0],
-                    color[1] * tint[1],
-                    color[2] * tint[2],
-                    alpha * tint[3],
-                ],
+                color: std::array::from_fn(|channel| color[channel] * tint[channel]),
                 ..SpriteInstance::plain(rect_px, WHITE_UV)
             },
         );
     }
 }
 
+/// 폭이나 높이가 없는 사각형을 거른다. 그래프 모양 함수는 잘린 사각형을 음수 크기로 낼 수 있다.
+fn skip_empty(mut fill: impl FnMut([f32; 4], Rgba)) -> impl FnMut([f32; 4], Rgba) {
+    move |rect_px, color| {
+        if rect_px[2] > 0.0 && rect_px[3] > 0.0 {
+            fill(rect_px, color);
+        }
+    }
+}
+
 /// 그래프가 왼쪽부터 드러난 비율. beatoraja 그래프들의 `render = min(1, time / delay)`.
 fn reveal_rate(animated: &Animated, delay_ms: i32, clock: &dyn SkinClock, now_ns: i64) -> f32 {
+    let elapsed_ms = clock.timer_ms(animated.motion.timer(), now_ns).unwrap_or(0);
+    reveal_rate_at(elapsed_ms as f32, delay_ms)
+}
+
+pub(crate) fn reveal_rate_at(elapsed_ms: f32, delay_ms: i32) -> f32 {
     if delay_ms <= 0 {
         return 1.0;
     }
-    let elapsed_ms = clock.timer_ms(animated.motion.timer(), now_ns).unwrap_or(0);
-    (elapsed_ms as f32 / delay_ms as f32).clamp(0.0, 1.0)
+    (elapsed_ms / delay_ms as f32).clamp(0.0, 1.0)
 }
 
 #[derive(Debug, Clone)]
@@ -164,8 +174,6 @@ impl GaugeChartDraw {
         })
     }
 
-    /// beatoraja `SkinGaugeGraphObject`처럼 경계 위·아래 바탕을 칠하고, 샘플마다 가로선과 다음 샘플로 잇는
-    /// 세로선을 그린다. 선 색은 경계(클리어 기준) 아래와 위가 다르다.
     pub(crate) fn draw(
         &self,
         clock: &dyn SkinClock,
@@ -173,9 +181,7 @@ impl GaugeChartDraw {
         history: Option<GaugeHistory<'_>>,
         out: &mut SpriteList,
     ) {
-        let Some(history) = history.filter(|history| {
-            history.duration_ms > 0 && history.max_percent > 0.0 && history.sample_interval_ms > 0
-        }) else {
+        let Some(history) = history else {
             return;
         };
         let Some(placement) = self.animated.place(clock, now_ns) else {
@@ -185,107 +191,110 @@ impl GaugeChartDraw {
             animated: &self.animated,
             placement: &placement,
         };
-        let [x, y, w, h] = placement.rect_px;
-        let bottom = y + h;
-        let border_rate = (history.border_percent / history.max_percent).clamp(0.0, 1.0);
-        painter.fill([x, y, w, h], GAUGE_AREA, 1.0, out);
-        painter.fill(
-            [x, y, w, h * (1.0 - border_rate)],
-            GAUGE_BORDER_AREA,
-            1.0,
-            out,
+        gauge_chart_rects(
+            placement.rect_px,
+            self.line_width_px,
+            reveal_rate(&self.animated, self.delay_ms, clock, now_ns),
+            &history,
+            |rect_px, color| painter.fill(rect_px, color, out),
         );
-
-        let line = self.line_width_px;
-        let line_span = (h - line).max(0.0);
-        let reveal_right = x + w * reveal_rate(&self.animated, self.delay_ms, clock, now_ns);
-        let x_at = |index: usize| {
-            let time_ms = index as i64 * history.sample_interval_ms;
-            x + (time_ms as f32 / history.duration_ms as f32).min(1.0) * (w - 1.0)
-        };
-        // 선 위쪽 y(아래 변에서 값만큼 올라간 자리).
-        let top_at = |percent: f32| {
-            bottom - (percent / history.max_percent).clamp(0.0, 1.0) * line_span - line
-        };
-        let border_top = top_at(history.border_percent);
-        let line_color = |percent: f32| {
-            if percent < history.border_percent {
-                GAUGE_LINE
-            } else {
-                GAUGE_BORDER_LINE
-            }
-        };
-        for (index, pair) in history.samples_percent.windows(2).enumerate() {
-            let [from, to] = [pair[0], pair[1]];
-            let left = x_at(index);
-            if left >= reveal_right {
-                break;
-            }
-            let right = x_at(index + 1).min(reveal_right);
-            let from_top = top_at(from);
-            painter.fill(
-                [left, from_top, right - left + line, line],
-                line_color(from),
-                1.0,
-                out,
-            );
-            if right < x_at(index + 1) {
-                break;
-            }
-            let to_top = top_at(to);
-            let (upper, lower) = (from_top.min(to_top), from_top.max(to_top));
-            // 경계를 가로지르는 세로선은 경계에서 나눠 아래는 경계 아래 색, 위는 경계 위 색으로 칠한다.
-            let split = border_top.clamp(upper, lower);
-            painter.fill(
-                [right, upper, line, split - upper],
-                GAUGE_BORDER_LINE,
-                1.0,
-                out,
-            );
-            painter.fill([right, split, line, lower - split], GAUGE_LINE, 1.0, out);
-        }
     }
+}
+
+/// beatoraja `SkinGaugeGraphObject`처럼 경계 위·아래 바탕을 칠하고, 샘플마다 가로선과 다음 샘플로 잇는
+/// 세로선을 그린다. 선 색은 경계(클리어 기준) 아래와 위가 다르다. `reveal`은 왼쪽부터 드러난 비율이다.
+pub(crate) fn gauge_chart_rects(
+    [x, y, w, h]: [f32; 4],
+    line: f32,
+    reveal: f32,
+    history: &GaugeHistory<'_>,
+    fill: impl FnMut([f32; 4], Rgba),
+) {
+    if history.duration_ms <= 0 || history.max_percent <= 0.0 || history.sample_interval_ms <= 0 {
+        return;
+    }
+    let mut fill = skip_empty(fill);
+    let bottom = y + h;
+    let border_rate = (history.border_percent / history.max_percent).clamp(0.0, 1.0);
+    fill([x, y, w, h], GAUGE_AREA);
+    fill([x, y, w, h * (1.0 - border_rate)], GAUGE_BORDER_AREA);
+
+    let line_span = (h - line).max(0.0);
+    let reveal_right = x + w * reveal;
+    let x_at = |index: usize| {
+        let time_ms = index as i64 * history.sample_interval_ms;
+        x + (time_ms as f32 / history.duration_ms as f32).min(1.0) * (w - 1.0)
+    };
+    // 선 위쪽 y(아래 변에서 값만큼 올라간 자리).
+    let top_at =
+        |percent: f32| bottom - (percent / history.max_percent).clamp(0.0, 1.0) * line_span - line;
+    let border_top = top_at(history.border_percent);
+    let line_color = |percent: f32| {
+        if percent < history.border_percent {
+            GAUGE_LINE
+        } else {
+            GAUGE_BORDER_LINE
+        }
+    };
+    for (index, pair) in history.samples_percent.windows(2).enumerate() {
+        let [from, to] = [pair[0], pair[1]];
+        let left = x_at(index);
+        if left >= reveal_right {
+            break;
+        }
+        let right = x_at(index + 1).min(reveal_right);
+        let from_top = top_at(from);
+        fill(
+            [left, from_top, right - left + line, line],
+            line_color(from),
+        );
+        if right < x_at(index + 1) {
+            break;
+        }
+        let to_top = top_at(to);
+        let (upper, lower) = (from_top.min(to_top), from_top.max(to_top));
+        // 경계를 가로지르는 세로선은 경계에서 나눠 아래는 경계 아래 색, 위는 경계 위 색으로 칠한다.
+        let split = border_top.clamp(upper, lower);
+        fill([right, upper, line, split - upper], GAUGE_BORDER_LINE);
+        fill([right, split, line, lower - split], GAUGE_LINE);
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NoteChartStyle {
+    pub(crate) kind: NoteChartKind,
+    pub(crate) background: bool,
+    pub(crate) order_reverse: bool,
+    pub(crate) no_gap: bool,
+    pub(crate) no_gap_x: bool,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct NoteChartDraw {
     animated: Animated,
-    kind: NoteChartKind,
     delay_ms: i32,
-    background_off: bool,
-    order_reverse: bool,
-    no_gap: bool,
-    no_gap_x: bool,
+    style: NoteChartStyle,
 }
 
 impl NoteChartDraw {
     pub(crate) fn new(chart: &NoteChart, sizes: &[ImageSize]) -> Option<Self> {
         Some(Self {
             animated: Animated::new(&chart.element, sizes)?,
-            kind: chart.kind,
             delay_ms: chart.delay_ms,
-            background_off: chart.background_off,
-            order_reverse: chart.order_reverse,
-            no_gap: chart.no_gap,
-            no_gap_x: chart.no_gap_x,
+            style: NoteChartStyle {
+                kind: chart.kind,
+                background: !chart.background_off,
+                order_reverse: chart.order_reverse,
+                no_gap: chart.no_gap,
+                no_gap_x: chart.no_gap_x,
+            },
         })
     }
 
     pub(crate) fn kind(&self) -> NoteChartKind {
-        self.kind
+        self.style.kind
     }
 
-    fn colors(&self) -> &'static [Rgb] {
-        match self.kind {
-            NoteChartKind::Notes => &NOTE_COLORS,
-            NoteChartKind::Judge => &JUDGE_COLORS,
-            NoteChartKind::EarlyLate => &EARLY_LATE_COLORS,
-        }
-    }
-
-    /// beatoraja `SkinNoteDistributionGraph`처럼 1초 한 열, 노트 하나 한 칸으로 아래부터 분류 순서대로 쌓는다.
-    /// 세로 칸 수는 20부터 10 단위로 늘리고 100에서 멈춘다. `cursor_ms`(플레이 중 곡 시각)가 있으면 그 자리에
-    /// 흰 세로선을 긋는다.
     pub(crate) fn draw(
         &self,
         clock: &dyn SkinClock,
@@ -304,93 +313,116 @@ impl NoteChartDraw {
             animated: &self.animated,
             placement: &placement,
         };
-        let colors = self.colors();
-        let rows = note_chart_rows(columns, colors.len());
-        let [x, y, w, h] = placement.rect_px;
-        let bottom = y + h;
-        let scale_x = w / (columns.len() as f32 * NOTE_CELL_PITCH);
-        let scale_y = h / (rows as f32 * NOTE_CELL_PITCH);
+        note_chart_rects(
+            placement.rect_px,
+            &self.style,
+            reveal_rate(&self.animated, self.delay_ms, clock, now_ns),
+            columns,
+            cursor_ms,
+            |rect_px, color| painter.fill(rect_px, color, out),
+        );
+    }
+}
 
-        if !self.background_off {
-            painter.fill([x, y, w, h], [0.0; 3], NOTE_CHART_BACKGROUND[3], out);
-            let mut row = NOTE_CHART_BAND_ROWS;
-            while row < rows {
-                let level = NOTE_CHART_BAND_COLOR_STEP * row as f32;
-                let band_bottom = bottom - row as f32 * NOTE_CELL_PITCH * scale_y;
-                let band_h =
-                    (NOTE_CHART_BAND_ROWS as f32 * NOTE_CELL_PITCH * scale_y).min(band_bottom - y);
-                painter.fill(
-                    [x, band_bottom - band_h, w, band_h],
-                    [level, level, 0.0],
-                    1.0,
-                    out,
-                );
-                row += NOTE_CHART_BAND_ROWS;
-            }
-            for second in (0..columns.len()).step_by(NOTE_CHART_MINOR_GRID_SECONDS) {
-                let gray = if second % NOTE_CHART_MAJOR_GRID_SECONDS == 0 {
-                    NOTE_CHART_MAJOR_GRID_GRAY
-                } else {
-                    NOTE_CHART_MINOR_GRID_GRAY
-                };
-                let line_x = x + second as f32 * NOTE_CELL_PITCH * scale_x;
-                painter.fill([line_x, y, scale_x, h], [gray; 3], 1.0, out);
-            }
+/// beatoraja `SkinNoteDistributionGraph`처럼 1초 한 열, 노트 하나 한 칸으로 아래부터 분류 순서대로 쌓는다.
+/// 세로 칸 수는 20부터 10 단위로 늘리고 100에서 멈춘다. `cursor_ms`(플레이 중 곡 시각)가 있으면 그 자리에
+/// 흰 세로선을 긋는다. `reveal`은 왼쪽부터 드러난 비율이다. `columns`가 비어 있으면 그리지 않는다.
+pub(crate) fn note_chart_rects(
+    [x, y, w, h]: [f32; 4],
+    style: &NoteChartStyle,
+    reveal: f32,
+    columns: &[NoteColumn],
+    cursor_ms: Option<i64>,
+    fill: impl FnMut([f32; 4], Rgba),
+) {
+    if columns.is_empty() {
+        return;
+    }
+    let mut fill = skip_empty(fill);
+    let colors: &[Rgba] = match style.kind {
+        NoteChartKind::Notes => &NOTE_COLORS,
+        NoteChartKind::Judge => &JUDGE_COLORS,
+        NoteChartKind::EarlyLate => &EARLY_LATE_COLORS,
+    };
+    let rows = note_chart_rows(columns, colors.len());
+    let bottom = y + h;
+    let scale_x = w / (columns.len() as f32 * NOTE_CELL_PITCH);
+    let scale_y = h / (rows as f32 * NOTE_CELL_PITCH);
+
+    if style.background {
+        fill([x, y, w, h], NOTE_CHART_BACKGROUND);
+        let mut row = NOTE_CHART_BAND_ROWS;
+        while row < rows {
+            let level = NOTE_CHART_BAND_COLOR_STEP * row as f32;
+            let band_bottom = bottom - row as f32 * NOTE_CELL_PITCH * scale_y;
+            let band_h =
+                (NOTE_CHART_BAND_ROWS as f32 * NOTE_CELL_PITCH * scale_y).min(band_bottom - y);
+            fill(
+                [x, band_bottom - band_h, w, band_h],
+                [level, level, 0.0, 1.0],
+            );
+            row += NOTE_CHART_BAND_ROWS;
         }
+        for second in (0..columns.len()).step_by(NOTE_CHART_MINOR_GRID_SECONDS) {
+            let level = if second % NOTE_CHART_MAJOR_GRID_SECONDS == 0 {
+                NOTE_CHART_MAJOR_GRID_GRAY
+            } else {
+                NOTE_CHART_MINOR_GRID_GRAY
+            };
+            let line_x = x + second as f32 * NOTE_CELL_PITCH * scale_x;
+            fill([line_x, y, scale_x, h], gray(level));
+        }
+    }
 
-        let reveal_right = x + w * reveal_rate(&self.animated, self.delay_ms, clock, now_ns);
-        let cell_w = if self.no_gap_x {
+    let reveal_right = x + w * reveal;
+    let cell_px = |no_gap: bool| {
+        if no_gap {
             NOTE_CELL_PITCH
         } else {
             NOTE_CELL_SIZE
-        } * scale_x;
-        let cell_h = if self.no_gap {
-            NOTE_CELL_PITCH
-        } else {
-            NOTE_CELL_SIZE
-        } * scale_y;
-        let pitch_y = NOTE_CELL_PITCH * scale_y;
-        for (second, column) in columns.iter().enumerate() {
-            let left = x + second as f32 * NOTE_CELL_PITCH * scale_x;
-            if left >= reveal_right {
-                break;
-            }
-            let width = cell_w.min(reveal_right - left);
-            let mut stacked = 0u32;
-            for step in 0..colors.len() {
-                let category = if self.order_reverse {
-                    colors.len() - 1 - step
-                } else {
-                    step
-                };
-                let count = u32::from(column[category]).min(rows.saturating_sub(stacked));
-                if count == 0 {
-                    continue;
-                }
-                let color = colors[category];
-                if self.no_gap {
-                    let top = bottom - (stacked + count) as f32 * pitch_y;
-                    painter.fill([left, top, width, count as f32 * pitch_y], color, 1.0, out);
-                } else {
-                    for row in stacked..stacked + count {
-                        let top = bottom - row as f32 * pitch_y - cell_h;
-                        painter.fill([left, top, width, cell_h], color, 1.0, out);
-                    }
-                }
-                stacked += count;
-            }
         }
-        if let Some(cursor_ms) = cursor_ms {
-            let seconds = cursor_ms as f32 / MILLIS_PER_SECOND;
-            let cursor_x = x + seconds * NOTE_CELL_PITCH * scale_x;
-            if cursor_x < x + w {
-                painter.fill(
-                    [cursor_x, y, NOTE_CHART_CURSOR_WIDTH * scale_x, h],
-                    [1.0; 3],
-                    1.0,
-                    out,
-                );
+    };
+    let cell_w = cell_px(style.no_gap_x) * scale_x;
+    let cell_h = cell_px(style.no_gap) * scale_y;
+    let pitch_y = NOTE_CELL_PITCH * scale_y;
+    for (second, column) in columns.iter().enumerate() {
+        let left = x + second as f32 * NOTE_CELL_PITCH * scale_x;
+        if left >= reveal_right {
+            break;
+        }
+        let width = cell_w.min(reveal_right - left);
+        let mut stacked = 0u32;
+        for step in 0..colors.len() {
+            let category = if style.order_reverse {
+                colors.len() - 1 - step
+            } else {
+                step
+            };
+            let count = u32::from(column[category]).min(rows.saturating_sub(stacked));
+            if count == 0 {
+                continue;
             }
+            let color = colors[category];
+            if style.no_gap {
+                let top = bottom - (stacked + count) as f32 * pitch_y;
+                fill([left, top, width, count as f32 * pitch_y], color);
+            } else {
+                for row in stacked..stacked + count {
+                    let top = bottom - row as f32 * pitch_y - cell_h;
+                    fill([left, top, width, cell_h], color);
+                }
+            }
+            stacked += count;
+        }
+    }
+    if let Some(cursor_ms) = cursor_ms {
+        let seconds = cursor_ms as f32 / MILLIS_PER_SECOND;
+        let cursor_x = x + seconds * NOTE_CELL_PITCH * scale_x;
+        if cursor_x < x + w {
+            fill(
+                [cursor_x, y, NOTE_CHART_CURSOR_WIDTH * scale_x, h],
+                gray(1.0),
+            );
         }
     }
 }
@@ -601,7 +633,7 @@ pub(crate) struct BpmChartDraw {
     animated: Animated,
     delay_ms: i32,
     line_width_px: f32,
-    colors: [Rgb; BPM_CHART_COLOR_COUNT],
+    colors: [Rgba; BPM_CHART_COLOR_COUNT],
 }
 
 impl BpmChartDraw {
@@ -612,7 +644,7 @@ impl BpmChartDraw {
             line_width_px: chart.line_width_px.max(1) as f32,
             colors: chart
                 .colors
-                .map(|[r, g, b]| [r, g, b].map(|channel| f32::from(channel) / 255.0)),
+                .map(|[r, g, b]| [r, g, b, u8::MAX].map(|channel| f32::from(channel) / 255.0)),
         })
     }
 
@@ -634,24 +666,36 @@ impl BpmChartDraw {
             animated: &self.animated,
             placement: &placement,
         };
-        let [x, y, w, h] = placement.rect_px;
-        let bottom = y + h;
-        let reveal_w = w * reveal_rate(&self.animated, self.delay_ms, clock, now_ns);
-        bpm_graph_rects(
-            &graph,
-            [w, h],
+        bpm_chart_rects(
+            placement.rect_px,
             self.line_width_px,
-            |[left, up, width, height], color| {
-                let width = width.min(reveal_w - left);
-                painter.fill(
-                    [x + left, bottom - up - height, width, height],
-                    self.colors[color],
-                    1.0,
-                    out,
-                );
-            },
+            reveal_rate(&self.animated, self.delay_ms, clock, now_ns),
+            &graph,
+            &self.colors,
+            |rect_px, color| painter.fill(rect_px, color, out),
         );
     }
+}
+
+/// `bpm_graph_rects`를 화면 좌표로 옮기고 드러난 폭(`reveal` 비율)까지만 낸다. `colors`는 `BPM_CHART_COLOR_*` 순서다.
+pub(crate) fn bpm_chart_rects(
+    [x, y, w, h]: [f32; 4],
+    line: f32,
+    reveal: f32,
+    graph: &BpmGraph<'_>,
+    colors: &[Rgba; BPM_CHART_COLOR_COUNT],
+    fill: impl FnMut([f32; 4], Rgba),
+) {
+    let mut fill = skip_empty(fill);
+    let bottom = y + h;
+    let reveal_w = w * reveal;
+    bpm_graph_rects(graph, [w, h], line, |[left, up, width, height], color| {
+        let width = width.min(reveal_w - left);
+        fill(
+            [x + left, bottom - up - height, width, height],
+            colors[color],
+        );
+    });
 }
 
 /// beatoraja `SkinBPMGraph.updateTexture`의 사각형들. 좌표는 그래프 왼쪽 아래 원점, 위가 +y다.
@@ -714,7 +758,7 @@ pub(crate) fn bpm_graph_rects(
 pub const TIMING_WINDOW_COUNT: usize = 5;
 /// beatoraja `SkinTimingVisualizer`가 배경에 10ms마다 긋는 눈금(검정, 알파 0.25).
 const TIMING_GRID_STEP_MS: i64 = 10;
-const TIMING_GRID_ALPHA: f32 = 0.25;
+const TIMING_GRID_COLOR: Rgba = [0.0, 0.0, 0.0, 0.25];
 /// beatoraja는 최근 판정 선 알파를 `선 색 알파 / 100 × (순번 + 1)`로 준다(가장 최근이 순번 99).
 const TIMING_LINE_ALPHA_STEPS: f32 = 100.0;
 
@@ -726,101 +770,116 @@ pub fn timing_chart_sprite_budget(judge_width_ms: i32) -> usize {
     center_and_bands + grid + RECENT_OFFSET_COUNT
 }
 
+/// 타이밍 그래프에 그릴 데이터.
+#[derive(Debug, Clone, Copy)]
+pub struct TimingHistory<'a> {
+    pub recent: &'a RecentOffsets,
+    /// 판정 창 띠. PGREAT, GREAT, GOOD, BAD, POOR 순서이고 칸마다 `[늦은 쪽 끝, 이른 쪽 끝]`(ms, FAST가 양수)이다.
+    pub windows_ms: [[i64; 2]; TIMING_WINDOW_COUNT],
+}
+
+/// 색 순서는 스킨 형식마다 다르므로 이름으로 받는다.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TimingChartStyle {
+    pub(crate) judge_width_ms: i64,
+    pub(crate) line_width_px: f32,
+    pub(crate) line_color: Rgba,
+    pub(crate) center_color: Rgba,
+    pub(crate) window_colors: [Rgba; TIMING_WINDOW_COUNT],
+    pub(crate) decay: bool,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct TimingChartDraw {
     animated: Animated,
-    judge_width_ms: i64,
-    line_width_px: f32,
-    colors: [[f32; 4]; TIMING_COLOR_COUNT],
-    draw_decay: bool,
+    style: TimingChartStyle,
 }
 
 impl TimingChartDraw {
     pub(crate) fn new(chart: &TimingChart, sizes: &[ImageSize]) -> Option<Self> {
+        let color = |index: usize| chart.colors[index].map(|channel| f32::from(channel) / 255.0);
         Some(Self {
             animated: Animated::new(&chart.element, sizes)?,
-            judge_width_ms: i64::from(chart.judge_width_ms),
-            line_width_px: chart.line_width_px as f32,
-            colors: chart
-                .colors
-                .map(|rgba| rgba.map(|channel| f32::from(channel) / 255.0)),
-            draw_decay: chart.draw_decay,
+            style: TimingChartStyle {
+                judge_width_ms: i64::from(chart.judge_width_ms),
+                line_width_px: chart.line_width_px as f32,
+                line_color: color(TIMING_COLOR_LINE),
+                center_color: color(TIMING_COLOR_CENTER),
+                window_colors: std::array::from_fn(|window| color(TIMING_COLOR_PGREAT + window)),
+                decay: chart.draw_decay,
+            },
         })
     }
 
-    /// beatoraja `SkinTimingVisualizer`처럼 ±`judge_width_ms`를 `2 × judge_width_ms + 1`칸으로 나눈 배경(판정 창 띠,
-    /// 가운데 선, 10ms 눈금) 위에 최근 판정 선을 그린다. FAST가 오른쪽이다.
-    /// `windows_ms`는 `SkinRenderer::set_timing_windows`와 같다.
     pub(crate) fn draw(
         &self,
-        state: &SkinState,
+        clock: &dyn SkinClock,
         now_ns: i64,
-        windows_ms: &[[i64; 2]; TIMING_WINDOW_COUNT],
+        history: &TimingHistory<'_>,
         out: &mut SpriteList,
     ) {
-        let Some(placement) = self.animated.place(state, now_ns) else {
+        let Some(placement) = self.animated.place(clock, now_ns) else {
             return;
         };
         let painter = Painter {
             animated: &self.animated,
             placement: &placement,
         };
-        let [x, y, w, h] = placement.rect_px;
-        let center = self.judge_width_ms;
-        let cell_w = w / (center * 2 + 1) as f32;
-        let x_of_cell = |cell: i64| x + cell as f32 * cell_w;
-        let fill_cells = |from: i64, to: i64, color: [f32; 4], out: &mut SpriteList| {
-            if to > from {
-                painter.fill(
-                    [x_of_cell(from), y, (to - from) as f32 * cell_w, h],
-                    [color[0], color[1], color[2]],
-                    color[3],
-                    out,
-                );
-            }
-        };
-        // 안쪽 창부터 바깥으로, 앞 창이 칠하지 않은 부분만 칠한다.
-        fill_cells(center, center + 1, self.colors[TIMING_COLOR_CENTER], out);
-        let (mut left_edge, mut right_edge) = (center, center + 1);
-        for (window, color) in windows_ms.iter().zip(&self.colors[TIMING_COLOR_PGREAT..]) {
-            let left = center + window[0].clamp(-center, center);
-            let right = center + window[1].clamp(-center, center) + 1;
-            if left < left_edge {
-                fill_cells(left, left_edge, *color, out);
-                left_edge = left;
-            }
-            if right > right_edge {
-                fill_cells(right_edge, right, *color, out);
-                right_edge = right;
-            }
-        }
-        let mut grid = center % TIMING_GRID_STEP_MS;
-        while grid < center * 2 + 1 {
-            painter.fill(
-                [x_of_cell(grid), y, cell_w, h],
-                [0.0; 3],
-                TIMING_GRID_ALPHA,
-                out,
-            );
-            grid += TIMING_GRID_STEP_MS;
-        }
+        timing_chart_rects(placement.rect_px, &self.style, history, |rect_px, color| {
+            painter.fill(rect_px, color, out);
+        });
+    }
+}
 
-        let line = self.colors[TIMING_COLOR_LINE];
-        let rate = w / (center * 2 + 1) as f32;
-        for (age, offset_ms) in state.recent_offsets_ms() {
-            if offset_ms.abs() > center {
-                continue;
-            }
-            let alpha = line[3] / TIMING_LINE_ALPHA_STEPS * (age + 1) as f32;
-            let left = x + (w - self.line_width_px) / 2.0 + offset_ms as f32 * rate;
-            let rect = if self.draw_decay {
-                // beatoraja는 오래된 선일수록 짧게 그리고 세로 가운데를 맞춘다.
-                let line_h = h * age as f32 / RECENT_OFFSET_COUNT as f32;
-                [left, y + (h - line_h) / 2.0, self.line_width_px, line_h]
-            } else {
-                [left, y, self.line_width_px, h]
-            };
-            painter.fill(rect, [line[0], line[1], line[2]], alpha, out);
+/// beatoraja `SkinTimingVisualizer`처럼 ±`judge_width_ms`를 `2 × judge_width_ms + 1`칸으로 나눈 배경(판정 창 띠,
+/// 가운데 선, 10ms 눈금) 위에 최근 판정 선을 그린다. FAST가 오른쪽이다.
+pub(crate) fn timing_chart_rects(
+    [x, y, w, h]: [f32; 4],
+    style: &TimingChartStyle,
+    history: &TimingHistory<'_>,
+    fill: impl FnMut([f32; 4], Rgba),
+) {
+    let mut fill = skip_empty(fill);
+    let center = style.judge_width_ms;
+    let cell_w = w / (center * 2 + 1) as f32;
+    let cells_rect =
+        |from: i64, to: i64| [x + from as f32 * cell_w, y, (to - from) as f32 * cell_w, h];
+    // 안쪽 창부터 바깥으로, 앞 창이 칠하지 않은 부분만 칠한다.
+    fill(cells_rect(center, center + 1), style.center_color);
+    let (mut left_edge, mut right_edge) = (center, center + 1);
+    for (window, color) in history.windows_ms.iter().zip(&style.window_colors) {
+        let left = center + window[0].clamp(-center, center);
+        let right = center + window[1].clamp(-center, center) + 1;
+        if left < left_edge {
+            fill(cells_rect(left, left_edge), *color);
+            left_edge = left;
         }
+        if right > right_edge {
+            fill(cells_rect(right_edge, right), *color);
+            right_edge = right;
+        }
+    }
+    let mut grid = center % TIMING_GRID_STEP_MS;
+    while grid < center * 2 + 1 {
+        fill(cells_rect(grid, grid + 1), TIMING_GRID_COLOR);
+        grid += TIMING_GRID_STEP_MS;
+    }
+
+    let line_w = style.line_width_px;
+    for (age, offset_ms) in history.recent.iter_ms() {
+        if offset_ms.abs() > center {
+            continue;
+        }
+        let mut color = style.line_color;
+        color[3] = color[3] / TIMING_LINE_ALPHA_STEPS * (age + 1) as f32;
+        let left = x + (w - line_w) / 2.0 + offset_ms as f32 * cell_w;
+        let rect_px = if style.decay {
+            // beatoraja는 오래된 선일수록 짧게 그리고 세로 가운데를 맞춘다.
+            let line_h = h * age as f32 / RECENT_OFFSET_COUNT as f32;
+            [left, y + (h - line_h) / 2.0, line_w, line_h]
+        } else {
+            [left, y, line_w, h]
+        };
+        fill(rect_px, color);
     }
 }

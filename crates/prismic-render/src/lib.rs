@@ -15,7 +15,7 @@ pub use layout::{DrawBatch, NoteLayout, NoteProgress, SpriteBlend, SpriteInstanc
 pub use native::{LegacyPlaySource, NativePlayFrame, NativeRenderer, NativeSource, OffsetValue};
 pub use result_graph::{
     BpmGraph, GaugeHistory, NOTE_CHART_CATEGORY_COUNT, NoteColumn, TIMING_WINDOW_COUNT,
-    bpm_chart_sprite_budget, note_chart_sprite_budget, timing_chart_sprite_budget,
+    TimingHistory, bpm_chart_sprite_budget, note_chart_sprite_budget, timing_chart_sprite_budget,
 };
 pub use scroll::{GreenNumber, LaneCover, ScrollMap, WHITE_NUMBER_FULL, lane_beats, step_hi_speed};
 pub use select_draw::{
@@ -23,7 +23,7 @@ pub use select_draw::{
 };
 pub use skin_draw::{PlayObjects, PlaySource, SkinRenderer};
 pub use skin_parts::SystemFont;
-pub use skin_state::{GaugeScale, RecentJudge, SkinState, gauge_after_dot};
+pub use skin_state::{GaugeScale, RecentJudge, RecentOffsets, SkinState, gauge_after_dot};
 
 #[cfg(test)]
 mod tests;

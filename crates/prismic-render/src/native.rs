@@ -4,6 +4,7 @@
 //! 프레임 사이 상태(사용자 타이머, 물리)는 `NativeRenderer::new`에서 컴파일된 스킨의 크기대로 잡아 두고
 //! `reset`으로 처음으로 돌린다. `draw`는 할당하지 않는다.
 
+mod charts;
 mod legacy;
 mod parts;
 mod place;
@@ -12,11 +13,12 @@ mod timeline;
 
 use prismic_bms::Note;
 use prismic_pskin::expr::Values;
-use prismic_pskin::model::{CompiledSkin, OffsetId, Part};
+use prismic_pskin::model::{CompiledSkin, NoteChartKind, OffsetId, Part};
 use prismic_pskin::names::{PropId, TimerId};
 
 use crate::bga::BgaState;
 use crate::layout::{ImageSize, NoteProgress, SpriteList};
+use crate::result_graph::{BpmGraph, GaugeHistory, NoteColumn, TimingHistory};
 use crate::skin_parts::SystemFont;
 use crate::skin_state::GaugeScale;
 
@@ -54,6 +56,26 @@ pub trait NativeSource: Values {
 
     /// 그루브 게이지를 칸으로 나눌 기준(%).
     fn gauge_scale(&self) -> GaugeScale;
+
+    /// 타이밍 그래프. `None`이면 그리지 않는다.
+    fn timing_history(&self) -> Option<TimingHistory<'_>> {
+        None
+    }
+
+    /// 게이지 그래프. `None`이면 그리지 않는다.
+    fn gauge_history(&self) -> Option<GaugeHistory<'_>> {
+        None
+    }
+
+    /// 노트 분포 그래프. 1초에 한 열이다. 비어 있으면 그리지 않는다.
+    fn note_distribution(&self, _kind: NoteChartKind) -> &[NoteColumn] {
+        &[]
+    }
+
+    /// BPM 그래프. `None`이면 그리지 않는다.
+    fn bpm_graph(&self) -> Option<BpmGraph<'_>> {
+        None
+    }
 }
 
 /// 플레이 화면에서 노트·마디선을 그릴 때 필요한, 스킨 밖에서 바뀌는 상태.
@@ -77,18 +99,19 @@ pub struct NativePlayFrame<'a> {
 #[derive(Debug)]
 pub struct NativeRenderer {
     skin: CompiledSkin,
-    /// 이미지, 그다음 동영상 순서(`Media::Video(i)`는 `images.len() + i`번). 모르는 크기는 `None`이다.
+    /// 이미지, 동영상, 흰 칸 순서(`Media::Video(i)`는 `images.len() + i`번, 흰 칸은 `CompiledSkin::white_image`).
+    /// 모르는 크기는 `None`이다.
     sizes: Vec<ImageSize>,
     timeline: Timeline,
     play: PlayState,
 }
 
 impl NativeRenderer {
-    /// `image_sizes`는 `skin.images`, 그다음 `skin.videos` 순서의 픽셀 크기다. 모자라면 그 그림은 그리지 않는다.
+    /// `image_sizes`는 `skin.images`, `skin.videos`, 흰 1×1(`CompiledSkin::white_image`) 순서의 픽셀 크기다.
+    /// 모자라면 그 그림은 그리지 않는다. 차트 그래프는 흰 칸을 칠해 그린다.
     /// 스프라이트 번호(`SpriteList::push`의 `image`)도 같은 순서다.
     pub fn new(skin: CompiledSkin, image_sizes: &[ImageSize]) -> Self {
-        let total = skin.images.len() + skin.videos.len();
-        let mut sizes = vec![None; total];
+        let mut sizes = vec![None; skin.white_image() + 1];
         for (slot, size) in sizes.iter_mut().zip(image_sizes) {
             *slot = *size;
         }
@@ -190,12 +213,12 @@ fn draw_part(
             }
         }
         Part::HiddenCover(cover) => ctx.draw_hidden_cover(cover, out),
-        // 차트 그래프와 곡 바 목록은 앱이 주는 데이터(판정 기록, 노트 분포, 곡 목록)와 그리기 코드가 아직 없다.
-        Part::TimingChart(_)
-        | Part::GaugeChart(_)
-        | Part::NoteChart(_)
-        | Part::BpmChart(_)
-        | Part::BarList(_) => {}
+        Part::TimingChart(chart) => ctx.draw_timing_chart(chart, out),
+        Part::GaugeChart(chart) => ctx.draw_gauge_chart(chart, out),
+        Part::NoteChart(chart) => ctx.draw_note_chart(chart, play.is_some(), out),
+        Part::BpmChart(chart) => ctx.draw_bpm_chart(chart, out),
+        // 곡 바 목록은 앱이 주는 데이터(곡 목록)와 그리기 코드가 아직 없다.
+        Part::BarList(_) => {}
     }
 }
 
