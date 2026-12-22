@@ -262,10 +262,45 @@ fn reports_mistakes_with_locations() {
             "sprite x=0 y=0 w=1 h=1 { src image=\"a\"; track scale { key at-ms=0 value=1 }; spring scale target=1 }",
             "only one",
         ),
+        (
+            "sprite x=0 y=0 w=1 h=1 { src image=\"a\"; tween alpha target=1 }",
+            "positive duration-ms",
+        ),
         ("wobble", "unknown part"),
     ] {
         let message = errors_of(&format!("{HEADER}draw {{\n  {body}\n}}"));
         assert!(message.contains(expected), "{body}: {message}");
+    }
+}
+
+#[test]
+fn reports_timer_trigger_mistakes() {
+    for (timers, expected) in [
+        ("timer \"my.a\"", "exactly one of on, on-change, on-event"),
+        (
+            "timer \"my.a\" on=\"gauge.full\" on-event=\"judge\"",
+            "exactly one of on, on-change, on-event",
+        ),
+        (
+            "timer \"my.a\" on=\"gauge.full\" when=\"gauge.full\"",
+            "when only goes with on-event",
+        ),
+        (
+            "timer \"my.a\" on-event=\"judge\" off-when-false=#true",
+            "off-when-false needs when",
+        ),
+        (
+            "timer \"my.a\" on-event=\"my.a\"",
+            "custom timer declared earlier",
+        ),
+        (
+            "timer \"my.a\" on-event=\"my.b\"\ntimer \"my.b\" on-event=\"judge\"",
+            "custom timer declared earlier",
+        ),
+        ("timer \"my.a\" on-event=\"nope\"", "unknown timer"),
+    ] {
+        let message = errors_of(&format!("{HEADER}{timers}"));
+        assert!(message.contains(expected), "{timers}: {message}");
     }
 }
 

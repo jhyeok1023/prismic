@@ -41,11 +41,32 @@ pub struct OffsetValue {
     pub angle_deg: f32,
 }
 
+/// 켜져 있는 타이머 하나.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RunningTimer {
+    /// 켜진 뒤 지난 시간. 음수면 아직 켜질 시각이 되지 않은 것이라 렌더러는 꺼진 것으로 본다.
+    pub elapsed_ms: f32,
+    /// 다시 켜질 때마다 달라지는 번호. 경과 시간만으로는 두 프레임 사이에 다시 켜진 것을 알 수 없다.
+    pub run_id: i64,
+}
+
+impl RunningTimer {
+    /// `start_ns`에 켜진 타이머의 `now_ns` 시점 상태.
+    pub fn since(start_ns: i64, now_ns: i64) -> Self {
+        Self {
+            elapsed_ms: ((now_ns - start_ns) as f64 / NS_PER_MS) as f32,
+            run_id: start_ns,
+        }
+    }
+}
+
+const NS_PER_MS: f64 = 1e6;
+
 /// 화면이 스킨에 보여 줄 값. 식이 읽는 값(`Values`)에 더해 시간·오프셋·글자를 준다.
 pub trait NativeSource: Values {
-    /// 게임 타이머(`names::TIMERS`)가 켜진 뒤 지난 시간(ms). 꺼져 있으면 `None`.
+    /// 게임 타이머(`names::TIMERS`). 꺼져 있으면 `None`.
     /// 사용자 타이머(`my.*`)는 렌더러가 돌리므로 묻지 않는다.
-    fn timer_elapsed_ms(&self, id: TimerId) -> Option<f32>;
+    fn timer(&self, id: TimerId) -> Option<RunningTimer>;
 
     /// 오프셋의 지금 값. `OffsetId`는 `names::SYSTEM_OFFSETS`, 그다음 `CompiledSkin::offsets` 순서다.
     fn offset(&self, _id: OffsetId) -> OffsetValue {

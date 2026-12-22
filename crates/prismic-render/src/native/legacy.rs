@@ -12,7 +12,7 @@ use prismic_skin::{
 };
 
 use super::charts::legacy_note_chart_kind;
-use super::{NativeSource, OffsetValue};
+use super::{NativeSource, OffsetValue, RunningTimer};
 use crate::result_graph::{BpmGraph, NoteColumn, TIMING_WINDOW_COUNT, TimingHistory};
 use crate::skin_draw::{DstOffset, PlaySource};
 use crate::skin_state::{GaugeScale, SkinClock, SkinState};
@@ -69,16 +69,14 @@ impl Values for LegacyPlaySource<'_> {
     }
 
     fn timer_on(&self, id: TimerId) -> bool {
-        self.timer_elapsed_ms(id).is_some()
+        NativeSource::timer(self, id).is_some()
     }
 }
 
 impl NativeSource for LegacyPlaySource<'_> {
-    fn timer_elapsed_ms(&self, id: TimerId) -> Option<f32> {
+    fn timer(&self, id: TimerId) -> Option<RunningTimer> {
         let number = pskin_map::timer_number(id)?;
-        self.state
-            .timer_ms(number, self.now_ns)
-            .map(|elapsed_ms| elapsed_ms as f32)
+        self.state.running_timer(number, self.now_ns)
     }
 
     fn offset(&self, id: OffsetId) -> OffsetValue {
