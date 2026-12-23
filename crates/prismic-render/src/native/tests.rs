@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use prismic_bms::{Lane, Note, NoteKind};
 use prismic_pskin::expr::{Slot, Values};
-use prismic_pskin::model::NoteChartKind;
+use prismic_pskin::model::{NoteChartKind, OffsetId};
 use prismic_pskin::names::{PropId, TimerId, prop, timer};
 use prismic_pskin::{Settings, load};
 
@@ -690,11 +690,19 @@ impl crate::PlaySource for NoLegacyValues {
 
 /// 저장소의 예제 스킨을 옛 경로 상태(`SkinState`)와 번호 대응표를 거쳐 그린다. 시험 기간의 앱 경로와 같다.
 #[test]
-fn example_skin_draws_through_legacy_values() {
+fn example_skins_draw_through_legacy_values() {
+    for name in ["minimal-play", "prismic-play"] {
+        check_example_skin_draws(name);
+    }
+}
+
+fn check_example_skin_draws(name: &str) {
     use crate::skin_state::{RecentJudge, SkinState};
 
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/skin-examples/minimal-play/play.pskin");
+        .join("../../docs/skin-examples")
+        .join(name)
+        .join("play.pskin");
     let skin = load(&path, &Settings::default())
         .unwrap_or_else(|error| panic!("{error}"))
         .skin;
@@ -752,11 +760,43 @@ fn example_skin_draws_through_legacy_values() {
     }
     let instances = out.instances();
     // 배경·레인 판·판정선·노트·게이지·점수·판정 문자·콤보·제목이 모두 나와야 한다.
-    assert!(instances.len() > 60, "{}", instances.len());
+    assert!(instances.len() > 60, "{name}: {}", instances.len());
     assert!(
         out.batches().iter().any(|batch| batch.image.is_none()),
-        "charts"
+        "{name}: charts"
     );
+}
+
+#[test]
+fn lift_and_lane_cover_offsets_follow_the_native_lane_length() {
+    use crate::skin_state::SkinState;
+
+    let renderer = renderer(PLAY_SKIN);
+    let scale = GaugeScale {
+        clear_percent: 80.0,
+        max_percent: 100.0,
+    };
+    let mut state = SkinState::new(0, NS_PER_MS, 20.0, scale, vec![]);
+    state.set_lane_length_px(renderer.skin().lane_length_px().expect("lanes"));
+    state.set_lane_cover(false, crate::LaneCover::new(true, 250, 100));
+    let source = super::LegacyPlaySource {
+        state: &state,
+        values: &NoLegacyValues,
+        system_ops: &prismic_skin::SystemOps::default(),
+        custom_offsets: &[],
+        timing_windows_ms: Default::default(),
+        now_ns: 0,
+    };
+    let up_px = |name: &str| {
+        let index = prismic_pskin::names::SYSTEM_OFFSETS
+            .iter()
+            .position(|&offset| offset == name)
+            .expect("system offset");
+        NativeSource::offset(&source, OffsetId(index as u16)).up_px
+    };
+    // 레인 길이는 800px이다.
+    assert_close(up_px("sys.lift"), 80.0, 1e-3);
+    assert_close(up_px("sys.lanecover"), -200.0, 1e-3);
 }
 
 /// 차트 그래프 데이터만 주는 값.

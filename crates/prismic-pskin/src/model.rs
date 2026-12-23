@@ -747,6 +747,14 @@ impl CompiledSkin {
         })
     }
 
+    /// LIFT·SUD+ 오프셋의 기준이 되는 레인 길이. 레인이 없는 스킨이면 `None`이다.
+    pub fn lane_length_px(&self) -> Option<f32> {
+        self.walk_parts().find_map(|part| match part {
+            Part::Notes(notes) => notes.lanes.iter().flatten().next().map(Lane::length_px),
+            _ => None,
+        })
+    }
+
     pub fn timer_count(&self) -> usize {
         usize::from(crate::names::GAME_TIMER_COUNT) + self.custom_timers.len()
     }

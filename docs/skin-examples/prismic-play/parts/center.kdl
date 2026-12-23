@@ -1,0 +1,180 @@
+// 가운데: 곡 정보, BGA, 판정 상세, BPM, 타이밍 그래프. 가운데 축은 x=1024다.
+const row-y=905 row-step=25
+
+image "frame-center" path="img/frame-center.png"
+image "light-center" path="img/light-center.png"
+image "difficulty" path="img/difficulty.png"
+atlas "difficulty" image="difficulty" cols=1 rows=6
+image "rank" path="img/rank.png"
+atlas "rank" image="rank" cols=1 rows=8
+image "rank-plate" path="img/rank-plate.png"
+image "lane-option" path="img/lane-option.png"
+atlas "lane-option" image="lane-option" cols=1 rows=5
+repeat side in="left middle right" { image "bpm-{side}" path="img/bpm-{side}.png" }
+repeat kind in="bpm lane" { image "label-{kind}" path="img/label-{kind}.png" }
+
+repeat kind in="pgreat great good bad poor empty-poor" {
+    timer "my.judged-{kind}" on-event="judge" when="judge.last == {kind}"
+}
+timer "my.bpm-change" on-change="chart.bpm.now"
+
+// 가운데 틀 그림에서 y부터 h만큼. 구역마다 따로 들어오게 잘라 쓴다. 그림은 두 배 크기다.
+template "frame-slice" x y w h {
+    sprite x="$x" y="$y" w="$w" h="$h" { src image="frame-center" x="($x - 545) * 2" y="$y * 2" w="$w * 2" h="$h * 2" }
+}
+
+template "header" {
+    use "frame-slice" x=545 y=0 w=960 h=170
+    text value="chart.genre" font="sys" align="center" x=1024 y=8 w=640 h=15 color="#a9a2c4"
+    // 인트로 카드가 사라지며 제목이 이 자리로 넘어온다.
+    group x=0 y=0 w=1920 h=180 {
+        track "move-y" timer="ready" ease="out-quint" { key at-ms=0 value=22; key at-ms=1900 value=22; key at-ms=2600 value=0 }
+        track "alpha" timer="ready" ease="out-quad" { key at-ms=0 value=0; key at-ms=1900 value=0; key at-ms=2300 value=1 }
+        text value="chart.full-title" font="sys" align="center" x=1024 y=31 w=664 h=38 color="#ffffff"
+        text value="chart.full-artist" font="sys" align="center" x=1024 y=83 w=640 h=20 color="#d0cce0"
+    }
+
+    image-index value="chart.difficulty" x=682 y=128 w=212 h=38 { src atlas="difficulty" }
+    use "digits" value="chart.level" atlas="digits-small" digits=2 align="right" x=832 y=138 w=19 h=18 color="#ffffff"
+
+    use "digits" value="play.left-sec / 60" atlas="digits-small" digits=2 align="right" x=1016 y=138 w=19 h=18 color="#8cffd2"
+    rect x=1057 y=142 w=3 h=3 fill="#8cffd2"
+    rect x=1057 y=150 w=3 h=3 fill="#8cffd2"
+    number value="play.left-sec % 60" digits=2 pad="zero" align="left" x=1063 y=138 w=19 h=18 color="#8cffd2" { src atlas="digits-small" }
+
+    // DJ LEVEL이 바뀌면 튀어 오른다.
+    group x=1154 y=128 w=212 h=38 {
+        spring "scale" target=1 duration-ms=360 bounce=0.5 { kick on="my.rank-change" velocity=3 }
+        sprite x=0 y=0 w=212 h=38 { src image="rank-plate" }
+        image-index value="score.rank" x=14 y=3 w=84 h=32 { src atlas="rank" }
+        use "digits" value="int(score.rate)" atlas="digits-tiny" digits=3 align="right" x=108 y=10 w=11 h=18 color="#ffffff"
+        rect x=143 y=23 w=3 h=3 fill="#ffffff"
+        number value="int(score.rate * 100) % 100" digits=2 pad="zero" align="left" x=148 y=10 w=11 h=18 { src atlas="digits-tiny" }
+        text literal="%" font="sys" align="left" x=174 y=12 w=20 h=14 color="#c4c0d4"
+    }
+}
+
+template "bga" {
+    use "frame-slice" x=545 y=170 w=960 h=690
+    group x=584 y=182 w=880 h=660 {
+        clip
+        group x=0 y=0 w=880 h=660 {
+            spring "scale" target=1 initial=1.12 duration-ms=900 bounce=0
+            // BGA가 없는 차트와 BGA 옆 빈자리에 보인다.
+            sprite x=0 y=0 w=880 h=660 { src image="bga-back" }
+            sprite x=0 y=0 w=880 h=660 fit="outer-trim" show-when="chart.has-stagefile && !bga.on" { src image="stagefile" }
+            bga x=0 y=0 w=880 h=660
+        }
+    }
+    // 유리 가장자리의 그늘. 그림이 틀 안쪽에 들어가 보이게 한다.
+    rect x=584 y=182 w=880 h=14 fill="#000000b0" fill-to="#00000000" fill-angle=90
+    rect x=584 y=182 w=10 h=660 fill="#00000090" fill-to="#00000000"
+}
+
+template "judge-row" index kind value color {
+    rect timer="my.judged-{kind}" after-end="hide" blend="add" fill="{color}" fill-to="{color}00" {
+        key at-ms=0 x=580 y="$row-y + $index * $row-step - 2" w=268 h=22 alpha=0.6 ease="out-quint"
+        key at-ms=500 alpha=0
+    }
+    use "digits" value="{value}" atlas="digits-tiny" digits=4 align="right" x=700 y="$row-y + $index * $row-step" w=12 h=19 color="#ffffff"
+}
+
+template "judge-side" index kind {
+    use "digits" value="score.fast.{kind}" atlas="digits-tiny" digits=4 align="right" x=756 y="$row-y + $index * $row-step" w=11 h=18 color="#28d6ff"
+    use "digits" value="score.slow.{kind}" atlas="digits-tiny" digits=4 align="right" x=802 y="$row-y + $index * $row-step" w=11 h=18 color="#ffa828"
+}
+
+template "judge-detail" {
+    use "frame-slice" x=545 y=858 w=322 h=222
+    use "judge-row" index=0 kind="pgreat" value="score.count.pgreat" color="#3cb4e0"
+    use "judge-row" index=1 kind="great" value="score.count.great" color="#c08a10"
+    use "judge-row" index=2 kind="good" value="score.count.good" color="#3ca050"
+    use "judge-row" index=3 kind="bad" value="score.count.bad" color="#7a40d0"
+    use "judge-row" index=4 kind="poor" value="score.count.poor + score.count.empty-poor" color="#d02038"
+    use "digits" value="score.combo-break" atlas="digits-tiny" digits=4 align="right" x=700 y="$row-y + 5 * $row-step" w=12 h=19 color="#ffffff"
+    repeat kind in="great good bad" index=i { use "judge-side" index="$i + 1" kind="$kind" }
+}
+
+// START를 누르는 동안 창이 좌우로 갈라져 넓어지며 SUD+·녹색 숫자·LIFT를 보여 준다.
+template "lane-value" value x color {
+    use "digits" value="{value}" atlas="digits-small" digits=4 align="center" x="$x - 38" y=54 w=19 h=18 color="{color}"
+}
+
+template "bpm" {
+    use "frame-slice" x=867 y=858 w=314 h=222
+    group x=874 y=858 w=300 h=128 {
+        spring "scale" target=1 duration-ms=420 bounce=0.4 { kick on="my.bpm-change" velocity=1.6 }
+        group x=149 y=0 w=2 h=128 {
+            spring "scale-x" target="lanecover.changing ? 23 : 1" duration-ms=420 bounce=0.32
+            sprite x=0 y=0 w=2 h=128 { src image="bpm-middle" x=2 y=0 w=4 h=256 }
+        }
+        group x=0 y=0 w=150 h=128 {
+            spring "move-x" target="lanecover.changing ? -22 : 0" duration-ms=420 bounce=0.32
+            sprite x=0 y=0 w=150 h=128 { src image="bpm-left" }
+        }
+        group x=150 y=0 w=150 h=128 {
+            spring "move-x" target="lanecover.changing ? 22 : 0" duration-ms=420 bounce=0.32
+            sprite x=0 y=0 w=150 h=128 { src image="bpm-right" }
+        }
+        group x=0 y=0 w=300 h=128 {
+            tween "alpha" target="lanecover.changing ? 0 : 1" duration-ms=180 ease="out-quint"
+            tween "scale" target="lanecover.changing ? 0.8 : 1" duration-ms=320 ease="out-quint"
+            group x=74 y=37 w=152 h=34 {
+                spring "scale" target=1 duration-ms=380 bounce=0.5 { kick on="my.bpm-change" velocity=4 }
+                use "digits" value="int(chart.bpm.now + 0.5)" atlas="digits-large" digits=4 align="center" x=0 y=0 w=38 h=34 color="#ffffff"
+            }
+            sprite x=110 y=76 w=80 h=18 { src image="label-bpm" x=220 y=0 w=160 h=36 }
+            group x=0 y=0 w=300 h=128 show-when="chart.has-bpm-change" {
+                sprite x=0 y=76 w=110 h=18 { src image="label-bpm" x=0 y=0 w=220 h=36 }
+                sprite x=190 y=76 w=110 h=18 { src image="label-bpm" x=380 y=0 w=220 h=36 }
+                use "digits" value="int(chart.bpm.min + 0.5)" atlas="digits-tiny" digits=4 align="center" x=42 y=51 w=11 h=18 color="#c4b8f0"
+                use "digits" value="int(chart.bpm.max + 0.5)" atlas="digits-tiny" digits=4 align="center" x=214 y=51 w=11 h=18 color="#c4b8f0"
+            }
+        }
+        group x=0 y=0 w=300 h=128 {
+            tween "alpha" target="lanecover.changing ? 1 : 0" duration-ms=220 ease="out-quint"
+            tween "scale" target="lanecover.changing ? 1 : 0.8" duration-ms=420 ease="out-quint"
+            use "lane-value" value="lanecover.white" x=56 color="#ffffff"
+            use "lane-value" value="green" x=150 color="#5aff96"
+            use "lane-value" value="lift.white" x=244 color="#ffffff"
+            sprite x=0 y=76 w=300 h=18 { src image="label-lane" }
+        }
+    }
+
+    // ZINRAI의 배치 옵션 자리.
+    image-index value="setting.lane-option" x=946 y=1016 w=156 h=28 { src atlas="lane-option" }
+}
+
+template "timing" {
+    use "frame-slice" x=1181 y=858 w=324 h=222
+    timing-chart judge-width-ms=100 line-width=2 decay=#true colors="#ffffff #c08cff #28d6ff38 #ffd65c26 #78e2921c #be96ff14 #ff697814" {
+        key at-ms=0 x=1204 y=904 w=260 h=88
+    }
+    number value="round(timing.avg-ms)" digits=4 align="right" x=1238 y=1025 w=20 h=17.2 { src atlas="digits-signed" }
+    use "digits" value="round(timing.stddev-ms)" atlas="digits-small" digits=3 align="right" x=1374 y=1025 w=19 h=18 color="#ffffff"
+}
+
+// 아래쪽 판들이 차례로 떠오르는 움직임. 그룹 안에 쓴다.
+template "rise" delay-ms {
+    track "move-y" timer="ready" ease="out-quint" { key at-ms=0 value=140; key at-ms="$delay-ms" value=140; key at-ms="$delay-ms + 900" value=0 }
+    track "alpha" timer="ready" ease="out-quad" { key at-ms=0 value=0; key at-ms="$delay-ms" value=0; key at-ms="$delay-ms + 500" value=1 }
+}
+
+template "center" {
+    group x=0 y=0 w=1920 h=1080 {
+        track "alpha" timer="ready" ease="out-quad" { key at-ms=0 value=0; key at-ms=400 value=1 }
+        use "bga"
+    }
+    group x=0 y=0 w=1920 h=1080 { use "rise" delay-ms=200; use "judge-detail" }
+    group x=0 y=0 w=1920 h=1080 { use "rise" delay-ms=290; use "bpm" }
+    group x=0 y=0 w=1920 h=1080 { use "rise" delay-ms=380; use "timing" }
+    group x=545 y=0 w=958 h=1080 {
+        track "move-y" timer="ready" ease="out-quint" { key at-ms=0 value=-70; key at-ms=150 value=-70; key at-ms=1100 value=0 }
+        track "alpha" timer="ready" ease="out-quad" { key at-ms=0 value=0; key at-ms=150 value=0; key at-ms=700 value=1 }
+        group x=-545 y=0 w=1920 h=1080 { use "header" }
+    }
+    group x=0 y=0 w=1920 h=1080 {
+        track "alpha" timer="ready" { key at-ms=0 value=0; key at-ms=1100 value=0; key at-ms=1500 value=1 }
+        use "neon-light" image="light-center" x=545 w=960
+    }
+}

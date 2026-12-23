@@ -1,0 +1,21 @@
+[package]
+name = "skin-preview"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# 게임 빌드와 `cargo test --workspace`에 끼지 않게 워크스페이스 밖에 둔다.
+[workspace]
+
+[dependencies]
+prismic-bms = { path = "../../crates/prismic-bms" }
+prismic-gpu = { path = "../../crates/prismic-gpu" }
+prismic-pskin = { path = "../../crates/prismic-pskin" }
+prismic-render = { path = "../../crates/prismic-render" }
+prismic-skin = { path = "../../crates/prismic-skin" }
+prismic-skin-loader = { path = "../../crates/prismic-skin-loader" }
+prismic-text = { path = "../../crates/prismic-text" }
+sdl3 = { version = "0.23", features = ["use-pkg-config"] }
+
+[profile.dev]
+opt-level = 1

@@ -1,0 +1,389 @@
+// 왼쪽 플레이필드: 레인, 판정 문자, 건반, 게이지, 점수·하이스피드.
+// 레인 폭은 스크래치 88, 흰 건반 54, 검은 건반 42다. 판정선 y는 723이고 레인 길이도 723이다.
+const field-x=76 field-w=430 judge-y=723
+
+image "frame-left" path="img/frame-left.png"
+image "light-left" path="img/light-left.png"
+image "cover" path="img/cover.png"
+image "lift" path="img/lift.png"
+image "beam" path="img/beam.png"
+image "turntable" path="img/turntable.png"
+image "gauge" path="img/gauge.png"
+atlas "gauge" image="gauge" cols=4 rows=1
+image "mine" path="img/mine.png"
+image "full-combo" path="img/full-combo.png"
+repeat kind in="white black scratch" {
+    image "note-{kind}" path="img/note-{kind}.png"
+    image "body-{kind}" path="img/body-{kind}.png"
+    image "active-{kind}" path="img/active-{kind}.png"
+}
+repeat kind in="white white-on black black-on" { image "key-{kind}" path="img/key-{kind}.png" }
+
+image "judge-pgreat" path="img/judge-pgreat.png"
+atlas "judge-pgreat" image="judge-pgreat" cols=1 rows=4
+repeat kind in="great good bad poor" { image "judge-{kind}" path="img/judge-{kind}.png" }
+repeat side in="fast slow" { image "{side}" path="img/{side}.png" }
+// 위에서부터 PGREAT 네 색, GREAT, GOOD. 글자 빛이 옆 자리까지 번지므로 칸이 글자보다 넓다.
+image "combo" path="img/combo.png"
+atlas "combo" image="combo" cols=10 rows=6
+
+timer "my.miss" on-event="judge" when="judge.last == bad || judge.last == poor"
+timer "my.hundred" on-event="combo" when="score.combo > 0 && score.combo % 100 == 0"
+timer "my.clear" on="gauge.value >= 80" off-when-false=#true
+timer "my.gauge-full" on="gauge.full" off-when-false=#true
+
+template "lane-back" x w alpha {
+    rect x="$x" y=0 w="$w" h=736 fill="#aab0ff" alpha="$alpha"
+    rect x="$x" y=0 w=1 h=736 fill="#c8c8e0" alpha=0.34
+}
+
+// 누르면 바로 켜지고, 떼면 가늘어지며 사라진다.
+template "key-beam" name x w color {
+    sprite timer="key.on.{name}" x="$x" y=163 w="$w" h=560 blend="add" color="{color}" alpha=0.62 { src image="beam" }
+    sprite timer="key.off.{name}" after-end="hide" blend="add" {
+        src image="beam"
+        key at-ms=0 x="$x" y=163 w="$w" h=560 color="{color}" alpha=0.62 ease="out-quint"
+        key at-ms=420 alpha=0
+        track "scale-x" timer="key.off.{name}" ease="out-quint" { key at-ms=0 value=1; key at-ms=420 value=0.35 }
+    }
+}
+
+template "lane-notes" name x w kind {
+    lane "{name}" x="$x" w="$w" judge-y=723 note-h=14 length=723 {
+        note { src image="note-{kind}" }
+        ln-start { src image="note-{kind}" }
+        ln-end { src image="note-{kind}" }
+        ln-body { src image="body-{kind}" }
+        ln-body-active { src image="active-{kind}" }
+        mine { src image="mine" }
+    }
+}
+
+// 판정이 나면 터지는 빛. x는 레인 가운데다.
+template "bomb" name x size {
+    sprite timer="hold.{name}" blend="add" x="$x - $size * 0.4" y="723 - $size * 0.4" w="$size * 0.8" h="$size * 0.8" {
+        src atlas="hold" cycle-timer="hold.{name}" cycle-ms=260
+    }
+    sprite timer="bomb.{name}" after-end="hide" blend="add" {
+        src atlas="bomb" cycle-timer="bomb.{name}" cycle-ms=384
+        key at-ms=0 x="$x - $size / 2" y="723 - $size / 2" w="$size" h="$size"
+        key at-ms=360
+        track "scale" timer="bomb.{name}" ease="out-quint" { key at-ms=0 value=0.75; key at-ms=360 value=1.12 }
+    }
+}
+
+// 눌리면 스프링으로 내려앉고, 떼면 불이 천천히 꺼진다.
+template "key-cap" name kind x w h {
+    group x="$x" y=742 w="$w" h="$h" pivot="top" {
+        spring "move-y" target=#"timer.on("key.on.{name}") ? 5 : 0"# duration-ms=180 bounce=0.45
+        sprite x=0 y=0 w="$w" h="$h" { src image="key-{kind}" }
+        sprite timer="key.on.{name}" x=0 y=0 w="$w" h="$h" { src image="key-{kind}-on" }
+        sprite timer="key.off.{name}" after-end="hide" {
+            src image="key-{kind}-on"
+            key at-ms=0 x=0 y=0 w="$w" h="$h" alpha=1 ease="out-quint"
+            key at-ms=320 alpha=0
+        }
+    }
+}
+
+// 판정 문자는 0.65초 보인 뒤 사라진다. x는 레인 가운데(291)에서 문자 폭의 절반과, 콤보와의 틈을 뺀 값이다.
+template "judge-word" name src-image x w {
+    judge "{name}" timer="judge" after-end="hide" {
+        src image="{src-image}"
+        key at-ms=0 x="$x" y=520 w="$w" h=94.8 alpha=1
+        key at-ms=650 ease="in-quad"
+        key at-ms=850 alpha=0
+    }
+}
+
+// 문자와 콤보를 한 덩어리로 보아 가운데에 둔다. 칸은 77px이지만 48px마다 놓아 빛만 겹친다.
+template "judge-combo" name x cells cycle-ms {
+    combo "{name}" digits=4 spacing=-28.8 align="center" timer="judge" after-end="hide" {
+        src atlas="combo" cells="{cells}" cycle-ms="$cycle-ms"
+        key at-ms=0 x="$x" y=0 w=76.8 h=94.8 alpha=1
+        key at-ms=650 ease="in-quad"
+        key at-ms=850 alpha=0
+    }
+}
+
+template "fast-slow" name x w {
+    sprite timer="judge" after-end="hide" show-when=#"option("FAST·SLOW") == "표시" && judge.last-{name}"# {
+        src image="{name}"
+        key at-ms=0 x="$x" y=494 w="$w" h=27.5 alpha=1
+        key at-ms=420 ease="in-quad"
+        key at-ms=620 alpha=0
+        track "move-y" timer="judge" ease="out-quint" { key at-ms=0 value=10; key at-ms=300 value=0 }
+    }
+}
+
+template "cover-numbers" white y {
+    use "digits" value="{white}" atlas="digits-small" digits=4 align="right" x=118 y="$y" w=19 h=18 color="#ffffff"
+    use "digits" value="green" atlas="digits-small" digits=4 align="right" x=320 y="$y" w=19 h=18 color="#5aff96"
+}
+
+template "lanes" {
+    rect x=71 y=-4 w=440 h=740 fill="#030305"
+    use "lane-back" x=76 w=88 alpha=0
+    use "lane-back" x=164 w=54 alpha=0.05
+    use "lane-back" x=218 w=42 alpha=0
+    use "lane-back" x=260 w=54 alpha=0.05
+    use "lane-back" x=314 w=42 alpha=0
+    use "lane-back" x=356 w=54 alpha=0.05
+    use "lane-back" x=410 w=42 alpha=0
+    use "lane-back" x=452 w=54 alpha=0.05
+    rect x=506 y=0 w=1 h=736 fill="#c8c8e0" alpha=0.34
+
+    group x=0 y=0 w=540 h=1080 offset="sys.lift" {
+        // 박자마다 판정선 위로 옅은 빛이 오른다.
+        rect x="$field-x" y=633 w="$field-w" h=90 blend="add" fill="#18c8e800" fill-to="#18c8e8" fill-angle=90 {
+            track "alpha" timer="rhythm" after-end="loop" ease="out-quad" { key at-ms=0 value=0.46; key at-ms=1000 value=0.10 }
+        }
+        use "key-beam" name="scratch" x=76 w=88 color="#ff3040"
+        use "key-beam" name="1" x=164 w=54 color="#8ad8ff"
+        use "key-beam" name="2" x=218 w=42 color="#5a4cff"
+        use "key-beam" name="3" x=260 w=54 color="#8ad8ff"
+        use "key-beam" name="4" x=314 w=42 color="#5a4cff"
+        use "key-beam" name="5" x=356 w=54 color="#8ad8ff"
+        use "key-beam" name="6" x=410 w=42 color="#5a4cff"
+        use "key-beam" name="7" x=452 w=54 color="#8ad8ff"
+    }
+
+    group x=0 y=0 w=540 h=731 {
+        clip
+        notes offset="sys.notes, sys.lift" {
+            use "lane-notes" name="scratch" x=76 w=88 kind="scratch"
+            use "lane-notes" name="1" x=164 w=54 kind="white"
+            use "lane-notes" name="2" x=218 w=42 kind="black"
+            use "lane-notes" name="3" x=260 w=54 kind="white"
+            use "lane-notes" name="4" x=314 w=42 kind="black"
+            use "lane-notes" name="5" x=356 w=54 kind="white"
+            use "lane-notes" name="6" x=410 w=42 kind="black"
+            use "lane-notes" name="7" x=452 w=54 kind="white"
+            bar-line { src image="note-white" x=50 y=8 w=4 h=4; key at-ms=0 x=76 y=722 w=430 h=1 color="#ffffff" alpha=0.38 }
+        }
+    }
+
+    // SUD+와 LIFT 덮개. 덮개는 레인 밖에 있고 오프셋이 밀어 넣는다.
+    group x="$field-x" y=0 w="$field-w" h=731 {
+        clip
+        group x=0 y=-723 w=430 h=723 offset="sys.lanecover" show-when="lanecover.on" {
+            sprite x=0 y=0 w=430 h=723 { src image="cover" }
+            use "cover-numbers" white="lanecover.white" y=683
+        }
+        group x=0 y=723 w=430 h=723 offset="sys.lift" show-when="lift.on" {
+            sprite x=0 y=0 w=430 h=723 { src image="lift" }
+            use "cover-numbers" white="lift.white" y=22
+        }
+    }
+
+    rect x="$field-x" y=719 w="$field-w" h=8 offset="sys.lift" fill="#ff1020" fill-to="#a00008" fill-angle=90 shadow-size=10 shadow-color="#ff1020a0" {
+        track "scale-x" timer="ready" ease="out-expo" { key at-ms=0 value=0; key at-ms=500 value=0; key at-ms=1400 value=1 }
+    }
+    group x=0 y=0 w=540 h=1080 offset="sys.lift" {
+        use "bomb" name="scratch" x=120 size=280
+        use "bomb" name="1" x=191 size=230
+        use "bomb" name="2" x=239 size=230
+        use "bomb" name="3" x=287 size=230
+        use "bomb" name="4" x=335 size=230
+        use "bomb" name="5" x=383 size=230
+        use "bomb" name="6" x=431 size=230
+        use "bomb" name="7" x=479 size=230
+    }
+}
+
+template "judge" {
+    // 콤보 100마다 판정 문자 뒤에서 고리가 퍼지고 레인에 빛이 훑고 지나간다.
+    group x=0 y=0 w=540 h=731 show-when=#"option("콤보 연출") == "표시""# {
+        clip
+        rect timer="my.hundred" after-end="hide" blend="add" fill="#9a50ff" fill-to="#9a50ff00" fill-angle=90 {
+            key at-ms=0 x=76 y=723 w=430 h=420 alpha=0.16 ease="out-cubic"
+            key at-ms=750 y=-420 alpha=0.05
+        }
+        sprite timer="my.hundred" after-end="hide" blend="add" offset="sys.lift, sys.judge, 판정 문자 위치" {
+            src atlas="bomb" cycle-timer="my.hundred" cycle-ms=900
+            key at-ms=0 x=-9 y=268 w=600 h=600 alpha=0.8
+            key at-ms=860
+            track "scale" timer="my.hundred" ease="out-quint" { key at-ms=0 value=0.5; key at-ms=860 value=1.5 }
+        }
+    }
+
+    // 판정마다 튀어 오르고(안쪽 그룹), BAD·POOR에서는 좌우로 흔들린다(바깥 그룹).
+    group x=0 y=0 w=540 h=1080 offset="sys.lift, sys.judge, 판정 문자 위치" {
+        track "move-x" timer="my.miss" ease="in-out-sine" {
+            key at-ms=0 value=0
+            key at-ms=40 value=-12
+            key at-ms=100 value=10
+            key at-ms=160 value=-6
+            key at-ms=220 value=3
+            key at-ms=280 value=0
+        }
+        use "fast-slow" name="fast" x=257.25 w=67.5
+        use "fast-slow" name="slow" x=254.25 w=73.5
+        group x=76 y=520 w=430 h=95 {
+            spring "scale" target=1 duration-ms=230 bounce=0.35 { kick on="judge" velocity=5 }
+            group x=-76 y=-520 w=540 h=1080 {
+                now-judge shift-by-combo=#true {
+                    judge "pgreat" timer="judge" after-end="hide" {
+                        src atlas="judge-pgreat" cycle-ms=240
+                        key at-ms=0 x=165 y=520 w=243.6 h=94.8 alpha=1
+                        key at-ms=650 ease="in-quad"
+                        key at-ms=850 alpha=0
+                    }
+                    use "judge-word" name="great" src-image="judge-great" x=165.2 w=243.6
+                    use "judge-word" name="good" src-image="judge-good" x=182.6 w=208.8
+                    use "judge-word" name="bad" src-image="judge-bad" x=209.1 w=163.8
+                    use "judge-word" name="poor" src-image="judge-poor" x=186 w=210
+                    use "judge-word" name="empty-poor" src-image="judge-poor" x=186 w=210
+                    use "judge-combo" name="pgreat" x=122.1 cells="0..39" cycle-ms=240
+                    use "judge-combo" name="great" x=122.1 cells="40..49" cycle-ms=0
+                    use "judge-combo" name="good" x=87.3 cells="50..59" cycle-ms=0
+                }
+            }
+        }
+    }
+
+    group timer="full-combo" x=0 y=0 w=540 h=731 {
+        clip
+        rect x=76 y=0 w=430 h=723 blend="add" fill="#ff3cc8" fill-to="#6a2cff" fill-angle=60 {
+            track "alpha" timer="full-combo" ease="out-quint" { key at-ms=0 value=0.55; key at-ms=1400 value=0.10 }
+        }
+        sprite after-end="hide" timer="full-combo" blend="add" {
+            src atlas="bomb" cycle-timer="full-combo" cycle-ms=1300
+            key at-ms=0 x=-109 y=-39 w=800 h=800
+            key at-ms=1250
+            track "scale" timer="full-combo" ease="out-quint" { key at-ms=0 value=0.5; key at-ms=1250 value=1.6 }
+        }
+        sprite x=78 y=314.5 w=425.5 h=93 {
+            src image="full-combo"
+            track "scale" timer="full-combo" ease="out-elastic-half" { key at-ms=0 value=0.4; key at-ms=1100 value=1 }
+            track "alpha" timer="full-combo" { key at-ms=0 value=0; key at-ms=120 value=1 }
+        }
+    }
+}
+
+// 레일 홈 안에서 내려가는 구슬.
+template "progress" {
+    group x=44 y=38 w=12 h=656 {
+        clip
+        rect x=4 y=-656 w=4 h=656 fill="#8a40ff00" fill-to="#c89aff" fill-angle=90 {
+            follow "move-y" target="rate.progress * 656" half-life-ms=60
+        }
+    }
+    rect x=41 y=30 w=18 h=16 radius=2 fill="#ffffff" fill-to="#b070ff" fill-angle=90 shadow-size=10 shadow-color="#9a50ffd0" {
+        follow "move-y" target="rate.progress * 656" half-life-ms=60
+    }
+}
+
+template "keys" {
+    sprite x=-13 y=701 w=200 h=200 blend="add" {
+        src atlas="hold" cycle-ms=400
+        tween "alpha" target=#"timer.on("key.on.scratch") ? 0.9 : 0"# duration-ms=220 ease="out-quint"
+    }
+    sprite x=25 y=739 w=124 h=124 offset="sys.scratch-angle" { src image="turntable" }
+    use "key-cap" name="1" kind="white" x=165 w=52 h=86
+    use "key-cap" name="3" kind="white" x=261 w=52 h=86
+    use "key-cap" name="5" kind="white" x=357 w=52 h=86
+    use "key-cap" name="7" kind="white" x=453 w=52 h=86
+    use "key-cap" name="2" kind="black" x=219 w=40 h=70
+    use "key-cap" name="4" kind="black" x=315 w=40 h=70
+    use "key-cap" name="6" kind="black" x=411 w=40 h=70
+}
+
+template "gauge-panel" {
+    group x=386 y=873 w=128 h=31 {
+        spring "scale" target=1 duration-ms=380 bounce=0.5 { kick on="my.clear" velocity=6 }
+        use "digits" value="int(gauge.value)" atlas="digits-medium" digits=3 align="right" x=22 y=5 w=26 h=22.4 color="#ffffff"
+    }
+    gauge cells=50 step-x=9.56 animation="random" { src atlas="gauge"; key at-ms=0 x=32 y=911 w=9.56 h=28 }
+    // 클리어선을 넘으면 게이지 위로 빛이 한 번 지나간다. 100%에서는 계속 지나간다.
+    group x=32 y=911 w=478 h=28 {
+        clip
+        rect timer="my.clear" after-end="hide" blend="add" fill="#ffffff00" fill-to="#ffffffd0" {
+            key at-ms=0 x=-160 y=0 w=160 h=28 ease="out-cubic"
+            key at-ms=800 x=478
+        }
+        rect timer="my.gauge-full" after-end="loop" blend="add" fill="#ffffff00" fill-to="#ffffff90" {
+            key at-ms=0 x=-160 y=0 w=160 h=28 ease="in-out-sine"
+            key at-ms=1300 x=478
+            key at-ms=2400
+        }
+    }
+}
+
+template "score-panels" {
+    use "digits" value="score.ex" atlas="digits-large" digits=5 align="center" x=50 y=1000 w=38 h=34 color="#ffffff"
+    use "digits" value="int(hispeed * 100 + 0.5) / 100" atlas="digits-large" digits=2 align="right" x=300 y=1000 w=38 h=34 color="#ffffff"
+    rect x=379 y=1027 w=6 h=6 fill="#e8e8f0"
+    number value="int(hispeed * 100 + 0.5) % 100" digits=2 pad="zero" align="left" x=388 y=1000 w=38 h=34 { src atlas="digits-large" }
+}
+
+// 레인을 닫은 문. 위 문의 튀어나온 가운데가 아래 문의 홈에 물린다.
+template "shutter-top" { sprite x=0 y=0 w=430 h=412 { src image="shutter-top" } }
+template "shutter-bottom" { sprite x=0 y=0 w=430 h=412 { src image="shutter-bottom" } }
+
+// READY에서 문이 잠깐 맞물렸다가 위아래로 열린다.
+template "opening" {
+    group x=76 y=0 w=430 h=719 {
+        clip
+        group timer="ready" x=0 y=0 w=430 h=412 {
+            track "move-y" timer="ready" after-end="hide" {
+                key at-ms=0 value=0
+                key at-ms=700 value=0 ease="in-back"
+                key at-ms=1250 value=-420
+            }
+            // 문이 안쪽으로 당겨질 때 위가 비지 않게 한다.
+            rect x=0 y=-60 w=430 h=62 fill="#26262c"
+            use "shutter-top"
+        }
+        group timer="ready" x=0 y=311 w=430 h=412 {
+            track "move-y" timer="ready" after-end="hide" {
+                key at-ms=0 value=0
+                key at-ms=700 value=0 ease="in-back"
+                key at-ms=1250 value=420
+            }
+            rect x=0 y=410 w=430 h=62 fill="#26262c"
+            use "shutter-bottom"
+        }
+    }
+}
+
+template "field" {
+    // 게이지가 0이 되면 플레이필드가 기울며 떨어진다.
+    group x=0 y=0 w=540 h=1080 pivot="bottom-left" {
+        track "rotate" timer="failed" ease="in-quad" { key at-ms=0 value=0; key at-ms=1200 value=9 }
+        track "move-y" timer="failed" ease="in-cubic" { key at-ms=0 value=0; key at-ms=1300 value=1250 }
+        group x=0 y=0 w=540 h=1080 {
+            track "move-x" timer="ready" ease="out-quint" { key at-ms=0 value=-180; key at-ms=900 value=0 }
+            track "alpha" timer="ready" ease="out-quint" { key at-ms=0 value=0; key at-ms=700 value=1 }
+            sprite x=0 y=0 w=546 h=1080 { src image="frame-left" }
+            use "neon-light" image="light-left" x=0 w=546
+            use "lanes"
+            use "judge"
+            use "opening"
+            use "progress"
+            use "keys"
+            use "gauge-panel"
+            use "score-panels"
+        }
+    }
+}
+
+// 플레이필드가 떨어진 자리에 문이 닫히고 글자가 찍힌다.
+template "failed" {
+    group timer="failed" x=55 y=130 w=472 h=780 {
+        clip
+        group x=21 y=0 w=430 h=412 {
+            track "move-y" timer="failed" { key at-ms=0 value=-430; key at-ms=1000 value=-430 ease="in-quart"; key at-ms=1350 value=28 }
+            use "shutter-top"
+        }
+        group x=21 y=311 w=430 h=412 {
+            track "move-y" timer="failed" { key at-ms=0 value=480; key at-ms=1000 value=480 ease="in-quart"; key at-ms=1350 value=28 }
+            use "shutter-bottom"
+        }
+    }
+    sprite timer="failed" x=134.4 y=465 w=313.2 h=111.6 {
+        src image="failed"
+        track "alpha" timer="failed" { key at-ms=0 value=0; key at-ms=1340 value=0; key at-ms=1400 value=1 }
+        track "scale" timer="failed" ease="out-quint" { key at-ms=0 value=2.4; key at-ms=1340 value=2.4; key at-ms=1700 value=1 }
+    }
+}

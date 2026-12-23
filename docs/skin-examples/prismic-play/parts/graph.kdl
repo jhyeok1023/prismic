@@ -1,0 +1,87 @@
+// 오른쪽 스코어 그래프. 막대는 전체 최대 EX 점수가 기준(위 끝 = 100%)이고 y 372~908에 놓인다.
+const graph-top=372 graph-bottom=908 graph-h=536
+
+image "frame-right" path="img/frame-right.png"
+image "light-right" path="img/light-right.png"
+repeat kind in="score best target goal" { image "bar-{kind}" path="img/bar-{kind}.png" }
+
+timer "my.rank-aaa" on="rate.score >= 8.0 / 9.0"
+timer "my.rank-aa" on="rate.score >= 7.0 / 9.0"
+timer "my.rank-a" on="rate.score >= 6.0 / 9.0"
+timer "my.ahead" on="target.diff-ex >= 0"
+
+timer "my.rank-change" on-change="score.rank == aaa ? 3 : score.rank == aa ? 2 : score.rank == a ? 1 : 0"
+
+template "bar" x rate kind {
+    group x="$x" y="$graph-top" w=94 h="$graph-h" {
+        clip
+        sprite x=0 y="$graph-h" w=94 h="$graph-h" {
+            src image="bar-{kind}"
+            follow "move-y" target="0 - {rate} * 536" half-life-ms=90
+        }
+    }
+}
+
+// 타깃의 최종 점수까지 서 있는 빈 유리관. READY에서 바닥부터 올라온다.
+// 앱은 rate.target에 0을 주므로(docs/adr/0034-pacemaker.md) 타깃 점수로 높이를 구한다.
+template "goal-bar" x {
+    group x="$x" y="$graph-top" w=94 h="$graph-h" {
+        clip
+        sprite x=0 y="$graph-h" w=94 h="$graph-h" {
+            src image="bar-goal"
+            spring "move-y" target=#"timer.on("ready") ? 0 - float(target.ex) / max(score.max-ex, 1) * 536 : 0"# initial=0 duration-ms=1400 bounce=0
+        }
+    }
+}
+
+// 점수가 이 선을 넘으면 켜진다. y는 바닥에서 최대 EX의 n/9만큼 위다.
+template "rank-line" ninths timer {
+    group x=1518 y="$graph-bottom - $graph-h * $ninths / 9" w=392 h=1 {
+        rect x=0 y=-0.7 w=392 h=1.4 fill="#8674e8"
+        rect x=0 y=-1 w=392 h=2.4 fill="#ffc840" { tween "alpha" target="rate.score >= {ninths}.0 / 9.0 ? 1 : 0" duration-ms=400 ease="out-quint" }
+        rect timer="{timer}" after-end="hide" blend="add" fill="#ffc84000" fill-to="#ffc840" fill-angle=90 {
+            key at-ms=0 x=0 y=-60 w=392 h=60 alpha=0.8 ease="out-quint"
+            key at-ms=900 alpha=0
+        }
+    }
+}
+
+template "graph" {
+    group x=0 y=0 w=1920 h=1080 {
+        track "move-x" timer="ready" ease="out-quint" { key at-ms=0 value=180; key at-ms=120 value=180; key at-ms=1020 value=0 }
+        track "alpha" timer="ready" ease="out-quint" { key at-ms=0 value=0; key at-ms=120 value=0; key at-ms=820 value=1 }
+        sprite x=1504 y=0 w=416 h=1080 { src image="frame-right" }
+        use "neon-light" image="light-right" x=1504 w=416
+
+        use "digits" value="score.ex" atlas="digits-large" digits=5 align="right" x=1740 y=48 w=32 h=28.6 color="#ffffff"
+        text value="target.name" font="sys" align="left" x=1530 y=107 w=200 h=19 color="#ffffff"
+        use "digits" value="target.ex" atlas="digits-large" digits=5 align="right" x=1740 y=102 w=32 h=28.6 color="#d8d4e4"
+
+        // 스테이지파일이 없으면 배너를, 그것도 없으면 틀에 새긴 배경을 보여 준다.
+        group x=1527 y=165 w=374 h=172 {
+            clip
+            sprite x=0 y=0 w=374 h=172 fit="outer-trim" { src image="bga-back" }
+            sprite x=0 y=0 w=374 h=172 fit="outer-trim" show-when="chart.has-stagefile" { src image="stagefile" }
+            sprite x=0 y=0 w=374 h=172 fit="inner" show-when="chart.has-banner && !chart.has-stagefile" { src image="banner" }
+        }
+
+        use "bar" x=1590 rate="rate.score" kind="score"
+        use "bar" x=1696 rate="rate.best-now" kind="best"
+        use "goal-bar" x=1802
+        use "bar" x=1802 rate="rate.target-now" kind="target"
+        use "rank-line" ninths=8 timer="my.rank-aaa"
+        use "rank-line" ninths=7 timer="my.rank-aa"
+        use "rank-line" ninths=6 timer="my.rank-a"
+
+        // 타깃을 앞지르는 순간 튀어 오른다.
+        group x=1744 y=928 w=156 h=22.4 pivot="right" {
+            spring "scale" target=1 duration-ms=360 bounce=0.5 { kick on="my.ahead" velocity=4 }
+            number value="target.diff-ex" digits=6 align="right" x=0 y=0 w=26 h=22.4 color="#5ae6ff" show-when="target.diff-ex >= 0" { src atlas="digits-signed" }
+            number value="target.diff-ex" digits=6 align="right" x=0 y=0 w=26 h=22.4 color="#ff5068" show-when="target.diff-ex < 0" { src atlas="digits-signed" }
+        }
+
+        // 기록이 없으면 MY BEST 이름표의 불이 꺼진다.
+        rect x=1719 y=967 w=194 h=34 fill="#08080cb0" show-when="!has(best.ex)"
+        text value="target.name" font="sys" align="center" x=1612 y=1019 w=176 h=18 color="#ffffff"
+    }
+}

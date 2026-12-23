@@ -1,0 +1,41 @@
+// beatmania IIDX 34 ZINRAI 플레이 화면(1P)의 배치를 따르고 그림은 모두 새로 만든 플레이 스킨.
+// 금속 틀과 이름표는 img/의 그림에 들어 있고 여기서는 값과 움직임만 다룬다.
+// 그림은 tools/make_images.py가 만든다. 형식 설명은 docs/skin-format.md에 있다.
+pskin version=1 screen="play" width=1920 height=1080
+meta title="prismic" maker="prismic"
+
+// READY부터 첫 노트까지 곡 소개 카드가 들어왔다 나간다(parts/intro.kdl). 줄이면 카드가 노트와 겹친다.
+scene play-start-ms=2600 fade-out-ms=700 close-ms=1600 finish-margin-ms=1800
+
+option "FAST·SLOW" default="표시" { choice "표시"; choice "숨김" }
+option "콤보 연출" default="표시" { choice "표시"; choice "숨김" }
+option "배경 움직임" default="켬" { choice "켬"; choice "끔" }
+offset "판정 문자 위치" axes="x y"
+
+include "parts/theme.kdl"
+include "parts/field.kdl"
+include "parts/center.kdl"
+include "parts/graph.kdl"
+include "parts/intro.kdl"
+
+draw {
+    rect x=0 y=0 w=1920 h=1080 fill="#050507"
+
+    // 화면을 나갈 때 전체가 살짝 물러나며 어두워진다.
+    group x=0 y=0 w=1920 h=1080 {
+        track "scale" timer="fade-out" ease="out-quint" { key at-ms=0 value=1; key at-ms=700 value=0.95 }
+
+        use "graph"
+        use "center"
+        // 그룹 알파는 그림마다 따로 걸려 겹친 판이 비친다. 어둡게 할 때는 검은 판을 덮는다.
+        rect timer="failed" x=0 y=0 w=1920 h=1080 fill="#000000" {
+            track "alpha" timer="failed" ease="out-quint" { key at-ms=0 value=0; key at-ms=900 value=0.78 }
+        }
+        use "field"
+        use "failed"
+        use "song-card"
+    }
+    rect timer="fade-out" x=0 y=0 w=1920 h=1080 fill="#000000" {
+        track "alpha" timer="fade-out" ease="out-quad" { key at-ms=0 value=0; key at-ms=600 value=1 }
+    }
+}
