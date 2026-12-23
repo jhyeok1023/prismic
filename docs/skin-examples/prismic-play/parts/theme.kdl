@@ -1,58 +1,33 @@
-// 여러 구역이 같이 쓰는 자원, 판, 배경.
+// 여러 구역이 같이 쓰는 자원과 템플릿.
 font "sys" system=#true size=32
 
-image "glow" path="img/glow.png"
-image "ring" path="img/ring.png"
 image "stagefile" system="stagefile"
 image "banner" system="banner"
+image "bga-back" path="img/bga-back.png"
+image "bomb" path="img/bomb.png"
+atlas "bomb" image="bomb" cols=4 rows=4
+image "hold" path="img/hold.png"
+atlas "hold" image="hold" cols=4 rows=2
+image "failed" path="img/failed.png"
+repeat side in="top bottom" { image "shutter-{side}" path="img/shutter-{side}.png" }
 
-image "digits-small" path="img/digits-small.png"
-image "digits-medium" path="img/digits-medium.png"
-image "digits-large" path="img/digits-large.png"
+repeat size in="tiny small medium large" {
+    image "digits-{size}" path="img/digits-{size}.png"
+    atlas "digits-{size}" image="digits-{size}" cols=10 rows=1
+}
 image "digits-signed" path="img/digits-signed.png"
-atlas "digits-small" image="digits-small" cols=10 rows=1
-atlas "digits-medium" image="digits-medium" cols=10 rows=1
-atlas "digits-large" image="digits-large" cols=10 rows=1
 atlas "digits-signed" image="digits-signed" cols=24 rows=1
-
-template "panel" x y w h {
-    rect x="$x" y="$y" w="$w" h="$h" radius=16 fill="#1b1e28e0" fill-to="#11131ae0" fill-angle=90 border-width=1 border-color="#ffffff17"
-}
-
-template "label" text x y w align {
-    text literal="{text}" font="sys" align="{align}" x="$x" y="$y" w="$w" h=16 color="#9aa1b4"
-}
 
 // 숫자 그림 한 줄. h와 w는 한 자리 크기다.
 template "digits" value atlas digits align x y w h color {
     number value="{value}" digits="$digits" align="{align}" x="$x" y="$y" w="$w" h="$h" color="{color}" { src atlas="{atlas}" }
 }
 
-template "drift" x y size color alpha move-x move-y cycle-ms {
-    sprite x="$x" y="$y" w="$size" h="$size" blend="add" color="{color}" alpha="$alpha" {
-        src image="glow"
-        track "move-x" after-end="loop" ease="in-out-sine" {
-            key at-ms=0 value=0
-            key at-ms="$cycle-ms / 2" value="$move-x"
-            key at-ms="$cycle-ms" value=0
-        }
-        track "move-y" after-end="loop" ease="in-out-sine" {
-            key at-ms=0 value=0
-            key at-ms="$cycle-ms * 3 / 4" value="$move-y"
-            key at-ms="$cycle-ms * 3 / 2" value=0
-        }
+// 틀에 새긴 네온의 빛. 박자에 맞춰 밝아졌다 사그라든다.
+template "neon-light" image x w {
+    sprite x="$x" y=0 w="$w" h=1080 blend="add" show-when=#"option("배경 움직임") == "켬""# {
+        src image="{image}"
+        track "alpha" timer="rhythm" after-end="loop" ease="out-quad" { key at-ms=0 value=0.6; key at-ms=1000 value=0.05 }
     }
-}
-
-// 판 뒤에서 아주 천천히 떠다니는 빛. 노트보다 눈에 띄면 안 되므로 어둡게 둔다.
-template "backdrop" {
-    group x=0 y=0 w=1920 h=1080 show-when=#"option("배경 움직임") == "켬""# {
-        use "drift" x=200 y=-600 size=1500 color="#2f4fe0" alpha=0.30 move-x=260 move-y=120 cycle-ms=36000
-        use "drift" x=900 y=300 size=1300 color="#a035c8" alpha=0.22 move-x=-300 move-y=-140 cycle-ms=44000
-        use "drift" x=300 y=520 size=1000 color="#1c8fb0" alpha=0.20 move-x=240 move-y=-90 cycle-ms=52000
-    }
-    group x=0 y=0 w=1920 h=1080 show-when=#"option("배경 움직임") == "끔""# {
-        sprite x=200 y=-600 w=1500 h=1500 blend="add" color="#2f4fe0" alpha=0.30 { src image="glow" }
-        sprite x=900 y=300 w=1300 h=1300 blend="add" color="#a035c8" alpha=0.22 { src image="glow" }
-    }
+    sprite x="$x" y=0 w="$w" h=1080 blend="add" alpha=0.25 show-when=#"option("배경 움직임") == "끔""# { src image="{image}" }
 }

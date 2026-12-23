@@ -64,7 +64,9 @@ ADR 0040의 목표에는 osu!lazer처럼 연출을 많이 쓰는 스킨을 손�
 
 스킨을 만들며 정한 것(4단계, `docs/skin-examples/prismic-play/`):
 
-- 배치는 beatmania IIDX 34 ZINRAI 플레이 화면(1P)을 따른다. 1280×720 플레이 영상에서 잰 좌표를 1.5배 한 것이다. KONAMI 그림은 쓰지 않고 `make_images.py`가 모두 새로 만든다. 자료: https://www.youtube.com/watch?v=mWOlm84JWPs , https://www.youtube.com/watch?v=_7zoqn4uwK4
+- 배치는 beatmania IIDX 34 ZINRAI 플레이 화면(1P)을 따른다. 1280×720 플레이 영상에서 잰 좌표를 1.5배 한 것이다. KONAMI 그림은 쓰지 않고 `tools/make_images.py`가 모두 새로 만든다. 자료: https://www.youtube.com/watch?v=mWOlm84JWPs , https://www.youtube.com/watch?v=_7zoqn4uwK4
+- 겉모습은 역대 IIDX 스킨의 관습(깎은 금속 틀, 검은 유리 창, 네온, 이름표를 새긴 판)을 따른다. 처음에는 둥근 `rect`와 시스템 글꼴로 그렸는데 웹 화면처럼 보인다는 사용자 의견이 있어 바꿨다. 무늬는 ZINRAI의 "디지털 + 일본 전통" 콘셉트에 맞춰 삼잎 문양과 수묵화로 했다. 콘셉트 자료: https://www.konami.com/arcadegames/products/am_bmiidx34/
+- 틀과 이름표는 두 배 크기의 큰 그림 석 장에 굽고, `.pskin`에는 값과 움직임만 둔다. `rect`를 겹치는 것보다 재질이 살고 부품 수도 준다. 대신 배치를 옮기려면 그림을 다시 만들어야 하고 그림이 약 5 MB다.
 - 손 카메라 자리는 비우지 않고 BGA를 키웠다. 가운데 아래 BPM 판은 START를 누르는 동안 넓어져 SUD+·녹색 숫자·LIFT를 보여 준다.
 - `.pskin` 경로는 레인 길이를 `SkinState`에 넘기지 않아 `sys.lift`·`sys.lanecover`가 늘 0이었다. `CompiledSkin::lane_length_px`로 넘긴다. 레인마다 길이가 다르면 첫 레인을 쓴다.
 - 여러 부품이 같은 트랙을 쓰는 연출은 트랙만 담은 `template`을 그룹 안에서 `use`하면 된다. 한 속성을 두 사건이 함께 움직여야 하면(등장과 퇴장, 튀기와 흔들기) 그룹을 겹친다.
@@ -73,8 +75,9 @@ ADR 0040의 목표에는 osu!lazer처럼 연출을 많이 쓰는 스킨을 손�
 
 - 마지막 `key`의 `ease`는 효과가 없는데 오류도 나지 않는다. 명세와 예제에도 이렇게 잘못 쓴 곳이 있어 고쳤다. 컴파일 오류로 만들 만하다.
 - `number`에 소수(`decimals`, 나중)가 없어 하이스피드와 점수율을 정수 둘과 점 하나로 나눠 그린다.
+- 그룹 알파는 안의 그림마다 따로 걸려서, 겹쳐 놓은 판이 흐려질 때 서로 비친다. 화면을 어둡게 할 때는 그룹 알파 대신 검은 `rect`를 덮었다.
 - 플레이 화면에 글꼴 굵기가 없다(시스템 글꼴 `wght` 400뿐). 굵은 글자는 그림으로 만들었다. TTF 글꼴(나중)이 있으면 그림이 줄어든다.
-- 열거형 값에 따라 글자를 고르려면 `show-when`을 건 `text`를 값마다 하나씩 둔다.
+- 열거형 값에 따라 글자를 고르려면 `show-when`을 건 `text`를 값마다 하나씩 둔다. 이 스킨은 글자를 그림으로 만들고 `image-index`로 고른다.
 - `notes`가 하나뿐이고 좌표가 상수라서 옵션으로 2P 배치를 고를 수 없다.
 
 ### 캐시
