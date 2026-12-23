@@ -546,6 +546,21 @@ def bars():
         save(to_image(np.concatenate([color, np.full((h, w, 1), 0.93, np.float32)], -1)), name)
 
 
+def goal_bar():
+    """타깃의 최종 점수까지 서 있는 빈 유리관. 점수가 오르면 `bar-target`이 안을 채운다."""
+    w, h = 94 * 2, 536 * 2
+    ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
+    u, v = xs / w, ys / h
+    shine = 0.55 * np.exp(-(((u - 0.24) / 0.09) ** 2)) + 0.25 * np.exp(-(((u - 0.80) / 0.05) ** 2))
+    glass = as_color((150, 146, 170)) + shine[..., None] * 0.5
+    alpha = 0.30 + 0.22 * shine - 0.10 * v
+    edge = np.minimum(np.minimum(xs, w - 1 - xs), ys)
+    outline = edge < 2
+    glass = np.where(outline[..., None], as_color((255, 214, 224)), glass)
+    alpha = np.where(outline, 0.85, alpha)
+    save(to_image(np.concatenate([glass, alpha[..., None]], -1)), "bar-goal")
+
+
 def bpm_housing():
     """START를 누르면 좌우로 갈라지는 BPM 창. 가운데 x=150이고 closed 폭은 252다."""
     c = Canvas(300, 128)
@@ -813,7 +828,7 @@ def song_card():
     save(c.image(), "song-card")
 
 
-PIECES = [frame_left, frame_center, frame_right, lane_cover, lift_shutter, shutters, notes, keys, turntable_label, gauge, bars, bpm_housing, digits, judge_words, combo_digits, big_words, labels, bomb, hold_loop, beam, bga_back, song_card]
+PIECES = [frame_left, frame_center, frame_right, lane_cover, lift_shutter, shutters, notes, keys, turntable_label, gauge, bars, goal_bar, bpm_housing, digits, judge_words, combo_digits, big_words, labels, bomb, hold_loop, beam, bga_back, song_card]
 
 
 def run(name):
