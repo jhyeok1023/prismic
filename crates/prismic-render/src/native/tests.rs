@@ -143,7 +143,14 @@ impl SystemFont for BlockFont {
 
 fn draw(renderer: &mut NativeRenderer, now_ms: i64, source: &Source) -> Vec<SpriteInstance> {
     let mut out = SpriteList::with_capacity(256);
-    renderer.draw(now_ms * NS_PER_MS, source, None, &mut BlockFont, &mut out);
+    renderer.draw(
+        now_ms * NS_PER_MS,
+        source,
+        None,
+        &mut BlockFont,
+        &mut out,
+        1.0,
+    );
     out.instances().to_vec()
 }
 
@@ -578,7 +585,7 @@ fn notes_are_placed_by_beat_and_cut_at_the_judge_line() {
         bga: None,
     };
     let mut out = SpriteList::with_capacity(64);
-    renderer.draw(0, &source, Some(&play), &mut BlockFont, &mut out);
+    renderer.draw(0, &source, Some(&play), &mut BlockFont, &mut out, 1.0);
     let sprites = out.instances();
     // 마디선 둘, 노트 둘(beat 5는 레인 위쪽 밖).
     assert_eq!(sprites.len(), 4);
@@ -603,6 +610,7 @@ fn notes_are_placed_by_beat_and_cut_at_the_judge_line() {
         Some(&missed_play),
         &mut BlockFont,
         &mut out,
+        1.0,
     );
     let cut = out.instances().last().unwrap();
     assert_close(cut.dst_px()[3], 6.0, 1e-3);
@@ -740,7 +748,7 @@ fn example_skin_draws_through_legacy_values() {
             bga: None,
         };
         out.clear();
-        renderer.draw(now_ns, &source, Some(&frame), &mut BlockFont, &mut out);
+        renderer.draw(now_ns, &source, Some(&frame), &mut BlockFont, &mut out, 1.0);
     }
     let instances = out.instances();
     // 배경·레인 판·판정선·노트·게이지·점수·판정 문자·콤보·제목이 모두 나와야 한다.
@@ -845,7 +853,14 @@ draw {{ {part} }}
         .skin;
     let mut renderer = NativeRenderer::new(skin, &[]);
     let mut out = SpriteList::with_capacity(256);
-    renderer.draw(now_ms * NS_PER_MS, source, play, &mut BlockFont, &mut out);
+    renderer.draw(
+        now_ms * NS_PER_MS,
+        source,
+        play,
+        &mut BlockFont,
+        &mut out,
+        1.0,
+    );
     assert!(out.batches().iter().all(|batch| batch.image.is_none()));
     out.instances().to_vec()
 }
@@ -1061,7 +1076,14 @@ fn draw_bars(
     source: &BarSource,
 ) -> Vec<SpriteInstance> {
     let mut out = SpriteList::with_capacity(256);
-    renderer.draw(now_ms * NS_PER_MS, source, None, &mut BlockFont, &mut out);
+    renderer.draw(
+        now_ms * NS_PER_MS,
+        source,
+        None,
+        &mut BlockFont,
+        &mut out,
+        1.0,
+    );
     out.instances().to_vec()
 }
 
@@ -1274,7 +1296,14 @@ fn spring_scroll_jumps_when_the_list_changes_or_the_scene_restarts() {
 
 fn draw_at(renderer: &mut NativeRenderer, source: &Source, now_ms: i64) -> SpriteList {
     let mut out = SpriteList::with_capacity(64);
-    renderer.draw(now_ms * NS_PER_MS, source, None, &mut BlockFont, &mut out);
+    renderer.draw(
+        now_ms * NS_PER_MS,
+        source,
+        None,
+        &mut BlockFont,
+        &mut out,
+        1.0,
+    );
     out
 }
 
@@ -1397,4 +1426,132 @@ draw {
     source.gauge = 60.0;
     let out = draw_at(&mut renderer, &source, 200);
     assert_close(out.instances()[0].dst_px()[0], 100.0, 0.01);
+}
+
+/// 폭이 크기의 절반인 글자를 내고, 요청받은 글리프 크기를 기록하는 시스템 폰트.
+#[derive(Default)]
+struct RecordingFont {
+    px_sizes: Vec<u16>,
+}
+
+impl SystemFont for RecordingFont {
+    fn advance_px(&mut self, _ch: char, px_size: u16) -> f32 {
+        f32::from(px_size) / 2.0
+    }
+
+    fn draw_char(
+        &mut self,
+        _ch: char,
+        [x, y]: [f32; 2],
+        px_size: u16,
+        x_scale: f32,
+        _color: [f32; 4],
+        out: &mut SpriteList,
+    ) {
+        if !self.px_sizes.contains(&px_size) {
+            self.px_sizes.push(px_size);
+        }
+        let height_px = f32::from(px_size);
+        let rect = [x, y, height_px / 2.0 * x_scale, height_px];
+        out.push(
+            0,
+            SpriteBlend::Alpha,
+            SpriteQuad::plain(rect, [0.0, 0.0, 1.0, 1.0]),
+        );
+    }
+}
+
+fn draw_text_skin(
+    renderer: &mut NativeRenderer,
+    source: &Source,
+    font: &mut RecordingFont,
+    screen_scale: f32,
+) -> Vec<SpriteInstance> {
+    let mut out = SpriteList::with_capacity(16);
+    renderer.draw(0, source, None, font, &mut out, screen_scale);
+    out.instances().to_vec()
+}
+
+fn text_skin(parts: &str) -> NativeRenderer {
+    renderer(&format!(
+        "pskin version=1 screen=\"play\" width=1920 height=1080\ndraw {{\n{parts}\n}}\n"
+    ))
+}
+
+#[test]
+fn glyphs_are_made_at_screen_size_and_placed_in_skin_px() {
+    let mut renderer = text_skin(r#"text literal="AB" align="right" x=500 y=40 w=1000 h=20"#);
+    let mut font = RecordingFont::default();
+    let sprites = draw_text_skin(&mut renderer, &Source::default(), &mut font, 2.0);
+    assert_eq!(font.px_sizes, [40]);
+    assert_all_close(sprites[0].dst_px(), [480.0, 40.0, 10.0, 20.0]);
+    assert_all_close(sprites[1].dst_px(), [490.0, 40.0, 10.0, 20.0]);
+}
+
+#[test]
+fn wide_text_is_squeezed_in_skin_px() {
+    let mut renderer = text_skin(r#"text literal="ABCD" x=100 y=40 w=20 h=20"#);
+    let mut font = RecordingFont::default();
+    let sprites = draw_text_skin(&mut renderer, &Source::default(), &mut font, 2.0);
+    assert_all_close(sprites[3].dst_px(), [115.0, 40.0, 5.0, 20.0]);
+}
+
+#[test]
+fn text_inside_a_group_lands_on_whole_screen_px() {
+    const SCREEN_SCALE: f32 = 4.0 / 3.0;
+    let mut renderer =
+        text_skin(r#"group x=32 y=781 w=500 h=100 { text literal="A" x=10 y=7 w=400 h=28 }"#);
+    let mut font = RecordingFont::default();
+    let sprites = draw_text_skin(&mut renderer, &Source::default(), &mut font, SCREEN_SCALE);
+    assert_eq!(font.px_sizes, [37]);
+    let [x, y, w, h] = sprites[0].dst_px().map(|px| px * SCREEN_SCALE);
+    assert_all_close([x, y, w, h], [56.0, 1051.0, 18.5, 37.0]);
+}
+
+#[test]
+fn animated_height_makes_glyphs_only_at_the_tallest_key() {
+    let mut renderer = text_skin(
+        r#"
+        text literal="A" timer="judge" {
+            key at-ms=0 x=0 y=0 w=1000 h=20
+            key at-ms=100 h=80
+        }
+        text literal="A" x=0 y=0 w=1000 h=200 {
+            track "h" timer="judge" { key at-ms=0 value=30; key at-ms=100 value=60 }
+        }
+        "#,
+    );
+    let mut font = RecordingFont::default();
+    for (judge_ms, key_height, track_height) in
+        [(0.0, 20.0, 30.0), (50.0, 50.0, 45.0), (100.0, 80.0, 60.0)]
+    {
+        let source = Source {
+            judge_elapsed_ms: Some(judge_ms),
+            ..Source::default()
+        };
+        let sprites = draw_text_skin(&mut renderer, &source, &mut font, 1.0);
+        assert_close(sprites[0].dst_px()[3], key_height, 1e-3);
+        assert_close(sprites[1].dst_px()[3], track_height, 1e-3);
+    }
+    assert_eq!(font.px_sizes, [80, 60]);
+}
+
+#[test]
+fn prewarm_covers_hidden_text_and_follows_the_screen_scale() {
+    let mut renderer = text_skin(
+        r#"group x=0 y=0 w=10 h=10 { text literal="A" timer="judge" x=0 y=0 w=100 h=20 }"#,
+    );
+    let mut font = RecordingFont::default();
+    renderer.prewarm_text(&Source::default(), &mut font, 1.5);
+    assert_eq!(font.px_sizes, [30]);
+
+    font.px_sizes.clear();
+    assert!(draw_text_skin(&mut renderer, &Source::default(), &mut font, 1.5).is_empty());
+    assert!(
+        font.px_sizes.is_empty(),
+        "same scale is not prewarmed again"
+    );
+
+    draw_text_skin(&mut renderer, &Source::default(), &mut font, 2.0);
+    assert_eq!(font.px_sizes, [40]);
 }

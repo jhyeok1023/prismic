@@ -91,6 +91,8 @@ pub(super) struct Ctx<'a> {
     sizes: &'a [ImageSize],
     timeline: &'a Timeline,
     pub(super) source: &'a dyn NativeSource,
+    /// 스킨 1px이 차지하는 화면 px 수.
+    pub(super) screen_scale: f32,
 }
 
 /// 소스 칸 하나를 그릴 때 필요한 값.
@@ -107,12 +109,14 @@ impl<'a> Ctx<'a> {
         sizes: &'a [ImageSize],
         timeline: &'a Timeline,
         source: &'a dyn NativeSource,
+        screen_scale: f32,
     ) -> Self {
         Self {
             skin,
             sizes,
             timeline,
             source,
+            screen_scale,
         }
     }
 

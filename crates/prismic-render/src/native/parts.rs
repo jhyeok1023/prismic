@@ -1,14 +1,13 @@
-//! 모든 화면에서 쓰는 부품: 스프라이트, 숫자, 글자, 막대, 슬라이더, 이미지 고르기(docs/skin-format.md 10.1절).
+//! 모든 화면에서 쓰는 부품: 스프라이트, 숫자, 막대, 슬라이더, 이미지 고르기(docs/skin-format.md 10.1절).
 
 use prismic_pskin::model::{
-    Align, Digits, Direction, ExprRef, Motion, NumberPart, Pad, RectPart, Source, Span, TextPart,
-    TextValue,
+    Align, Digits, Direction, ExprRef, Motion, NumberPart, Pad, RectPart, Source, Span,
 };
 use prismic_skin::NumberPadding;
 
 use super::place::{Ctx, Placed};
-use crate::skin_parts::{SystemFont, number_cells};
-use crate::sprites::{BoxShadow, BoxStyle, SpriteList, SpriteQuad, WHITE};
+use crate::skin_parts::number_cells;
+use crate::sprites::{BoxShadow, BoxStyle, SpriteList, SpriteQuad};
 
 const MAX_NUMBER_DIGITS: usize = 16;
 /// 24칸 숫자 그림은 부호 있는 숫자다(LR2 `#SRC_NUMBER`).
@@ -121,66 +120,6 @@ impl Ctx<'_> {
             }
         }
         step_px * (count as f32 - blank_count)
-    }
-
-    /// 시스템 폰트로 그린다. 스킨 글꼴(`FontDef`)의 글리프 표는 아직 읽지 않는다.
-    pub(super) fn draw_text(
-        &self,
-        text: &TextPart,
-        system: &mut dyn SystemFont,
-        out: &mut SpriteList,
-    ) {
-        let content = match &text.value {
-            TextValue::Prop(id) => self.source.text(*id),
-            TextValue::Literal(literal) => literal.as_str(),
-        };
-        if content.is_empty() {
-            return;
-        }
-        if let Some(placed) = self.place(&text.motion, Span::default()) {
-            self.draw_placed_text(content, text.align, &placed, system, out);
-        }
-    }
-
-    pub(super) fn draw_placed_text(
-        &self,
-        content: &str,
-        align: Align,
-        placed: &Placed,
-        system: &mut dyn SystemFont,
-        out: &mut SpriteList,
-    ) {
-        if placed.color[3] <= 0.0 {
-            return;
-        }
-        let [x, y, width_px, height_px] = placed.rect;
-        let px_size = height_px.round().clamp(1.0, f32::from(u16::MAX)) as u16;
-        let mut total_px = 0.0;
-        for ch in content.chars() {
-            total_px += system.advance_px(ch, px_size);
-        }
-        if total_px <= 0.0 {
-            return;
-        }
-        let scale = if total_px > width_px {
-            (width_px / total_px).max(0.0)
-        } else {
-            1.0
-        };
-        let drawn_px = total_px * scale;
-        let mut pen_x = match align {
-            Align::Left => x,
-            Align::Center => x - drawn_px / 2.0,
-            Align::Right => x - drawn_px,
-        };
-        let block = [pen_x, y, drawn_px, height_px];
-        // 시스템 폰트가 글자 스프라이트를 직접 넣으므로 변형은 그룹으로 건다.
-        let outer = out.enter_group(&placed.transform_of(block), WHITE);
-        for ch in content.chars() {
-            system.draw_char(ch, [pen_x, y], px_size, scale, placed.color, out);
-            pen_x += system.advance_px(ch, px_size) * scale;
-        }
-        out.leave_group(outer);
     }
 
     pub(super) fn draw_bar(
