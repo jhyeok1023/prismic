@@ -1,0 +1,85 @@
+// 오른쪽 스코어 그래프. 막대는 전체 최대 EX 점수가 기준(위 끝 = 100%)이고 y 368~908에 놓인다.
+const graph-top=368 graph-bottom=908 graph-h=540
+
+timer "my.rank-aaa" on="rate.score >= 8.0 / 9.0"
+timer "my.rank-aa" on="rate.score >= 7.0 / 9.0"
+timer "my.rank-a" on="rate.score >= 6.0 / 9.0"
+timer "my.ahead" on="target.diff-ex >= 0"
+
+timer "my.rank-change" on-change="score.rank == aaa ? 3 : score.rank == aa ? 2 : score.rank == a ? 1 : 0"
+
+template "bar" x w rate color color-to {
+    group x="$x" y="$graph-top" w="$w" h="$graph-h" {
+        clip radius=10
+        rect x=0 y=0 w="$w" h="$graph-h" fill="#ffffff" alpha=0.03
+        rect x=0 y="$graph-h" w="$w" h="$graph-h" radius=10 fill="{color}" fill-to="{color-to}" fill-angle=90 {
+            follow "move-y" target="0 - {rate} * 540" half-life-ms=90
+        }
+    }
+}
+
+// 점수가 이 선을 넘으면 켜진다. y는 바닥에서 최대 EX의 n/9만큼 위다.
+template "rank-line" text ninths timer {
+    group x=1512 y="$graph-bottom - $graph-h * $ninths / 9" w=408 h=1 {
+        rect x=0 y=0 w=408 h=1 fill="#ffffff" alpha=0.20
+        rect x=0 y=-0.5 w=408 h=2 fill="#ffd65c" { tween "alpha" target="rate.score >= {ninths}.0 / 9.0 ? 1 : 0" duration-ms=400 ease="out-quint" }
+        rect timer="{timer}" after-end="hide" blend="add" fill="#ffd65c00" fill-to="#ffd65c" fill-angle=90 {
+            key at-ms=0 x=0 y=-60 w=408 h=60 alpha=0.8 ease="out-quint"
+            key at-ms=900 alpha=0
+        }
+        text literal="{text}" font="sys" align="left" x=12 y=6 w=60 h=16 color="#c4c9d6"
+    }
+}
+
+template "legend" x y w color {
+    rect x="$x" y="$y" w="$w" h=34 radius=17 fill="{color}" alpha=0.18
+    rect x="$x + 14" y="$y + 12" w=10 h=10 radius=5 fill="{color}"
+}
+
+template "graph" {
+    group x=0 y=0 w=1920 h=1080 {
+        track "move-x" timer="ready" ease="out-quint" { key at-ms=0 value=180; key at-ms=120 value=180; key at-ms=1020 value=0 }
+        track "alpha" timer="ready" ease="out-quint" { key at-ms=0 value=0; key at-ms=120 value=0; key at-ms=820 value=1 }
+        rect x=1512 y=-20 w=430 h=1120 fill="#0e1016d8" border-width=1 border-color="#ffffff17"
+        use "label" text="GRAPH INFORMATION" x=1716 y=14 w=408 align="center"
+
+        text literal="YOU" font="sys" align="left" x=1532 y=58 w=120 h=20 color="#64d2ff"
+        use "digits" value="score.ex" atlas="digits-large" digits=5 align="right" x=1765 y=48 w=27 h=37 color="#ffffff"
+        rect x=1532 y=96 w=368 h=1 fill="#ffffff" alpha=0.10
+        text value="target.name" font="sys" align="left" x=1532 y=112 w=200 h=20 color="#ff8fa3"
+        use "digits" value="target.ex" atlas="digits-large" digits=5 align="right" x=1765 y=104 w=27 h=37 color="#c4c9d6"
+
+        // 스테이지파일이 없으면 배너를, 그것도 없으면 빈 판을 보여 준다.
+        group x=1532 y=160 w=368 h=184 {
+            clip radius=14
+            rect x=0 y=0 w=368 h=184 fill="#232a45" fill-to="#3a2148" fill-angle=30
+            sprite x=0 y=0 w=368 h=184 fit="outer-trim" show-when="chart.has-stagefile" { src image="stagefile" }
+            sprite x=0 y=0 w=368 h=184 fit="inner" show-when="chart.has-banner && !chart.has-stagefile" { src image="banner" }
+            rect x=0 y=0 w=368 h=184 fill="#00000000" border-width=1 border-color="#ffffff26" radius=14
+        }
+
+        use "bar" x=1590 w=94 rate="rate.score" color="#8be4ff" color-to="#1b9bd8"
+        use "bar" x=1696 w=94 rate="rate.best-now" color="#8df0a4" color-to="#1f9d47"
+        use "bar" x=1802 w=94 rate="rate.target-now" color="#ff9db0" color-to="#d63a5c"
+        use "rank-line" text="AAA" ninths=8 timer="my.rank-aaa"
+        use "rank-line" text="AA" ninths=7 timer="my.rank-aa"
+        use "rank-line" text="A" ninths=6 timer="my.rank-a"
+        rect x=1512 y="$graph-bottom" w=408 h=1 fill="#ffffff" alpha=0.35
+
+        // 타깃을 앞지르는 순간 튀어 오른다.
+        use "label" text="TARGET" x=1532 y=930 w=100 align="left"
+        group x=1740 y=922 w=160 h=30 pivot="right" {
+            spring "scale" target=1 duration-ms=360 bounce=0.5 { kick on="my.ahead" velocity=4 }
+            number value="target.diff-ex" digits=6 align="right" x=40 y=0 w=20 h=30 color="#64d2ff" show-when="target.diff-ex >= 0" { src atlas="digits-signed" }
+            number value="target.diff-ex" digits=6 align="right" x=40 y=0 w=20 h=30 color="#ff6482" show-when="target.diff-ex < 0" { src atlas="digits-signed" }
+        }
+
+        use "legend" x=1532 y=968 w=178 color="#64d2ff"
+        text literal="SCORE" font="sys" align="left" x=1566 y=977 w=130 h=16 color="#ffffff"
+        use "legend" x=1722 y=968 w=178 color="#30d158"
+        text literal="MY BEST" font="sys" align="left" x=1756 y=977 w=130 h=16 color="#ffffff" show-when="has(best.ex)"
+        text literal="NO RECORD" font="sys" align="left" x=1756 y=977 w=130 h=16 color="#9aa1b4" show-when="!has(best.ex)"
+        use "legend" x=1532 y=1012 w=178 color="#ff6482"
+        text value="target.name" font="sys" align="left" x=1566 y=1021 w=130 h=16 color="#ffffff"
+    }
+}

@@ -690,11 +690,19 @@ impl crate::PlaySource for NoLegacyValues {
 
 /// 저장소의 예제 스킨을 옛 경로 상태(`SkinState`)와 번호 대응표를 거쳐 그린다. 시험 기간의 앱 경로와 같다.
 #[test]
-fn example_skin_draws_through_legacy_values() {
+fn example_skins_draw_through_legacy_values() {
+    for name in ["minimal-play", "prismic-play"] {
+        check_example_skin_draws(name);
+    }
+}
+
+fn check_example_skin_draws(name: &str) {
     use crate::skin_state::{RecentJudge, SkinState};
 
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/skin-examples/minimal-play/play.pskin");
+        .join("../../docs/skin-examples")
+        .join(name)
+        .join("play.pskin");
     let skin = load(&path, &Settings::default())
         .unwrap_or_else(|error| panic!("{error}"))
         .skin;
@@ -752,10 +760,10 @@ fn example_skin_draws_through_legacy_values() {
     }
     let instances = out.instances();
     // 배경·레인 판·판정선·노트·게이지·점수·판정 문자·콤보·제목이 모두 나와야 한다.
-    assert!(instances.len() > 60, "{}", instances.len());
+    assert!(instances.len() > 60, "{name}: {}", instances.len());
     assert!(
         out.batches().iter().any(|batch| batch.image.is_none()),
-        "charts"
+        "{name}: charts"
     );
 }
 

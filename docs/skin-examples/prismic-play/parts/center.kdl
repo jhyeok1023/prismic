@@ -1,0 +1,194 @@
+// 가운데: 곡 정보, BGA, 판정 상세, BPM, 타이밍 그래프. 가운데 축은 x=1024다.
+const center-x=1024 row-y=898 row-step=22
+
+repeat kind in="pgreat great good bad poor empty-poor" {
+    timer "my.judged-{kind}" on-event="judge" when="judge.last == {kind}"
+}
+timer "my.bpm-change" on-change="chart.bpm.now"
+
+template "difficulty" name text color {
+    group x=692 y=130 w=196 h=34 show-when="chart.difficulty == {name}" {
+        rect x=0 y=0 w=196 h=34 radius=17 fill="{color}" alpha=0.22
+        rect x=0 y=0 w=196 h=34 radius=17 fill="#00000000" border-width=1.5 border-color="{color}"
+        text literal="{text}" font="sys" align="left" x=18 y=9 w=120 h=16 color="#ffffff"
+        use "digits" value="chart.level" atlas="digits-small" digits=2 align="right" x=146 y=6 w=16 h=22 color="#ffffff"
+    }
+}
+
+template "rank-name" name text color {
+    text literal="{text}" font="sys" align="left" x=18 y=8 w=70 h=18 color="{color}" show-when="score.rank == {name}"
+}
+
+template "header" {
+    text value="chart.genre" font="sys" align="center" x=1024 y=18 w=800 h=16 color="#9aa1b4"
+    // 인트로 카드가 사라지며 제목이 이 자리로 넘어온다.
+    group x=0 y=0 w=1920 h=180 {
+        track "move-y" timer="ready" ease="out-quint" { key at-ms=0 value=22; key at-ms=1900 value=22; key at-ms=2600 value=0 }
+        track "alpha" timer="ready" ease="out-quad" { key at-ms=0 value=0; key at-ms=1900 value=0; key at-ms=2300 value=1 }
+        text value="chart.full-title" font="sys" align="center" x=1024 y=44 w=860 h=40 color="#ffffff"
+        text value="chart.full-artist" font="sys" align="center" x=1024 y=94 w=800 h=20 color="#c4c9d6"
+    }
+
+    use "difficulty" name="none" text="LEVEL" color="#9aa1b4"
+    use "difficulty" name="beginner" text="BEGINNER" color="#30d158"
+    use "difficulty" name="normal" text="NORMAL" color="#0a84ff"
+    use "difficulty" name="hyper" text="HYPER" color="#ff9f0a"
+    use "difficulty" name="another" text="ANOTHER" color="#ff453a"
+    use "difficulty" name="insane" text="INSANE" color="#bf5af2"
+
+    use "label" text="TIME LEFT" x=1014 y=140 w=110 align="right"
+    use "digits" value="play.left-sec / 60" atlas="digits-small" digits=2 align="right" x=1022 y=135 w=15 h=23 color="#ffffff"
+    rect x=1056 y=142 w=3 h=3 radius=1.5 fill="#ffffff"
+    rect x=1056 y=150 w=3 h=3 radius=1.5 fill="#ffffff"
+    number value="play.left-sec % 60" digits=2 pad="zero" align="left" x=1062 y=135 w=15 h=23 { src atlas="digits-small" }
+
+    // DJ LEVEL이 바뀌면 튀어 오른다.
+    group x=1160 y=130 w=196 h=34 {
+        spring "scale" target=1 duration-ms=360 bounce=0.5 { kick on="my.rank-change" velocity=3 }
+        rect x=0 y=0 w=196 h=34 radius=17 fill="#ffffff" alpha=0.07
+        rect x=0 y=0 w=196 h=34 radius=17 fill="#00000000" border-width=1.5 border-color="#ffffff38"
+        use "rank-name" name="aaa" text="AAA" color="#ffd65c"
+        use "rank-name" name="aa" text="AA" color="#e8ecf6"
+        use "rank-name" name="a" text="A" color="#ffb27a"
+        use "rank-name" name="b" text="B" color="#9aa1b4"
+        use "rank-name" name="c" text="C" color="#9aa1b4"
+        use "rank-name" name="d" text="D" color="#9aa1b4"
+        use "rank-name" name="e" text="E" color="#9aa1b4"
+        use "rank-name" name="f" text="F" color="#9aa1b4"
+        use "digits" value="int(score.rate)" atlas="digits-small" digits=3 align="right" x=88 y=6 w=14 h=22 color="#ffffff"
+        rect x=131 y=23 w=3 h=3 radius=1.5 fill="#ffffff"
+        number value="int(score.rate * 100) % 100" digits=2 pad="zero" align="left" x=135 y=6 w=14 h=22 { src atlas="digits-small" }
+        text literal="%" font="sys" align="right" x=180 y=9 w=20 h=16 color="#9aa1b4"
+    }
+}
+
+template "bga" {
+    group x=584 y=182 w=880 h=660 {
+        spring "scale" target=1 initial=0.9 duration-ms=900 bounce=0.12
+        rect x=0 y=0 w=880 h=660 radius=22 fill="#020204" shadow-size=40 shadow-color="#000000b0" shadow-y=14
+        group x=0 y=0 w=880 h=660 {
+            clip radius=22
+            sprite x=0 y=0 w=880 h=660 fit="outer-trim" show-when="chart.has-stagefile && !bga.on" { src image="stagefile" }
+            bga x=0 y=0 w=880 h=660
+        }
+        rect x=0 y=0 w=880 h=660 radius=22 fill="#00000000" border-width=1 border-color="#ffffff26"
+    }
+}
+
+template "judge-row" index kind text value color {
+    rect timer="my.judged-{kind}" after-end="hide" fill="{color}" radius=5 {
+        key at-ms=0 x=592 y="$row-y + $index * $row-step - 3" w=260 h=21 alpha=0.45 ease="out-quint"
+        key at-ms=500 alpha=0
+    }
+    text literal="{text}" font="sys" align="left" x=600 y="$row-y + $index * $row-step" w=110 h=16 color="{color}"
+    use "digits" value="{value}" atlas="digits-small" digits=4 align="right" x=702 y="$row-y + $index * $row-step - 1" w=11 h=17 color="#ffffff"
+}
+
+template "judge-side" index kind {
+    use "digits" value="score.fast.{kind}" atlas="digits-small" digits=4 align="right" x=758 y="$row-y + $index * $row-step" w=10 h=15 color="#64d2ff"
+    use "digits" value="score.slow.{kind}" atlas="digits-small" digits=4 align="right" x=806 y="$row-y + $index * $row-step" w=10 h=15 color="#ff9f5a"
+}
+
+template "judge-detail" {
+    use "panel" x=584 y=864 w=276 h=190
+    use "label" text="JUDGE" x=600 y=876 w=100 align="left"
+    text literal="FAST" font="sys" align="right" x=798 y=877 w=50 h=14 color="#64d2ff"
+    text literal="SLOW" font="sys" align="right" x=846 y=877 w=50 h=14 color="#ff9f5a"
+    use "judge-row" index=0 kind="pgreat" text="PGREAT" value="score.count.pgreat" color="#b9ecff"
+    use "judge-row" index=1 kind="great" text="GREAT" value="score.count.great" color="#ffd65c"
+    use "judge-row" index=2 kind="good" text="GOOD" value="score.count.good" color="#78e292"
+    use "judge-row" index=3 kind="bad" text="BAD" value="score.count.bad" color="#be96ff"
+    use "judge-row" index=4 kind="poor" text="POOR" value="score.count.poor + score.count.empty-poor" color="#ff6978"
+    use "label" text="COMBO BREAK" x=600 y=1024 w=140 align="left"
+    use "digits" value="score.combo-break" atlas="digits-small" digits=4 align="right" x=702 y=1023 w=11 h=17 color="#ffffff"
+    repeat kind in="great good bad" index=i { use "judge-side" index="$i + 1" kind="$kind" }
+}
+
+// START를 누르는 동안 알약이 스프링으로 넓어지며 SUD+·녹색 숫자·LIFT를 보여 준다.
+template "island-value" text value x color {
+    use "label" text="{text}" x="$x + 45" y=912 w=90 align="center"
+    use "digits" value="{value}" atlas="digits-medium" digits=4 align="center" x="$x + 5" y=936 w=20 h=29 color="{color}"
+}
+
+template "bpm" {
+    rect x=904 y=884 w=240 h=74 radius=30 blend="add" fill="#64d2ff" shadow-size=26 shadow-color="#64d2ff" {
+        spring "scale" target=1 duration-ms=420 bounce=0.4 { kick on="my.bpm-change" velocity=2.4 }
+        track "alpha" timer="rhythm" after-end="loop" ease="out-quad" { key at-ms=0 value=0.20; key at-ms=1000 value=0.02 }
+    }
+    rect x=0 y=886 w=0 h=0 fill="#000000" radius=32 border-width=1 border-color="#ffffff2e" shadow-size=20 shadow-color="#000000a0" shadow-y=6 {
+        spring "x" target="lanecover.changing ? 874 : 904" duration-ms=420 bounce=0.32
+        spring "w" target="lanecover.changing ? 300 : 240" duration-ms=420 bounce=0.32
+        spring "h" target="lanecover.changing ? 100 : 72" duration-ms=420 bounce=0.32
+    }
+    group x=904 y=886 w=240 h=72 {
+        tween "alpha" target="lanecover.changing ? 0 : 1" duration-ms=180 ease="out-quint"
+        tween "scale" target="lanecover.changing ? 0.8 : 1" duration-ms=320 ease="out-quint"
+        group x=60 y=10 w=120 h=40 {
+            spring "scale" target=1 duration-ms=380 bounce=0.5 { kick on="my.bpm-change" velocity=4 }
+            use "digits" value="int(chart.bpm.now + 0.5)" atlas="digits-large" digits=4 align="center" x=8 y=0 w=26 h=36 color="#ffffff"
+        }
+        use "label" text="BPM" x=120 y=50 w=100 align="center"
+        group x=0 y=0 w=240 h=72 show-when="chart.has-bpm-change" {
+            use "digits" value="int(chart.bpm.min + 0.5)" atlas="digits-small" digits=4 align="center" x=16 y=22 w=11 h=17 color="#c4c9d6"
+            use "digits" value="int(chart.bpm.max + 0.5)" atlas="digits-small" digits=4 align="center" x=180 y=22 w=11 h=17 color="#c4c9d6"
+            use "label" text="MIN" x=38 y=50 w=60 align="center"
+            use "label" text="MAX" x=202 y=50 w=60 align="center"
+        }
+    }
+    group x=874 y=886 w=300 h=100 {
+        tween "alpha" target="lanecover.changing ? 1 : 0" duration-ms=220 ease="out-quint"
+        tween "scale" target="lanecover.changing ? 1 : 0.8" duration-ms=420 ease="out-quint"
+        group x=-874 y=-886 w=1920 h=1080 {
+            use "island-value" text="SUD+" value="lanecover.white" x=886 color="#ffffff"
+            use "island-value" text="GREEN" value="green" x=979 color="#30d158"
+            use "island-value" text="LIFT" value="lift.white" x=1072 color="#ffffff"
+        }
+    }
+
+    // ZINRAI의 배치 옵션 자리.
+    group x=944 y=1012 w=160 h=36 {
+        rect x=0 y=0 w=160 h=36 radius=18 fill="#ffffff" alpha=0.06
+        rect x=0 y=0 w=160 h=36 radius=18 fill="#00000000" border-width=1 border-color="#ffffff24"
+        text literal="OFF" font="sys" align="center" x=80 y=10 w=160 h=16 color="#c4c9d6" show-when="setting.lane-option == off"
+        text literal="RANDOM" font="sys" align="center" x=80 y=10 w=160 h=16 color="#ffffff" show-when="setting.lane-option == random"
+        text literal="R-RANDOM" font="sys" align="center" x=80 y=10 w=160 h=16 color="#ffffff" show-when="setting.lane-option == r-random"
+        text literal="S-RANDOM" font="sys" align="center" x=80 y=10 w=160 h=16 color="#ffffff" show-when="setting.lane-option == s-random"
+        text literal="MIRROR" font="sys" align="center" x=80 y=10 w=160 h=16 color="#ffffff" show-when="setting.lane-option == mirror"
+    }
+}
+
+template "timing" {
+    use "panel" x=1188 y=864 w=276 h=190
+    use "label" text="TIMING" x=1204 y=876 w=120 align="left"
+    timing-chart judge-width-ms=100 line-width=2 decay=#true colors="#ffffff #ffffff #64d2ff30 #ffd65c22 #78e29218 #be96ff10 #ff697810" {
+        key at-ms=0 x=1204 y=900 w=244 h=84
+    }
+    text literal="FAST" font="sys" align="left" x=1204 y=988 w=60 h=14 color="#64d2ff"
+    text literal="SLOW" font="sys" align="right" x=1448 y=988 w=60 h=14 color="#ff9f5a"
+    use "label" text="AVG" x=1204 y=1020 w=40 align="left"
+    number value="round(timing.avg-ms)" digits=4 align="right" x=1238 y=1016 w=13 h=20 { src atlas="digits-signed" }
+    use "label" text="SD" x=1336 y=1020 w=30 align="left"
+    use "digits" value="round(timing.stddev-ms)" atlas="digits-small" digits=3 align="right" x=1372 y=1016 w=13 h=20 color="#ffffff"
+    use "label" text="ms" x=1448 y=1020 w=34 align="right"
+}
+
+// 아래쪽 판들이 차례로 떠오르는 움직임. 그룹 안에 쓴다.
+template "rise" delay-ms {
+    track "move-y" timer="ready" ease="out-quint" { key at-ms=0 value=140; key at-ms="$delay-ms" value=140; key at-ms="$delay-ms + 900" value=0 }
+    track "alpha" timer="ready" ease="out-quad" { key at-ms=0 value=0; key at-ms="$delay-ms" value=0; key at-ms="$delay-ms + 500" value=1 }
+}
+
+template "center" {
+    group x=545 y=0 w=958 h=1080 {
+        track "move-y" timer="ready" ease="out-quint" { key at-ms=0 value=-70; key at-ms=150 value=-70; key at-ms=1100 value=0 }
+        track "alpha" timer="ready" ease="out-quad" { key at-ms=0 value=0; key at-ms=150 value=0; key at-ms=700 value=1 }
+        group x=-545 y=0 w=1920 h=1080 { use "header" }
+    }
+    group x=0 y=0 w=1920 h=1080 {
+        track "alpha" timer="ready" ease="out-quad" { key at-ms=0 value=0; key at-ms=400 value=1 }
+        use "bga"
+    }
+    group x=0 y=0 w=1920 h=1080 { use "rise" delay-ms=200; use "judge-detail" }
+    group x=0 y=0 w=1920 h=1080 { use "rise" delay-ms=290; use "bpm" }
+    group x=0 y=0 w=1920 h=1080 { use "rise" delay-ms=380; use "timing" }
+}

@@ -227,19 +227,23 @@ mod tests {
 
     /// 저장소에 둔 손으로 쓴 예제 스킨이 형식 변경 뒤에도 컴파일되는지 본다.
     #[test]
-    fn example_play_skin_compiles_and_decodes_images() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/skin-examples/minimal-play/play.pskin");
-        let native = load_native_skin(
-            &path,
-            &prismic_pskin::Settings::default(),
-            &SkinImageCache::default(),
-        )
-        .unwrap_or_else(|error| panic!("{error}"));
-        assert!(native.skin.validate());
-        let decoded = native.images.iter().flatten().count();
-        let files = native.image_paths.iter().flatten().count();
-        assert_eq!(decoded, files);
-        assert!(files > 0);
+    fn example_play_skins_compile_and_decode_images() {
+        for name in ["minimal-play", "prismic-play"] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../docs/skin-examples")
+                .join(name)
+                .join("play.pskin");
+            let native = load_native_skin(
+                &path,
+                &prismic_pskin::Settings::default(),
+                &SkinImageCache::default(),
+            )
+            .unwrap_or_else(|error| panic!("{error}"));
+            assert!(native.skin.validate(), "{name}");
+            let decoded = native.images.iter().flatten().count();
+            let files = native.image_paths.iter().flatten().count();
+            assert_eq!(decoded, files, "{name}");
+            assert!(files > 0, "{name}");
+        }
     }
 }

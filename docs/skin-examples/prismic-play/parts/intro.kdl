@@ -1,0 +1,35 @@
+// 곡 소개 카드: READY 뒤 BGA 자리에 떠올랐다가, 첫 노트 전에 위로 사라지며 머리글의 제목으로 넘어간다.
+template "song-card" {
+    group timer="ready" x=664 y=292 w=720 h=400 {
+        track "move-y" timer="ready" { key at-ms=0 value=0; key at-ms=1850 value=0 ease="in-cubic"; key at-ms=2250 value=-150 }
+        track "alpha" timer="ready" after-end="hide" {
+            key at-ms=0 value=0
+            key at-ms=250 value=0 ease="out-quad"
+            key at-ms=600 value=1
+            key at-ms=1850 value=1 ease="in-quad"
+            key at-ms=2250 value=0
+        }
+        track "scale" timer="ready" {
+            key at-ms=0 value=0.82
+            key at-ms=250 value=0.82 ease="out-back"
+            key at-ms=950 value=1
+            key at-ms=1850 value=1 ease="in-cubic"
+            key at-ms=2250 value=0.9
+        }
+        rect x=0 y=0 w=720 h=400 radius=28 fill="#1c1f2bf4" fill-to="#0d0f16f4" fill-angle=90 border-width=1 border-color="#ffffff30" shadow-size=60 shadow-color="#000000c0" shadow-y=20
+        group x=24 y=24 w=672 h=236 {
+            clip radius=16
+            rect x=0 y=0 w=672 h=236 fill="#2f4fe0" fill-to="#a035c8" fill-angle=25
+            sprite x=0 y=0 w=672 h=236 fit="outer-trim" show-when="chart.has-stagefile" {
+                src image="stagefile"
+                track "scale" timer="ready" ease="out-quad" { key at-ms=0 value=1.12; key at-ms=2250 value=1 }
+            }
+        }
+        text value="chart.full-title" font="sys" align="center" x=360 y=284 w=660 h=40 color="#ffffff" {
+            track "move-y" timer="ready" ease="out-quint" { key at-ms=0 value=24; key at-ms=350 value=24; key at-ms=1100 value=0 }
+        }
+        text value="chart.full-artist" font="sys" align="center" x=360 y=342 w=660 h=22 color="#a9b0c2" {
+            track "move-y" timer="ready" ease="out-quint" { key at-ms=0 value=36; key at-ms=430 value=36; key at-ms=1200 value=0 }
+        }
+    }
+}
