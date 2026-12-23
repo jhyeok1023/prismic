@@ -221,6 +221,12 @@ impl SkinState {
             .map_or(0.0, |length_px| length_px as f32);
     }
 
+    /// 자체 형식 스킨의 레인 길이(`CompiledSkin::lane_length_px`)를 받는다. LIFT·SUD+ 오프셋이 이 길이에 비례한다.
+    /// `set_lane_cover`보다 먼저 부른다.
+    pub fn set_lane_length_px(&mut self, length_px: f32) {
+        self.lane_length_px = length_px;
+    }
+
     /// 키를 누르면 키빔 ON 타이머를 켜고 OFF 타이머를 끈다. 떼면 반대다.
     /// 이미 누른 키를 다시 눌러도 ON 타이머는 다시 시작하지 않는다(beatoraja `KeyInputProccessor`와 같음).
     /// `lane`은 0 = 스크래치, 1~7 = 건반이다.

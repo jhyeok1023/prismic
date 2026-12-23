@@ -390,6 +390,12 @@ mod native {
             if let Some(skin) = &skin {
                 skin_state.set_skin(skin);
             }
+            if let Some(length_px) = native
+                .as_ref()
+                .and_then(|native| native.renderer.skin().lane_length_px())
+            {
+                skin_state.set_lane_length_px(length_px);
+            }
             skin_state.set_lane_cover(false, lane_cover);
             let log = PlayLog::new(&chart);
             let mut scene = PlayScene {
