@@ -166,8 +166,8 @@ const lane-w=60 judge-y=830
 template "key-beam" lane x {
     sprite timer="key.on.{lane}" {
         src image="beam"
-        key at-ms=0   x="$x" y=0 w=60 h=800 alpha=1.0
-        key at-ms=100 alpha=0.0 ease="out"
+        key at-ms=0   x="$x" y=0 w=60 h=800 alpha=1.0 ease="out-quad"
+        key at-ms=100 alpha=0.0
     }
 }
 
@@ -194,9 +194,10 @@ repeat lane in="scratch 1 2 3 4 5 6 7" index=i {
 ### 6.4 포함
 
 ```kdl
-include "common/lanes.pskin"
+include "common/lanes.kdl"
 ```
 
+- 포함할 파일의 확장자는 자유다. 런처는 스킨 폴더의 `.pskin`을 모두 스킨으로 보여 주므로 포함할 파일은 `.kdl` 같은 다른 확장자를 쓴다.
 - 포함한 파일에는 `pskin` 노드가 없고, 나머지 노드를 그 자리에 붙인다. 순환과 깊이(16)를 검사한다.
 
 ## 7. 부품 공통 규칙
@@ -248,6 +249,9 @@ sprite timer="judge" ease="out-quad" after-end="hide" pivot="center" blend="add"
 
 `key` 속성: `at-ms`(필수), `x`·`y`·`w`·`h`, `color`, `alpha`, `angle`(도, 시계 방향), `ease`(이 `key`에서 다음 `key`까지 구간의 이징).
 
+- `ease`는 구간을 시작하는 `key`에 적는다. 마지막 `key`에 적으면 이어지는 구간이 없어 효과가 없다. 구간마다 다를 필요가 없으면 부품이나 `track`의 `ease`로 준다.
+- 부품에 `key`가 있으면 `x`·`y`·`w`·`h`·`color`·`alpha`·`angle`은 부품 속성이 아니라 `key`에 적는다. 둘 다 쓰면 컴파일 오류다.
+- `key`가 없는 부품은 `timer`가 켜진 시각에 끝난 것으로 본다. `after-end="hide"`를 주면 바로 사라지므로, `track`으로 움직이는 부품은 `track`에 `after-end="hide"`를 준다.
 - 첫 `key`에는 `x`·`y`·`w`·`h`가 모두 있어야 한다. 그 뒤 `key`에서 빠진 값은 앞 `key` 값을 그대로 쓴다.
 - `key`는 `at-ms` 순서대로 적어야 한다. 같은 시각이 둘이면 먼저 적은 것이 앞이다.
 - 첫 `key`보다 이른 시각에는 그리지 않는다.
@@ -285,12 +289,12 @@ sprite timer="judge" ease="out-quad" after-end="hide" pivot="center" blend="add"
 sprite x=810 y=500 w=300 h=80 {
     src atlas="judge" cells="0"
     track "scale" timer="judge" {
-        key at-ms=0   value=1.3
-        key at-ms=400 value=1.0 ease="out-elastic-half"
+        key at-ms=0   value=1.3 ease="out-elastic-half"
+        key at-ms=400 value=1.0
     }
     track "alpha" timer="judge" after-end="hide" {
-        key at-ms=600  value=1.0
-        key at-ms=1000 value=0.0 ease="in-quad"
+        key at-ms=600  value=1.0 ease="in-quad"
+        key at-ms=1000 value=0.0
     }
 }
 ```
@@ -612,6 +616,7 @@ text literal="STAGE 1" font="ui" x=100 y=100 h=24
 
 - `value`(string 이름) 또는 `literal` 중 하나다.
 - 글자 높이는 `h`다. 넓이가 `w`를 넘으면 가로로 줄인다(기존과 같다).
+- `x`는 `align`이 `left`면 왼쪽 끝, `center`면 가운데, `right`면 오른쪽 끝이다. `number`는 `align`과 상관없이 `x`가 자릿수 전체 칸의 왼쪽 끝이다.
 
 **`bar`**: 비율 막대. `value`(0~1 float 식), `direction`(`right`·`left`·`up`·`down`).
 

@@ -40,8 +40,8 @@ template "key-beam" name x {
     sprite timer="key.on.{name}" after-end="hold" blend="add" {
         src image="white"
         track "alpha" timer="key.on.{name}" {
-            key at-ms=0 value=0.35
-            key at-ms=150 value=0.0 ease="out-quad"
+            key at-ms=0 value=0.35 ease="out-quad"
+            key at-ms=150 value=0.0
         }
         key at-ms=0 x="$x" y=300 w=40 h=300 color="#80c0ff"
     }
@@ -116,7 +116,7 @@ draw {
 
     // 준비 신호와 함께 오른쪽에서 미끄러져 들어오는 곡 정보 판. 안쪽 좌표는 판의 왼쪽 위 기준이다.
     group x=768 y=508 w=464 h=76 {
-        track "move-x" timer="ready" { key at-ms=0 value=80; key at-ms=600 value=0 ease="out-quint" }
+        track "move-x" timer="ready" { key at-ms=0 value=80 ease="out-quint"; key at-ms=600 value=0 }
         track "alpha" timer="ready" { key at-ms=0 value=0; key at-ms=300 value=1 }
         clip radius=10
         rect x=0 y=0 w=464 h=76 fill="#24304c" fill-to="#141828" fill-angle=90 radius=10 border-width=1 border-color="#ffffff30"
@@ -133,7 +133,7 @@ draw {
         key at-ms=0 x=780 y=660 w=440 h=24 alpha=0.8
     }
 
-    sprite timer="ready" after-end="hide" { src image="white"; key at-ms=0 x=0 y=0 w=1280 h=720 color="#000000" alpha=1.0; key at-ms=1000 alpha=0.0 ease="out-cubic" }
+    sprite timer="ready" after-end="hide" { src image="white"; key at-ms=0 x=0 y=0 w=1280 h=720 color="#000000" alpha=1.0 ease="out-cubic"; key at-ms=1000 alpha=0.0 }
     sprite timer="fade-out" { src image="white"; key at-ms=0 x=0 y=0 w=1280 h=720 color="#000000" alpha=0.0; key at-ms=500 alpha=1.0 }
-    sprite timer="failed" { src image="white"; key at-ms=0 x=0 y=0 w=1280 h=720 color="#400000" alpha=0.0; key at-ms=1500 alpha=0.8 ease="in-quad" }
+    sprite timer="failed" { src image="white"; key at-ms=0 x=0 y=0 w=1280 h=720 color="#400000" alpha=0.0 ease="in-quad"; key at-ms=1500 alpha=0.8 }
 }
