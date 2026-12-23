@@ -11,7 +11,10 @@ runs:
       shell: bash
       run: |
         dnf install -y "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
-        dnf install -y gcc pkgconf-pkg-config clang-devel SDL3-devel pipewire-devel ffmpeg-devel git
+        # 기본 하한은 약 1KB/s라 느린 미러를 놓지 않고 수십 분을 끈다. 하한을 올려 다른 미러로 넘어가게 한다.
+        dnf install -y --setopt=minrate=500k gcc pkgconf-pkg-config clang-devel SDL3-devel pipewire-devel ffmpeg-devel git
+        # 위 설치가 libzstd만 올리면 이미지에 있던 zstd와 버전이 어긋나 rust-cache가 저장에 실패한다.
+        dnf upgrade -y zstd
     - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       with:
         toolchain: stable

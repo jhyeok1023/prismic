@@ -44,6 +44,54 @@ prismic-sdl-native = { path = "crates/prismic-sdl-native" }
 lto = "fat"
 codegen-units = 1
 
-# 개발 빌드에서도 디코더(symphonia, rubato, image, ab_glyph)는 최적화해야 곡 로드를 기다릴 만하다.
-[profile.dev.package."*"]
-opt-level = 3
+# 개발 빌드에서도 곡과 스킨 로드를 기다릴 만하게, 디코딩과 파싱을 하는 크레이트만 최적화한다.
+# "*"로 묶으면 런처의 iced·wgpu와 빌드용 매크로까지 최적화해서 첫 빌드가 두 배로 느려진다.
+[profile.dev.package]
+ab_glyph.opt-level = 3
+ab_glyph_rasterizer.opt-level = 3
+audioadapter.opt-level = 3
+audioadapter-buffers.opt-level = 3
+audioadapter-sample.opt-level = 3
+block-buffer.opt-level = 3
+chardetng.opt-level = 3
+crc32fast.opt-level = 3
+digest.opt-level = 3
+encoding_rs.opt-level = 3
+fdeflate.opt-level = 3
+flate2.opt-level = 3
+gif.opt-level = 3
+image.opt-level = 3
+kdl.opt-level = 3
+memchr.opt-level = 3
+miniz_oxide.opt-level = 3
+mlua.opt-level = 3
+mlua-sys.opt-level = 3
+owned_ttf_parser.opt-level = 3
+png.opt-level = 3
+realfft.opt-level = 3
+rubato.opt-level = 3
+rustfft.opt-level = 3
+serde_json.opt-level = 3
+sha2.opt-level = 3
+simd-adler32.opt-level = 3
+symphonia.opt-level = 3
+symphonia-bundle-flac.opt-level = 3
+symphonia-bundle-mp3.opt-level = 3
+symphonia-codec-adpcm.opt-level = 3
+symphonia-codec-pcm.opt-level = 3
+symphonia-codec-vorbis.opt-level = 3
+symphonia-common.opt-level = 3
+symphonia-core.opt-level = 3
+symphonia-format-ogg.opt-level = 3
+symphonia-format-riff.opt-level = 3
+symphonia-metadata.opt-level = 3
+transpose.opt-level = 3
+ttf-parser.opt-level = 3
+weezl.opt-level = 3
+windowfunctions.opt-level = 3
+winnow.opt-level = 3
+zlib-rs.opt-level = 3
+zune-core.opt-level = 3
+zune-jpeg.opt-level = 3
+# SQLite는 3으로 컴파일하면 혼자 1분이 걸린다.
+libsqlite3-sys.opt-level = 1
