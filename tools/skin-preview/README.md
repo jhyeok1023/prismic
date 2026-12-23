@@ -8,7 +8,7 @@
 
 ```sh
 tools/skin-preview/preview.sh <skin.pskin> <출력 접두어> <폭> <높이> <ms,ms,…> [key=value …]
-tools/skin-preview/preview.sh docs/skin-examples/prismic-play/play.pskin /tmp/shot- 1920 1080 -1500,6000 sud=300 lift=100
+tools/skin-preview/preview.sh docs/skin-examples/prismic/play.pskin /tmp/shot- 1920 1080 -1500,6000 sud=300 lift=100
 ```
 
 파일 이름은 `<접두어><시각>.png`다. 화면 종류는 스킨의 `screen`을 따른다.
@@ -37,8 +37,8 @@ tools/skin-preview/preview.sh docs/skin-examples/prismic-play/play.pskin /tmp/sh
 | `moves`, `move` | `move`(기본 1000)부터 곡을 `moves`번 아래로 옮긴다. 키를 누르고 있을 때처럼 두 번째부터 50ms 간격이다 |
 | `folders=1` | 폴더 목록(최상위)을 보여 준다 |
 | `spring` | 0이면 `classic`, 1이면 `spring` 스크롤로 바꾼다. 없으면 스킨 값을 따른다 |
-| `start` | 이 시각부터 1500ms 동안 옵션 패널 1을 연다 |
-| `fail=1` | FAILED 결과로 본다 |
+| `start`, `setting` | 이 시각부터 1500ms 동안 옵션 패널 1(START), 3(START+SELECT)을 연다 |
+| `fail=1`, `fc=1` | FAILED, FULL COMBO 결과로 본다 |
 | `end` | 이 시각에 페이드아웃을 시작한다 |
 | `stagefile=0`, `best=0`, `opt:<제목>=<번호>` | 플레이와 같다 |
 

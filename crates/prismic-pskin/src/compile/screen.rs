@@ -81,11 +81,16 @@ impl Compiler<'_> {
                 self.check_children(node, &[]);
                 let delay_ms = self.delay_ms(props);
                 let line_width = self.line_width(props);
+                let background = props
+                    .take("background")
+                    .and_then(|prop| self.flag(prop))
+                    .unwrap_or(true);
                 let motion = self.motion(node, props)?;
                 Some(Part::GaugeChart(GaugeChartPart {
                     motion,
                     delay_ms,
                     line_width,
+                    background,
                 }))
             }
             "note-chart" => self.note_chart(node, props).map(Part::NoteChart),

@@ -1,0 +1,44 @@
+// beatmania IIDX 34 ZINRAI 곡 선택 화면의 배치를 따르고 그림은 모두 새로 만든 곡 선택 스킨.
+// 틀과 이름표는 tools/make_screen_images.py가 만든 그림에 들어 있고 여기서는 값과 움직임만 다룬다.
+pskin version=1 screen="select" width=1920 height=1080
+meta title="prismic" maker="prismic"
+
+scene input-start-ms=300
+
+include "parts/theme.kdl"
+include "parts/screens.kdl"
+include "parts/select-info.kdl"
+include "parts/select-list.kdl"
+include "parts/select-option.kdl"
+
+image "back" path="img/back-select.png"
+image "head" path="img/select-head.png"
+image "foot" path="img/select-foot.png"
+image "word" path="img/word-select.png"
+image "crest-small" path="img/crest-small.png"
+
+draw {
+    use "backdrop" image="back"
+    use "petals"
+    use "crest" x=1530 y=560 size=960 ring-alpha=0.55 core-alpha=0.35
+    use "info"
+    use "list"
+    use "options"
+
+    group x=0 y=996 w=1920 h=84 {
+        use "arrive" property="move-y" from=110 delay-ms=150
+        sprite x=0 y=0 w=1920 h=84 { src image="foot" }
+    }
+    group x=0 y=0 w=1920 h=130 {
+        use "arrive" property="move-y" from=-150 delay-ms=50
+        sprite x=0 y=0 w=1920 h=130 { src image="head" }
+        sprite x=2 y=-8 w=104 h=104 {
+            src image="crest-small"
+            track "rotate" after-end="loop" { key at-ms=0 value=0; key at-ms=16000 value=360 }
+        }
+        sprite x=108 y=6 w=304 h=58 { src image="word" }
+        use "digits" value="green" atlas="digits-small" digits=4 align="right" x=1046 y=25 w=19 h=18 color="#5aff96"
+        text value="folder.path" font="sys" align="left" x=1236 y=54 w=636 h=34 color="#ffffff"
+    }
+    use "curtain" open-ms=450 close-ms=300
+}

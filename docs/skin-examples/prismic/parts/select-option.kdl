@@ -1,0 +1,53 @@
+// 지금 플레이 옵션을 보여 주는 판과, START·SELECT를 누르는 동안 올라오는 판.
+image "option" path="img/select-option.png"
+image "overlay-start" path="img/overlay-start.png"
+image "overlay-setting" path="img/overlay-setting.png"
+image "lane-option" path="img/lane-option.png"
+atlas "lane-option" image="lane-option" cols=1 rows=5
+image "target-name" path="img/target-name.png"
+atlas "target-name" image="target-name" cols=1 rows=11
+image "bga-name" path="img/bga-name.png"
+atlas "bga-name" image="bga-name" cols=1 rows=2
+image "select-lit" path="img/select-lit.png"
+image "target-lit" path="img/target-lit.png"
+
+// 판 전체가 바닥글 뒤에서 솟는다. 닫을 때도 같은 스프링으로 내려간다.
+template "raise" timer {
+    spring "move-y" target="timer.on(\"{timer}\") ? 0 : 520" duration-ms=380 bounce=0.18
+}
+
+template "options" {
+    group x=848 y=654 w=316 h=344 {
+        use "arrive" property="move-y" from=420 delay-ms=220
+        sprite x=0 y=0 w=316 h=344 { src image="option" }
+        image-index value="setting.lane-option" x=78 y=72 w=156 h=28 { src atlas="lane-option" }
+        image-index value="setting.target" x=78 y=142 w=156 h=28 { src atlas="target-name" }
+        number value="judge-timing-ms" digits=4 align="right" x=140 y=215 w=24 h=20.7 { src atlas="digits-signed" }
+        image-index value="setting.bga == 0 ? 0 : 1" x=78 y=282 w=156 h=28 { src atlas="bga-name" }
+    }
+
+    group x=36 y=566 w=1124 h=432 {
+        use "raise" timer="panel.on.1"
+        sprite x=0 y=0 w=1124 h=432 { src image="overlay-start" }
+        // setting.lane-option은 off, random, r-random, s-random, mirror 순서다.
+        group x=10 y=64 w=260 h=124 {
+            spring "move-x" target="setting.lane-option == random ? 212 : setting.lane-option == r-random ? 424 : setting.lane-option == s-random ? 636 : setting.lane-option == mirror ? 848 : 0" duration-ms=300 bounce=0.25
+            sprite x=0 y=0 w=260 h=124 blend="add" { src image="select-lit" }
+            image-index value="setting.lane-option" x=40 y=46 w=180 h=32.3 { src atlas="lane-option" }
+        }
+        group x=10 y=188 w=148 h=114 {
+            spring "move-x" target="setting.target * 96" duration-ms=300 bounce=0.25
+            sprite x=0 y=0 w=148 h=114 blend="add" { src image="target-lit" }
+        }
+    }
+
+    group x=36 y=566 w=1124 h=432 {
+        use "raise" timer="panel.on.3"
+        sprite x=0 y=0 w=1124 h=432 { src image="overlay-setting" }
+        group x=10 y=64 w=260 h=124 {
+            spring "move-x" target="setting.bga == 0 ? 0 : 212" duration-ms=300 bounce=0.25
+            sprite x=0 y=0 w=260 h=124 blend="add" { src image="select-lit" }
+        }
+        number value="judge-timing-ms" digits=5 align="right" x=212 y=232 w=36 h=31 { src atlas="digits-signed" }
+    }
+}

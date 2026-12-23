@@ -1,0 +1,52 @@
+// 가운데: 머리글, 큰 CLEAR·FAILED·FULL COMBO, 곡명.
+image "word-result" path="img/word-result.png"
+image "word-clear" path="img/word-clear.png"
+image "word-failed" path="img/word-failed.png"
+image "word-full-combo" path="img/word-full-combo.png"
+image "flare" path="img/flare.png"
+image "title-plate" path="img/result-title.png"
+
+// 도장을 찍듯 크게 나타나 멎고, 빛 한 겹이 퍼져 나간다.
+template "big-word" image x y w h when {
+    group x="$x" y="$y" w="$w" h="$h" show-when="{when}" {
+        track "scale" timer="scene" ease="out-expo" { key at-ms=0 value=2.6; key at-ms=700 value=2.6; key at-ms=1250 value=1 }
+        track "alpha" timer="scene" ease="out-quad" { key at-ms=0 value=0; key at-ms=700 value=0; key at-ms=860 value=1 }
+        sprite x=0 y=0 w="$w" h="$h" { src image="{image}" }
+        sprite x=0 y=0 w="$w" h="$h" blend="add" {
+            src image="{image}"
+            track "scale" timer="scene" ease="out-quint" { key at-ms=0 value=1; key at-ms=1000 value=1; key at-ms=1900 value=1.35 }
+            track "alpha" timer="scene" ease="out-quint" after-end="hide" { key at-ms=0 value=0; key at-ms=1000 value=0; key at-ms=1000 value=0.8; key at-ms=1900 value=0 }
+        }
+    }
+}
+
+template "center" {
+    use "crest" x=960 y=500 size=760 ring-alpha=0.75 core-alpha=0.3
+    group x=540 y=380 w=840 h=240 {
+        use "fade-in" delay-ms=600
+        rect x=0 y=0 w=420 h=240 fill="#05030c00" fill-to="#05030cc8" fill-angle=0
+        rect x=420 y=0 w=420 h=240 fill="#05030cc8" fill-to="#05030c00" fill-angle=0
+    }
+    sprite x=540 y=340 w=840 h=80 blend="add" {
+        src image="flare"
+        track "scale-x" timer="scene" ease="out-expo" { key at-ms=0 value=0; key at-ms=600 value=0; key at-ms=1300 value=1 }
+    }
+    sprite x=540 y=580 w=840 h=80 blend="add" {
+        src image="flare"
+        track "scale-x" timer="scene" ease="out-expo" { key at-ms=0 value=0; key at-ms=700 value=0; key at-ms=1400 value=1 }
+    }
+    use "big-word" image="word-full-combo" x=575 y=426 w=770 h=149 when="result.clear-type == full-combo"
+    use "big-word" image="word-clear" x=665 y=406 w=591 h=187.5 when="result.clear && result.clear-type != full-combo"
+    use "big-word" image="word-failed" x=648 y=410 w=623 h=180.5 when="result.fail"
+
+    group x=0 y=0 w=1920 h=100 {
+        use "arrive" property="move-y" from=-110 delay-ms=100
+        sprite x=804 y=10 w=312 h=58.5 { src image="word-result" }
+    }
+    group x=580 y=920 w=760 h=150 {
+        use "arrive" property="move-y" from=180 delay-ms=250
+        sprite x=0 y=0 w=760 h=150 { src image="title-plate" }
+        text value="chart.full-title" font="sys" align="center" x=380 y=36 w=600 h=36 color="#ffffff"
+        text value="chart.full-artist" font="sys" align="center" x=380 y=86 w=600 h=22 color="#d8ccf0"
+    }
+}

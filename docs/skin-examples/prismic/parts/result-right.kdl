@@ -1,0 +1,148 @@
+// 오른쪽: 게이지 기록, 이전 기록과 비교한 표, 판정 수와 원그래프.
+image "monitor" path="img/result-monitor.png"
+image "table" path="img/result-table.png"
+image "judge" path="img/result-judge.png"
+image "led-rank" path="img/led-rank.png"
+atlas "led-rank" image="led-rank" cols=1 rows=8
+image "rank" path="img/rank.png"
+atlas "rank" image="rank" cols=1 rows=8
+image "clear-type" path="img/clear-type.png"
+atlas "clear-type" image="clear-type" cols=1 rows=4
+image "lane-option" path="img/lane-option.png"
+atlas "lane-option" image="lane-option" cols=1 rows=5
+image "badge" path="img/badge-update.png"
+image "pie-half" path="img/pie-half.png"
+image "pie-glass" path="img/pie-glass.png"
+
+const total="max(1, score.count.pgreat + score.count.great + score.count.good + score.count.bad + score.count.poor)"
+
+// 표의 한 행. row는 0부터다.
+template "row" row delay-ms {
+    use "arrive" property="move-x" from=600 delay-ms="$delay-ms"
+    group x=0 y=0 w=560 h=58 {
+        clip
+        sprite x=0 y="0 - 34 - $row * 66" w=560 h=372 { src image="table" }
+    }
+}
+
+// clear-type 그림은 NO PLAY, FAILED, CLEAR, FULL COMBO 순서다. 앱은 이 넷만 준다(src/result.rs clear_type_number).
+template "clear-type" value x {
+    image-index value="{value} == full-combo ? 3 : {value} == normal ? 2 : {value} == failed ? 1 : 0" x="$x" y=17 w=160 h=24 { src atlas="clear-type" }
+}
+
+template "cell" value x y color {
+    use "digits" value="{value}" atlas="digits-medium" digits=5 align="right" x="$x" y="$y" w=26 h=22.4 color="{color}"
+}
+
+template "diff" value good {
+    number value="{value}" digits=6 align="right" x=446 y=37 w=13 h=11.2 color="#5ae6ff" show-when="{value} {good} 0" { src atlas="digits-signed" }
+    number value="{value}" digits=6 align="right" x=446 y=37 w=13 h=11.2 color="#ff7088" show-when="!({value} {good} 0) && {value} != 0" { src atlas="digits-signed" }
+}
+
+// 기록을 갱신한 행 오른쪽 위에 튀어 오르는 딱지.
+template "badge" when delay-ms {
+    group x=486 y=-11 w=66 h=20.6 show-when="{when}" {
+        track "scale" timer="scene" ease="out-elastic-half" { key at-ms=0 value=0; key at-ms="$delay-ms" value=0; key at-ms="$delay-ms + 700" value=1 }
+        sprite x=0 y=0 w=66 h=20.6 { src image="badge" }
+        sprite x=0 y=0 w=66 h=20.6 blend="add" {
+            src image="badge"
+            track "alpha" after-end="loop" ease="in-out-sine" { key at-ms=0 value=0; key at-ms=500 value=0.6; key at-ms=1000 value=0 }
+        }
+    }
+}
+
+// 원그래프의 한 겹: 위에서 시계 방향으로 until까지 채운다. 반원을 돌려 오른쪽 반과 왼쪽 반을 따로 그린다.
+// 부채꼴 부품이 없어서, 큰 겹부터 덧그려 앞 판정의 몫만 남긴다.
+template "pie-layer" until color {
+    group x=95 y=0 w=95 h=190 {
+        clip
+        sprite x=-95 y=0 w=190 h=190 color="{color}" { src image="pie-half"; follow "rotate" target="min({until}, 0.5) * 360 - 180" half-life-ms=20 }
+    }
+    group x=0 y=0 w=95 h=190 show-when="{until} > 0.5" {
+        clip
+        sprite x=0 y=0 w=190 h=190 color="{color}" { src image="pie-half"; follow "rotate" target="{until} * 360 - 180" half-life-ms=20 }
+    }
+}
+
+template "right" {
+    group x=1352 y=52 w=560 h=324 {
+        use "arrive" property="move-x" from=600 delay-ms=100
+        sprite x=0 y=0 w=560 h=324 { src image="monitor" }
+        // 클리어 기준(80%) 위쪽과 눈금선
+        rect x=30 y=30 w=482 h=47 fill="#ff2a5030" fill-to="#ff2a5010" fill-angle=90
+        repeat percent in="20 40 60" { rect x=30 y="268 - $percent * 2.36" w=482 h=1 fill="#6a5ac040" }
+        rect x=30 y=79 w=482 h=1.4 fill="#ff507890"
+        image-index value="result.rank" x=24 y=30 w=372 h=127.3 {
+            src atlas="led-rank"
+            track "alpha" timer="scene" ease="out-quad" { key at-ms=0 value=0; key at-ms=1500 value=0; key at-ms=1700 value=0.9 }
+            track "scale" timer="scene" ease="out-back" { key at-ms=0 value=0.8; key at-ms=1500 value=0.8; key at-ms=1950 value=1 }
+        }
+        gauge-chart line-width=3 background=#false delay-ms=1000 { key at-ms=0 x=32 y=32 w=478 h=236 }
+        use "digits" value="int(gauge.value)" atlas="digits-small" digits=3 align="right" x=172 y=287 w=19 h=18 color="#ffffff"
+        image-index value="setting.lane-option" x=362 y=283 w=150 h=27 { src atlas="lane-option" }
+    }
+
+    // 표의 머리표는 첫 행과 함께 들어온다.
+    group x=1352 y=376 w=560 h=34 {
+        use "arrive" property="move-x" from=600 delay-ms=180
+        clip
+        sprite x=0 y=0 w=560 h=372 { src image="table" }
+    }
+    group x=1352 y=410 w=560 h=58 {
+        use "row" row=0 delay-ms=180
+        use "clear-type" value="target.clear-type" x=202
+        use "clear-type" value="result.clear-type" x=372
+    }
+    group x=1352 y=476 w=560 h=58 {
+        use "row" row=1 delay-ms=240
+        image-index value="best.rank" x=216 y=9 w=105 h=40 show-when="best.ex > 0" { src atlas="rank" }
+        image-index value="result.rank" x=390 y=4 w=105 h=40 { src atlas="rank" }
+        // 다음 DJ LEVEL까지 남은 점수
+        number value="0 - score.to-next-rank" digits=6 align="right" x=446 y=37 w=13 h=11.2 color="#ffd060" { src atlas="digits-signed" }
+        use "badge" when="result.updated.rank" delay-ms=1700
+    }
+    group x=1352 y=542 w=560 h=58 {
+        use "row" row=2 delay-ms=300
+        use "cell" value="best.ex" x=220 y=18 color="#c8c4d8"
+        use "cell" value="score.ex" x=394 y=11 color="#ffffff"
+        use "diff" value="best.diff-ex" good=">"
+        use "badge" when="result.updated.score" delay-ms=1800
+    }
+    group x=1352 y=608 w=560 h=58 {
+        use "row" row=3 delay-ms=360
+        use "cell" value="best.miss" x=220 y=18 color="#c8c4d8"
+        use "cell" value="score.miss" x=394 y=11 color="#ffffff"
+        use "diff" value="best.diff-miss" good="<"
+        use "badge" when="result.updated.miss" delay-ms=1900
+    }
+    group x=1352 y=674 w=560 h=58 {
+        use "row" row=4 delay-ms=420
+        text value="target.name" font="sys" align="left" x=40 y=32 w=164 h=16 color="#ffd060"
+        use "cell" value="target.ex" x=220 y=18 color="#c8c4d8"
+        number value="target.diff-ex" digits=6 align="right" x=372 y=18 w=26 h=22.4 color="#5ae6ff" show-when="target.diff-ex >= 0" { src atlas="digits-signed" }
+        number value="target.diff-ex" digits=6 align="right" x=372 y=18 w=26 h=22.4 color="#ff7088" show-when="target.diff-ex < 0" { src atlas="digits-signed" }
+        use "badge" when="result.updated.target" delay-ms=2000
+    }
+
+    group x=1352 y=746 w=560 h=300 {
+        use "arrive" property="move-x" from=600 delay-ms=480
+        sprite x=0 y=0 w=560 h=300 { src image="judge" }
+        group x=44 y=23 w=190 h=190 {
+            track "scale" timer="scene" ease="out-back" { key at-ms=0 value=0; key at-ms=1100 value=0; key at-ms=1700 value=0.94 }
+            track "rotate" timer="scene" ease="out-quint" { key at-ms=0 value=-270; key at-ms=1100 value=-270; key at-ms=2100 value=0 }
+            use "pie-layer" until="1.0" color="#e8384c"
+            use "pie-layer" until="float(score.count.pgreat + score.count.great + score.count.good + score.count.bad) / {total}" color="#9a5cf0"
+            use "pie-layer" until="float(score.count.pgreat + score.count.great + score.count.good) / {total}" color="#3cd06a"
+            use "pie-layer" until="float(score.count.pgreat + score.count.great) / {total}" color="#ffb020"
+            use "pie-layer" until="float(score.count.pgreat) / {total}" color="#58d8ff"
+            sprite x=-5 y=-5 w=200 h=200 { src image="pie-glass" }
+        }
+        repeat judgment in="pgreat great good bad poor" index=i {
+            use "digits" value="score.count.{judgment}" atlas="digits-medium" digits=4 align="right" x=428 y="27 + $i * 37" w=26 h=22.4 color="#ffffff"
+        }
+        use "digits" value="score.fast-total" atlas="digits-small" digits=4 align="right" x=76 y=241 w=17 h=16 color="#28d6ff"
+        use "digits" value="score.slow-total" atlas="digits-small" digits=4 align="right" x=196 y=241 w=17 h=16 color="#ffa828"
+        // 결과 화면은 score.combo-break를 주지 않는다. 콤보는 BAD와 POOR에서 끊긴다.
+        use "digits" value="score.count.bad + score.count.poor" atlas="digits-medium" digits=4 align="right" x=422 y=239 w=26 h=22.4 color="#ffffff"
+    }
+}

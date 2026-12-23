@@ -1,0 +1,127 @@
+// 결정 화면. 곡을 읽는 동안 보인다. 배치는 beatmania IIDX 34 ZINRAI를 따르고 그림은 모두 새로 만들었다.
+// 인물 그림 자리에는 스테이지파일을 건다.
+pskin version=1 screen="decide" width=1920 height=1080
+meta title="prismic" maker="prismic"
+
+scene scene-ms=2600 fade-out-ms=600
+
+include "parts/theme.kdl"
+include "parts/screens.kdl"
+
+image "back" path="img/back-decide.png"
+image "jacket" path="img/decide-jacket.png"
+image "emblem" path="img/emblem.png"
+image "plate" path="img/difficulty-plate.png"
+atlas "plate" image="plate" cols=1 rows=5
+image "word" path="img/word-start.png"
+image "flare" path="img/flare.png"
+repeat name in="a b c" { image "bolt-{name}" path="img/bolt-{name}.png" }
+
+// 화면 밖에서 내리꽂히고, 자리를 잡은 뒤에는 빛만 숨을 쉰다. 나갈 때는 온 길로 튕겨 나간다.
+template "bolt" name x y w h from-x from-y delay-ms {
+    group x="$x" y="$y" w="$w" h="$h" {
+        track "move-x" timer="fade-out" ease="in-cubic" { key at-ms=0 value=0; key at-ms=450 value="$from-x" }
+        track "move-y" timer="fade-out" ease="in-cubic" { key at-ms=0 value=0; key at-ms=450 value="$from-y" }
+        group x=0 y=0 w="$w" h="$h" {
+            track "move-x" timer="scene" ease="out-expo" { key at-ms=0 value="$from-x"; key at-ms="$delay-ms" value="$from-x"; key at-ms="$delay-ms + 650" value=0 }
+            track "move-y" timer="scene" ease="out-expo" { key at-ms=0 value="$from-y"; key at-ms="$delay-ms" value="$from-y"; key at-ms="$delay-ms + 650" value=0 }
+            sprite x=0 y=0 w="$w" h="$h" { src image="bolt-{name}" }
+            sprite x=0 y=0 w="$w" h="$h" blend="add" {
+                src image="bolt-{name}"
+                track "alpha" timer="scene" after-end="loop" loop-from-ms=900 ease="in-out-sine" {
+                    key at-ms=0 value=0.9
+                    key at-ms=900 value=0
+                    key at-ms=1700 value=0.35
+                    key at-ms=2500 value=0
+                }
+            }
+        }
+    }
+}
+
+// 글자 줄이 차례로 왼쪽에서 들어온다.
+template "line" delay-ms {
+    track "move-x" timer="scene" ease="out-quint" { key at-ms=0 value=-260; key at-ms="$delay-ms" value=-260; key at-ms="$delay-ms + 900" value=0 }
+    track "alpha" timer="scene" ease="out-quad" { key at-ms=0 value=0; key at-ms="$delay-ms" value=0; key at-ms="$delay-ms + 260" value=1 }
+}
+
+draw {
+    use "backdrop" image="back"
+    use "crest" x=1470 y=520 size=1040 ring-alpha=0.8 core-alpha=0.5
+    use "bolt" name="a" x=940 y=-60 w=1000 h=640 from-x=1100 from-y=-700 delay-ms=60
+    use "bolt" name="b" x=-30 y=600 w=760 h=520 from-x=-800 from-y=560 delay-ms=140
+    use "bolt" name="c" x=60 y=-70 w=420 h=560 from-x=260 from-y=-700 delay-ms=220
+    use "petals"
+
+    // 스테이지파일 틀: 떨어지듯 들어와 살짝 기울었다 바로 선다.
+    group x=1160 y=250 w=680 h=540 {
+        track "move-x" timer="fade-out" ease="in-cubic" { key at-ms=0 value=0; key at-ms=500 value=900 }
+        group x=0 y=0 w=680 h=540 {
+            spring "scale" target=1 initial=1.5 duration-ms=620 bounce=0.3
+            spring "rotate" target=-3 initial=14 duration-ms=760 bounce=0.35
+            use "fade-in" delay-ms=0
+            sprite x=0 y=0 w=680 h=540 { src image="jacket" }
+            use "jacket" x=42 y=42 w=596 h=446
+        }
+    }
+
+    // 곡 정보
+    group x=0 y=0 w=1160 h=1080 {
+        track "move-x" timer="fade-out" ease="in-cubic" { key at-ms=0 value=0; key at-ms=500 value=-1200 }
+        // 번개와 꽃 위에서도 글자가 읽히도록 옆으로 옅어지는 띠를 깐다.
+        group x=0 y=170 w=1160 h=270 {
+            use "fade-in" delay-ms=100
+            rect x=0 y=0 w=580 h=270 fill="#04030a00" fill-to="#04030ae0" fill-angle=0
+            rect x=580 y=0 w=580 h=270 fill="#04030ae0" fill-to="#04030a00" fill-angle=0
+        }
+        sprite x=80 y=115 w=1000 h=110 blend="add" {
+            src image="flare"
+            track "scale-x" timer="scene" ease="out-expo" { key at-ms=0 value=0; key at-ms=250 value=0; key at-ms=1000 value=1 }
+        }
+        sprite x=80 y=386 w=1000 h=110 blend="add" {
+            src image="flare"
+            track "scale-x" timer="scene" ease="out-expo" { key at-ms=0 value=0; key at-ms=350 value=0; key at-ms=1100 value=1 }
+        }
+        group x=0 y=0 w=1160 h=1080 {
+            use "line" delay-ms=120
+            sprite x=422 y=88 w=315 h=68 { src image="word" }
+        }
+        group x=0 y=0 w=1160 h=1080 {
+            use "line" delay-ms=200
+            text value="chart.genre" font="sys" align="center" x=580 y=196 w=960 h=28 color="#c8b0ff"
+        }
+        group x=0 y=0 w=1160 h=1080 {
+            use "line" delay-ms=280
+            text value="chart.full-title" font="sys" align="center" x=580 y=244 w=1040 h=84 color="#ffffff"
+        }
+        group x=0 y=0 w=1160 h=1080 {
+            use "line" delay-ms=360
+            text value="chart.full-artist" font="sys" align="center" x=580 y=366 w=960 h=36 color="#e4dcf4"
+        }
+
+        // 난이도 색을 입힌 레벨 문장
+        group x=410 y=462 w=340 h=340 {
+            use "fade-in" delay-ms=420
+            track "scale" timer="scene" ease="out-back" { key at-ms=0 value=0.3; key at-ms=420 value=0.3; key at-ms=1050 value=1 }
+            sprite x=0 y=0 w=340 h=340 color="#a8a8b8" show-when="chart.difficulty == none" { src image="emblem" }
+            sprite x=0 y=0 w=340 h=340 color="#46eb6e" show-when="chart.difficulty == beginner" { src image="emblem" }
+            sprite x=0 y=0 w=340 h=340 color="#4696ff" show-when="chart.difficulty == normal" { src image="emblem" }
+            sprite x=0 y=0 w=340 h=340 color="#ffb228" show-when="chart.difficulty == hyper" { src image="emblem" }
+            sprite x=0 y=0 w=340 h=340 color="#ff3c54" show-when="chart.difficulty == another" { src image="emblem" }
+            sprite x=0 y=0 w=340 h=340 color="#be50ff" show-when="chart.difficulty == insane" { src image="emblem" }
+            number value="chart.level" digits=2 align="center" x=104 y=128 w=66 h=81 { src atlas="digits-level" }
+        }
+        group x=400 y=812 w=360 h=62 show-when="chart.difficulty != none" {
+            use "line" delay-ms=560
+            image-index value="chart.difficulty == beginner ? 0 : chart.difficulty == normal ? 1 : chart.difficulty == hyper ? 2 : chart.difficulty == another ? 3 : 4" x=0 y=0 w=360 h=62 { src atlas="plate" }
+        }
+    }
+
+    // 들어올 때 번쩍이고, 나갈 때는 검게 닫힌다.
+    rect x=0 y=0 w=1920 h=1080 fill="#e6dcff" {
+        track "alpha" timer="scene" ease="out-quint" after-end="hide" { key at-ms=0 value=0.9; key at-ms=700 value=0 }
+    }
+    rect timer="fade-out" x=0 y=0 w=1920 h=1080 fill="#000000" {
+        track "alpha" timer="fade-out" ease="in-quad" { key at-ms=0 value=0; key at-ms=200 value=0; key at-ms=580 value=1 }
+    }
+}

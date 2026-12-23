@@ -312,7 +312,8 @@ static TABLE: [Row; PROP_COUNT] = [
     row("rate.lanecover", Rate(4)),
     row("rate.progress", Rate(6)),
     row("rate.select-position", Rate(1)),
-    row_or("rate.score", Rate(110), Rate(147)),
+    // 플레이 화면은 두 번호에 같은 값을 주고, 곡 선택은 147에만 준다. `Rate`는 늘 값을 주므로 147이 앞이어야 한다.
+    row_or("rate.score", Rate(147), Rate(110)),
     row("rate.score-final", Rate(111)),
     row("rate.best-now", Rate(112)),
     row("rate.best", Rate(113)),
@@ -726,6 +727,29 @@ mod tests {
             buttons: &[],
         };
         assert_eq!(value(prop::SCORE_EX, &play_screen), Slot::Int(20));
+    }
+
+    /// 곡 선택 화면은 고른 곡의 점수율을 147에만 주고 110은 0이다.
+    #[test]
+    fn score_rate_reads_the_number_every_screen_answers() {
+        struct SelectScreen;
+
+        impl LegacyValues for SelectScreen {
+            fn number(&self, _id: i32) -> Option<i32> {
+                None
+            }
+            fn rate(&self, id: i32) -> f32 {
+                if id == 147 { 0.75 } else { 0.0 }
+            }
+            fn text(&self, _id: i32) -> &str {
+                ""
+            }
+            fn op(&self, _id: i32) -> bool {
+                false
+            }
+        }
+
+        assert_eq!(value(prop::RATE_SCORE, &SelectScreen), Slot::Float(0.75));
     }
 
     #[test]

@@ -1,0 +1,98 @@
+// 곡 선택·결정·결과 화면이 같이 쓰는 자원과 템플릿.
+image "crest-ring" path="img/crest-ring.png"
+image "crest-core" path="img/crest-core.png"
+image "petal" path="img/petal.png"
+image "digits-level" path="img/digits-level.png"
+atlas "digits-level" image="digits-level" cols=10 rows=1
+
+// 등장: delay-ms 뒤에 from에서 제자리로 온다. 그룹이나 부품 안에서 쓴다.
+template "arrive" property from delay-ms {
+    track "$property" timer="scene" ease="out-quint" {
+        key at-ms=0 value="$from"
+        key at-ms="$delay-ms" value="$from"
+        key at-ms="$delay-ms + 900" value=0
+    }
+}
+
+template "fade-in" delay-ms {
+    track "alpha" timer="scene" ease="out-quad" {
+        key at-ms=0 value=0
+        key at-ms="$delay-ms" value=0
+        key at-ms="$delay-ms + 300" value=1
+    }
+}
+
+// 천천히 좌우로 흐르는 배경 그림. 흐를 만큼 화면보다 크게 놓는다.
+template "backdrop" image {
+    sprite x=-60 y=-34 w=2040 h=1148 {
+        src image="$image"
+        track "move-x" after-end="loop" ease="in-out-sine" { key at-ms=0 value=-40; key at-ms=24000 value=40; key at-ms=48000 value=-40 }
+    }
+}
+
+// 턴테이블처럼 도는 큰 문장. 가운데 별은 반대로 돈다.
+template "crest" x y size ring-alpha core-alpha {
+    group x="$x - $size / 2" y="$y - $size / 2" w="$size" h="$size" {
+        sprite x=0 y=0 w="$size" h="$size" alpha="$ring-alpha" {
+            src image="crest-ring"
+            track "rotate" after-end="loop" { key at-ms=0 value=0; key at-ms=60000 value=360 }
+        }
+        sprite x="$size * 0.2" y="$size * 0.2" w="$size * 0.6" h="$size * 0.6" alpha="$core-alpha" {
+            src image="crest-core"
+            track "rotate" after-end="loop" { key at-ms=0 value=0; key at-ms=36000 value=-360 }
+        }
+    }
+}
+
+// 오른쪽 위에서 왼쪽 아래로 날리는 꽃잎. phase(0~99)는 처음에 길의 몇 %에 있는지다.
+// 화면이 열리자마자 꽃잎이 흩어져 있도록 길 중간에서 시작해 끝에서 처음으로 이어 붙인다.
+template "petal" y drop size ms phase {
+    sprite x=0 y="$y" w="$size" h="$size" alpha=0.85 {
+        src image="petal"
+        track "move-x" after-end="loop" {
+            key at-ms=0 value="1980 - 2080 * $phase / 100"
+            key at-ms="$ms * (100 - $phase) / 100" value=-100
+            key at-ms="$ms * (100 - $phase) / 100" value=1980
+            key at-ms="$ms" value="1980 - 2080 * $phase / 100"
+        }
+        track "move-y" after-end="loop" {
+            key at-ms=0 value="$drop * $phase / 100"
+            key at-ms="$ms * (100 - $phase) / 100" value="$drop"
+            key at-ms="$ms * (100 - $phase) / 100" value=0
+            key at-ms="$ms" value="$drop * $phase / 100"
+        }
+        track "rotate" after-end="loop" { key at-ms=0 value=0; key at-ms="$ms / 3" value=360 }
+    }
+}
+
+template "petals" {
+    use "petal" y=-60 drop=620 size=30 ms=13000 phase=10
+    use "petal" y=60 drop=760 size=22 ms=17000 phase=42
+    use "petal" y=-140 drop=900 size=38 ms=11000 phase=66
+    use "petal" y=260 drop=640 size=26 ms=15000 phase=83
+    use "petal" y=380 drop=520 size=18 ms=19000 phase=25
+    use "petal" y=-40 drop=1040 size=34 ms=12000 phase=54
+    use "petal" y=160 drop=820 size=20 ms=21000 phase=72
+    use "petal" y=520 drop=480 size=28 ms=14000 phase=36
+}
+
+// 스테이지파일을 창에 채운다. 없으면 틀에 새긴 배경을 보여 준다.
+template "jacket" x y w h {
+    group x="$x" y="$y" w="$w" h="$h" {
+        clip
+        sprite x=0 y=0 w="$w" h="$h" fit="outer-trim" { src image="bga-back" }
+        sprite x=0 y=0 w="$w" h="$h" fit="inner" show-when="chart.has-banner && !chart.has-stagefile" { src image="banner" }
+        rect x=0 y=0 w="$w" h="$h" fill="#000000" show-when="chart.has-stagefile"
+        sprite x=0 y=0 w="$w" h="$h" fit="inner" show-when="chart.has-stagefile" { src image="stagefile" }
+    }
+}
+
+// 화면을 어둠에서 열고 어둠으로 닫는다.
+template "curtain" open-ms close-ms {
+    rect x=0 y=0 w=1920 h=1080 fill="#000000" {
+        track "alpha" timer="scene" ease="out-quad" after-end="hide" { key at-ms=0 value=1; key at-ms="$open-ms" value=0 }
+    }
+    rect timer="fade-out" x=0 y=0 w=1920 h=1080 fill="#000000" {
+        track "alpha" timer="fade-out" ease="in-quad" { key at-ms=0 value=0; key at-ms="$close-ms" value=1 }
+    }
+}

@@ -54,6 +54,7 @@ impl Ctx<'_> {
         gauge_chart_rects(
             placed.rect,
             chart.line_width,
+            chart.background,
             self.reveal_rate(&chart.motion, chart.delay_ms),
             &history,
             |rect, color| self.fill(&placed, rect, color, out),

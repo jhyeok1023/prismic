@@ -264,7 +264,10 @@ mod tests {
     fn example_skins_compile_and_decode_images() {
         for (name, screen) in [
             ("minimal-play/play.pskin", Screen::Play),
-            ("prismic-play/play.pskin", Screen::Play),
+            ("prismic/play.pskin", Screen::Play),
+            ("prismic/select.pskin", Screen::Select),
+            ("prismic/decide.pskin", Screen::Decide),
+            ("prismic/result.pskin", Screen::Result),
             ("minimal-screens/select.pskin", Screen::Select),
             ("minimal-screens/decide.pskin", Screen::Decide),
             ("minimal-screens/result.pskin", Screen::Result),

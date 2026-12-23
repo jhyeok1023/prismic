@@ -692,7 +692,7 @@ impl crate::PlaySource for NoLegacyValues {
 /// 저장소의 예제 스킨을 옛 경로 상태(`SkinState`)와 번호 대응표를 거쳐 그린다. 시험 기간의 앱 경로와 같다.
 #[test]
 fn example_skins_draw_through_legacy_values() {
-    for name in ["minimal-play", "prismic-play"] {
+    for name in ["minimal-play", "prismic"] {
         check_example_skin_draws(name);
     }
 }
@@ -970,6 +970,19 @@ fn chart_multiplies_the_part_color_and_follows_its_transform() {
     // 클리어 기준(80%) 위쪽 20%.
     assert_close(sprites[1].dst_px()[3], 40.0, 1e-3);
     assert!(sprites.iter().all(|sprite| sprite.color[3] == 0.5));
+}
+
+#[test]
+fn gauge_chart_without_background_draws_only_the_line() {
+    let source = ChartSource {
+        gauge_percent: vec![50.0, 50.0],
+        ..ChartSource::default()
+    };
+    let part = "gauge-chart x=0 y=0 w=100 h=100";
+    let filled = draw_chart(part, 0, &source, None);
+    let bare = draw_chart(&format!("{part} background=#false"), 0, &source, None);
+    assert_eq!(bare.len(), filled.len() - 2);
+    assert!(bare.iter().all(|sprite| sprite.dst_px()[3] < 100.0));
 }
 
 #[test]
@@ -1786,9 +1799,16 @@ draw {
 
 #[test]
 fn example_screens_draw_through_legacy_values() {
-    for name in ["select", "decide", "result"] {
+    for name in [
+        "minimal-screens/select",
+        "minimal-screens/decide",
+        "minimal-screens/result",
+        "prismic/select",
+        "prismic/decide",
+        "prismic/result",
+    ] {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/skin-examples/minimal-screens")
+            .join("../../docs/skin-examples")
             .join(format!("{name}.pskin"));
         let skin = load(&path, &Settings::default())
             .unwrap_or_else(|error| panic!("{error}"))

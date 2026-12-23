@@ -535,7 +535,7 @@ DJ LEVEL은 열거형 값으로 준다(9.4절).
 | `rate.lanecover` | 4·5 |
 | `rate.progress` | 6·101 |
 | `rate.select-position` | 1 |
-| `rate.score`·`rate.score-final` | 110·147, 111 |
+| `rate.score`·`rate.score-final` | 147·110, 111 |
 | `rate.best-now`·`rate.best` | 112, 113 |
 | `rate.target-now`·`rate.target` | 114, 115 |
 | `rate.<판정>` | 140~144 |
@@ -725,7 +725,7 @@ bar-list center=8 {
 - `graph kind="lamp"`는 프레임 하나가 `bar.lamp` 수(4)칸, `kind="rank"`는 28칸(점수율 27등분, beatoraja `DirectoryBar`)이다.
 - `center`와 그 칸의 `slot`은 필수다. `scroll-duration-ms`(기본 300)·`scroll-bounce`(기본 0)는 `scroll="spring"`일 때만 쓴다.
 
-**`gauge-chart`**·**`note-chart`**·**`bpm-chart`**: 기존 `GaugeChart`·`NoteChart`·`BpmChart` 속성을 kebab-case로 쓴다(`delay-ms`, `line-width`, `kind="notes|judge|early-late"`, `background=#false`, `order-reverse`, `no-gap`, `no-gap-x`, `colors`). `bpm-chart` `colors`는 6개(기본, 최소, 최대, 그 밖, STOP, 바뀌는 선)이고 필수다. 이 셋은 어느 화면에서나 쓸 수 있지만, 화면이 데이터를 주지 않으면 그리지 않는다(플레이 화면은 게이지 기록을 주지 않는다). `note-chart`는 플레이 중에 지금 곡 위치에 흰 세로선을 긋는다.
+**`gauge-chart`**·**`note-chart`**·**`bpm-chart`**: 기존 `GaugeChart`·`NoteChart`·`BpmChart` 속성을 kebab-case로 쓴다(`delay-ms`, `line-width`, `kind="notes|judge|early-late"`, `background=#false`, `order-reverse`, `no-gap`, `no-gap-x`, `colors`). `bpm-chart` `colors`는 6개(기본, 최소, 최대, 그 밖, STOP, 바뀌는 선)이고 필수다. `background`는 `gauge-chart`와 `note-chart`에 있고, 끄면 바탕을 칠하지 않아 스킨이 그린 창이 비친다. 이 셋은 어느 화면에서나 쓸 수 있지만, 화면이 데이터를 주지 않으면 그리지 않는다(플레이 화면은 게이지 기록을 주지 않는다). `note-chart`는 플레이 중에 지금 곡 위치에 흰 세로선을 긋는다.
 
 10.2절 부품은 플레이 화면, `bar-list`는 곡 선택 화면에서만 쓸 수 있다. `notes`·`now-judge`·`bar-list`는 스킨에 하나뿐이다.
 

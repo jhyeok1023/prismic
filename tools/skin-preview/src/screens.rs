@@ -35,6 +35,7 @@ const FOLDERS: [&str; 5] = ["ALL SONGS", "LEVEL 11", "LEVEL 12", "CLEAR", "FULL 
 struct Values {
     is_top_level: bool,
     is_clear: bool,
+    is_full_combo: bool,
     has_stagefile: bool,
     has_best: bool,
     selected: usize,
@@ -107,7 +108,7 @@ impl SelectSource for Values {
             2 | 5 | 160 | 173 | 177 => !self.is_top_level,
             90 => self.is_clear,
             91 => !self.is_clear,
-            103 | 154 | 302 | 322 | 342 | 330 | 1331 => true,
+            103 | 154 | 302 | 322 | 342 | 330 | 332 | 1331 => true,
             191 | 193 => self.has_stagefile,
             190 | 192 => !self.has_stagefile,
             _ => false,
@@ -116,6 +117,7 @@ impl SelectSource for Values {
 
     fn number(&self, id: i32) -> Option<i32> {
         Some(match id {
+            12 => -4,
             71 | 75 | 76 | 77 | 78 | 170 | 173 if !self.has_best => return None,
             71 | 100 => 2204,
             72 => 2800,
@@ -140,10 +142,22 @@ impl SelectSource for Values {
             154 => 285,
             173 => 702,
             175 => -91,
+            176 => 31,
+            178 => -7,
             300 => 40,
             310 => 3,
             311 => 25,
             313 => 300,
+            350..=353 => [1040, 62, 270, 28][(id - 350) as usize],
+            // beatoraja `ClearType` 번호: FAILED 1, NORMAL 5, FULL COMBO 8.
+            370 if self.is_full_combo => 8,
+            370 if self.is_clear => 5,
+            370 => 1,
+            371 => 5,
+            374 => -3,
+            375 => -40,
+            376 => 14,
+            377 => 82,
             410..=419 => 20 + (id - 410) * 7,
             423 => 201,
             424 => 164,
@@ -156,7 +170,8 @@ impl SelectSource for Values {
     fn button(&self, id: i32) -> Option<i32> {
         match id {
             42 => Some(2),
-            77 => Some(1),
+            72 => Some(0),
+            77 => Some(7),
             _ => self.number(id),
         }
     }
@@ -166,7 +181,7 @@ impl SelectSource for Values {
             10 | 12 => self.title(),
             1000 if !self.is_top_level => FOLDERS[0],
             _ if self.is_top_level => "",
-            1 => "AAA",
+            1 => "PACEMAKER AAA",
             11 => "[ANOTHER]",
             13 => "FUTURE BASS",
             14 | 16 => "프리즘 feat. prismic",
@@ -254,6 +269,7 @@ pub fn run(args: &Args, native: NativeSkin, stage: &mut Stage<'_>) {
     let mut values = Values {
         is_top_level: args.get("folders") == Some(1),
         is_clear,
+        is_full_combo: args.get("fc").is_some(),
         has_stagefile: args.is_on("stagefile"),
         has_best: args.is_on("best"),
         selected: 0,
@@ -288,10 +304,16 @@ pub fn run(args: &Args, native: NativeSkin, stage: &mut Stage<'_>) {
         }
         values.selected = selected;
         values.scroll = scroll;
-        let is_panel_open = args
-            .get("start")
-            .is_some_and(|start_ms| (start_ms..start_ms + PANEL_MS).contains(&now_ms));
-        state.set_panel(usize::from(is_panel_open), now_ns);
+        let is_held = |key| {
+            args.get(key)
+                .is_some_and(|start_ms| (start_ms..start_ms + PANEL_MS).contains(&now_ms))
+        };
+        let panel = if is_held("setting") {
+            3
+        } else {
+            usize::from(is_held("start"))
+        };
+        state.set_panel(panel, now_ns);
         if args.get("end").is_some_and(|end_ms| now_ms >= end_ms) {
             state.start_fadeout(now_ns);
         }

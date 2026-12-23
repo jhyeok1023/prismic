@@ -1,0 +1,139 @@
+// 왼쪽: 고른 곡의 제목, 난이도, 그림, 채보 정보, 내 기록.
+image "title" path="img/select-title.png"
+image "chips" path="img/chips.png"
+atlas "chips" image="chips" cols=5 rows=2
+image "select-label" path="img/select-label.png"
+atlas "select-label" image="select-label" cols=1 rows=3
+image "jacket" path="img/select-jacket.png"
+image "notes" path="img/select-notes.png"
+image "record" path="img/select-record.png"
+image "record-light" path="img/light-record.png"
+image "led-rank" path="img/led-rank.png"
+atlas "led-rank" image="led-rank" cols=1 rows=8
+image "clear-type" path="img/clear-type.png"
+atlas "clear-type" image="clear-type" cols=1 rows=4
+
+// 곡을 옮길 때마다 값이 옆에서 밀려 들어온다.
+template "on-song" from {
+    track "move-x" timer="songbar-change" ease="out-quint" { key at-ms=0 value="$from"; key at-ms=420 value=0 }
+    track "alpha" timer="songbar-change" ease="out-quad" { key at-ms=0 value=0; key at-ms=160 value=1 }
+}
+
+// 꺼진 칩 위에 켜진 칩을 겹친다. 난이도를 바꾸면 켜진 칩이 튀어 오른다.
+template "chip" name off on index {
+    sprite x="50 + $index * 156" y=364 w=156 h=168 { src atlas="chips" cells="{off}" }
+    group x="50 + $index * 156" y=364 w=156 h=168 {
+        tween "alpha" target="chart.difficulty == {name} ? 1 : 0" duration-ms=140 ease="out-quad"
+        spring "scale" target="chart.difficulty == {name} ? 1.08 : 0.9" duration-ms=320 bounce=0.45
+        sprite x=0 y=0 w=156 h=168 { src atlas="chips" cells="{on}" }
+        number value="chart.level" digits=2 align="center" x=36 y=42 w=42 h=51.5 show-when="chart.difficulty == {name}" { src atlas="digits-level" }
+    }
+}
+
+template "record-value" value y w h x {
+    use "digits" value="{value}" atlas="digits-small" digits=5 align="right" x="$x" y="$y" w="$w" h="$h" color="#ffffff"
+}
+
+template "info" {
+    // 제목
+    group x=0 y=0 w=880 h=360 {
+        use "arrive" property="move-x" from=-900 delay-ms=100
+        sprite x=36 y=104 w=800 h=236 { src image="title" }
+        group x=0 y=0 w=880 h=360 {
+            use "on-song" from=-46
+            text value="chart.genre" font="sys" align="center" x=436 y=130 w=640 h=20 color="#d0b8ff"
+            text value="chart.full-title" font="sys" align="center" x=436 y=162 w=690 h=54 color="#ffffff"
+            text value="chart.full-artist" font="sys" align="center" x=436 y=236 w=640 h=26 color="#e4dcf4"
+        }
+        group x=0 y=288 w=880 h=30 show-when="bar.kind == song" {
+            sprite x=186 y=4 w=120 h=22 { src atlas="select-label" cells="0" }
+            use "digits" value="chart.level" atlas="digits-medium" digits=2 align="left" x=300 y=3 w=27 h=23.3 color="#ffffff"
+            sprite x=386 y=4 w=120 h=22 { src atlas="select-label" cells="1" }
+            group x=488 y=0 w=300 h=30 show-when="!chart.has-bpm-change" {
+                use "digits" value="round(chart.bpm.main)" atlas="digits-medium" digits=4 align="left" x=0 y=3 w=27 h=23.3 color="#8cffd2"
+            }
+            group x=488 y=0 w=300 h=30 show-when="chart.has-bpm-change" {
+                use "digits" value="round(chart.bpm.min)" atlas="digits-medium" digits=3 align="right" x=0 y=3 w=27 h=23.3 color="#8cffd2"
+                rect x=90 y=13 w=16 h=3 fill="#8cffd2"
+                use "digits" value="round(chart.bpm.max)" atlas="digits-medium" digits=4 align="left" x=114 y=3 w=27 h=23.3 color="#8cffd2"
+            }
+        }
+        group x=0 y=288 w=880 h=30 show-when="bar.kind == folder" {
+            sprite x=300 y=4 w=120 h=22 { src atlas="select-label" cells="2" }
+            use "digits" value="folder.song-count" atlas="digits-medium" digits=5 align="left" x=424 y=3 w=27 h=23.3 color="#ffffff"
+        }
+    }
+
+    group x=0 y=0 w=880 h=560 {
+        use "arrive" property="move-x" from=-900 delay-ms=180
+        use "chip" name="beginner" off=0 on=5 index=0
+        use "chip" name="normal" off=1 on=6 index=1
+        use "chip" name="hyper" off=2 on=7 index=2
+        use "chip" name="another" off=3 on=8 index=3
+        use "chip" name="insane" off=4 on=9 index=4
+    }
+
+    // 곡 그림과 채보 정보
+    group x=848 y=0 w=316 h=660 {
+        use "arrive" property="move-y" from=-720 delay-ms=120
+        sprite x=0 y=102 w=316 h=252 { src image="jacket" }
+        group x=22 y=128 w=268 h=199 {
+            clip
+            group x=0 y=0 w=268 h=199 {
+                track "scale" timer="songbar-change" ease="out-quint" { key at-ms=0 value=1.12; key at-ms=600 value=1 }
+                use "jacket" x=0 y=0 w=268 h=199
+            }
+        }
+        sprite x=0 y=352 w=316 h=300 { src image="notes" }
+        group x=0 y=0 w=316 h=660 show-when="bar.kind == song" {
+            use "digits" value="chart.notes" atlas="digits-small" digits=5 align="right" x=191 y=403 w=19 h=18 color="#ffffff"
+            use "digits" value="chart.notes.scratch + chart.notes.scratch-ln" atlas="digits-small" digits=5 align="right" x=191 y=430 w=19 h=18 color="#ffffff"
+            use "digits" value="chart.notes.ln + chart.notes.scratch-ln" atlas="digits-small" digits=5 align="right" x=191 y=457 w=19 h=18 color="#ffffff"
+            use "digits" value="chart.length-sec / 60" atlas="digits-small" digits=2 align="right" x=196 y=484 w=19 h=18 color="#ffffff"
+            number value="chart.length-sec % 60" digits=2 pad="zero" align="left" x=248 y=484 w=19 h=18 { src atlas="digits-small" }
+        }
+        note-chart kind="notes" background=#false { key at-ms=0 x=26 y=516 w=264 h=106 }
+        bpm-chart line-width=2 colors="#5aff96 #46b4ff #ff5068 #ffd060 #ff50d0 #8080a0" { key at-ms=0 x=26 y=516 w=264 h=106 alpha=0.75 }
+    }
+
+    // 내 기록
+    group x=0 y=566 w=880 h=432 {
+        use "arrive" property="move-x" from=-900 delay-ms=260
+        sprite x=36 y=0 w=808 h=432 { src image="record" }
+        sprite x=36 y=0 w=808 h=432 blend="add" {
+            src image="record-light"
+            track "alpha" after-end="loop" ease="in-out-sine" { key at-ms=0 value=0.1; key at-ms=1600 value=0.6; key at-ms=3200 value=0.1 }
+        }
+        group x=0 y=-566 w=880 h=1000 {
+            track "alpha" timer="songbar-change" ease="out-quad" { key at-ms=0 value=0; key at-ms=200 value=1 }
+            image-index value="score.rank" x=88 y=634 w=266 h=91 {
+                src atlas="led-rank"
+                track "scale" timer="songbar-change" ease="out-back" { key at-ms=0 value=0.86; key at-ms=360 value=1 }
+            }
+            use "record-value" value="score.ex" x=494 y=626 w=19 h=18
+            use "record-value" value="score.miss" x=494 y=669 w=19 h=18
+            use "record-value" value="score.max-combo" x=494 y=712 w=19 h=18
+            image-index value="bar.lamp" x=300 y=757 w=200 h=30 { src atlas="clear-type" }
+
+            // 점수율 막대. 눈금(F~AAA)은 틀 그림에 있다.
+            rect x=86 y=850 w=0 h=20 fill="#2a5cff" fill-to="#7af4ff" fill-angle=0 {
+                follow "w" target="rate.score * 480" half-life-ms=70
+            }
+            rect x=86 y=850 w=0 h=7 fill="#ffffff" alpha=0.35 {
+                follow "w" target="rate.score * 480" half-life-ms=70
+            }
+            use "record-value" value="score.to-next-rank" x=228 y=911 w=19 h=18
+            use "digits" value="floor(score.rate)" atlas="digits-small" digits=3 align="right" x=474 y=911 w=19 h=18 color="#ffffff"
+            rect x=533 y=925 w=3.5 h=3.5 fill="#ffffff" show-when="has(score.rate)"
+            number value="floor(score.rate * 100 + 0.5) % 100" digits=2 pad="zero" align="left" x=538 y=911 w=19 h=18 { src atlas="digits-small" }
+
+            group x=0 y=0 w=880 h=1000 show-when="has(score.ex)" {
+                repeat judgment in="pgreat great good bad poor" index=i {
+                    use "record-value" value="score.count.{judgment}" x=719 y="625 + $i * 34" w=19 h=18
+                }
+            }
+            use "record-value" value="record.play-count" x=719 y=853 w=19 h=18
+            use "record-value" value="record.clear-count" x=719 y=887 w=19 h=18
+        }
+    }
+}
