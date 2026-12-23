@@ -4,10 +4,10 @@
 
 use std::ffi::{CStr, c_void};
 use std::marker::PhantomData;
-use std::mem::{offset_of, size_of};
+use std::mem::{MaybeUninit, offset_of, size_of};
 use std::ptr;
 
-use prismic_render::{SpriteBlend, SpriteInstance, SpriteList};
+use prismic_render::{BoxShape, ClipShape, SpriteInstance, SpriteList};
 use sdl3::sys::gpu::*;
 use sdl3::sys::pixels::SDL_FColor;
 use sdl3::sys::properties::SDL_GetStringProperty;
@@ -20,10 +20,18 @@ const VERTEX_SHADER_SPIRV: &[u8] = include_bytes!("../shaders/sprite.vert.spv");
 const FRAGMENT_SHADER_SPIRV: &[u8] = include_bytes!("../shaders/sprite.frag.spv");
 const VERTEX_SHADER_UNIFORM_BUFFER_COUNT: u32 = 1;
 const FRAGMENT_SHADER_SAMPLER_COUNT: u32 = 1;
+/// `clip`과 둥근 사각형.
+const FRAGMENT_SHADER_STORAGE_BUFFER_COUNT: u32 = 2;
 const FRAMES_IN_FLIGHT: u32 = 1;
 const QUAD_VERTEX_COUNT: u32 = 4;
 const BYTES_PER_PIXEL: u32 = 4;
-const BLEND_COUNT: usize = 2;
+/// 불투명한지 한 번에 확인하는 크기. 픽셀 단위로 나누어떨어져야 한다.
+const PREMULTIPLY_BLOCK_BYTES: usize = 1024;
+const WHITE_PIXEL: ImageRgba8<'_> = ImageRgba8 {
+    width: 1,
+    height: 1,
+    rgba: &[u8::MAX; BYTES_PER_PIXEL as usize],
+};
 const CLEAR_COLOR: SDL_FColor = SDL_FColor {
     r: 0.0,
     g: 0.0,
@@ -78,6 +86,7 @@ impl std::fmt::Display for GpuError {
 impl std::error::Error for GpuError {}
 
 /// RGBA8, 행 우선, 위에서 아래로. `rgba.len() == width * height * 4`여야 한다.
+/// 알파를 곱하지 않은 색이다. 올릴 때 premultiplied alpha로 바꾼다.
 #[derive(Debug, Clone, Copy)]
 pub struct ImageRgba8<'a> {
     pub width: u32,
@@ -110,7 +119,7 @@ pub struct TextureUploader<'a> {
 }
 
 impl TextureUploader<'_> {
-    /// `slot`번 스트리밍 텍스처를 `rgba`(RGBA8, 행 우선, 위에서 아래로)로 바꾼다.
+    /// `slot`번 스트리밍 텍스처를 `rgba`(`ImageRgba8::rgba`와 같은 형식)로 바꾼다.
     /// 크기가 `SpriteRenderer::new`에 준 크기와 다르거나 슬롯이 없으면 아무것도 하지 않는다. 할당하지 않는다.
     pub fn upload(&mut self, slot: usize, rgba: &[u8]) {
         let Some(streaming) = self.streaming.get(slot) else {
@@ -149,10 +158,10 @@ impl TextureUploader<'_> {
             return;
         }
         // SAFETY: 위에서 rgba.len()이 텍스처 안의 행들이라 size_bytes 이하임을 확인했고, mapped와 rgba는 겹치지 않는다.
-        unsafe {
-            ptr::copy_nonoverlapping(rgba.as_ptr(), mapped.cast::<u8>(), rgba.len());
-            SDL_UnmapGPUTransferBuffer(self.device, streaming.transfer_buffer);
-        }
+        let staging = unsafe { std::slice::from_raw_parts_mut(mapped.cast(), rgba.len()) };
+        write_premultiplied(rgba, staging);
+        // SAFETY: 위에서 매핑했고 staging은 더 쓰지 않는다.
+        unsafe { SDL_UnmapGPUTransferBuffer(self.device, streaming.transfer_buffer) };
         if self.copy_pass.is_null() {
             // SAFETY: command_buffer는 이 프레임에 받았고 아직 다른 패스가 열려 있지 않다.
             self.copy_pass = unsafe { SDL_BeginGPUCopyPass(self.command_buffer) };
@@ -199,6 +208,24 @@ struct Projection {
     padding: [f32; 2],
 }
 
+/// 매 프레임 새로 채우는 GPU 버퍼와 그 업로드용 transfer buffer. 둘 다 있거나 둘 다 null이다.
+#[derive(Debug, Clone, Copy)]
+struct FrameBuffer {
+    buffer: *mut SDL_GPUBuffer,
+    transfer_buffer: *mut SDL_GPUTransferBuffer,
+}
+
+impl FrameBuffer {
+    const NULL: Self = Self {
+        buffer: ptr::null_mut(),
+        transfer_buffer: ptr::null_mut(),
+    };
+
+    fn is_null(self) -> bool {
+        self.buffer.is_null()
+    }
+}
+
 /// `SpriteRenderer::create_texture_set`이 돌려주는 핸들. 해제한 세트의 핸들은 다시 쓰이지 않는다.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextureSetId(u64);
@@ -225,17 +252,19 @@ pub struct SpriteRenderer<'w> {
     device: *mut SDL_GPUDevice,
     window: *mut SDL_Window,
     window_claimed: bool,
-    /// `pipeline_index(blend)` 순서.
-    pipelines: [*mut SDL_GPUGraphicsPipeline; BLEND_COUNT],
+    pipeline: *mut SDL_GPUGraphicsPipeline,
     sampler: *mut SDL_GPUSampler,
+    /// 텍스처 없이 색만 칠하는 배치에 바인드한다.
+    white_texture: *mut SDL_GPUTexture,
     sets: Vec<TextureSet>,
     next_set_id: u64,
     /// 장면과 상관없이 렌더러가 끝날 때까지 두는 텍스처. 세트의 칸이 빌려 쓴다.
     resident: Vec<*mut SDL_GPUTexture>,
-    instance_buffer: *mut SDL_GPUBuffer,
-    instance_transfer_buffer: *mut SDL_GPUTransferBuffer,
+    instance_buffer: FrameBuffer,
+    clip_buffer: FrameBuffer,
+    box_buffer: FrameBuffer,
     instance_capacity: usize,
-    missing_instance_buffers_logged: bool,
+    missing_frame_buffers_logged: bool,
     present_mode: PresentMode,
     _window: PhantomData<&'w Window>,
 }
@@ -259,15 +288,17 @@ impl<'w> SpriteRenderer<'w> {
             device,
             window: window.raw(),
             window_claimed: false,
-            pipelines: [ptr::null_mut(); BLEND_COUNT],
+            pipeline: ptr::null_mut(),
             sampler: ptr::null_mut(),
+            white_texture: ptr::null_mut(),
             sets: Vec::new(),
             next_set_id: 0,
             resident: Vec::new(),
-            instance_buffer: ptr::null_mut(),
-            instance_transfer_buffer: ptr::null_mut(),
+            instance_buffer: FrameBuffer::NULL,
+            clip_buffer: FrameBuffer::NULL,
+            box_buffer: FrameBuffer::NULL,
             instance_capacity,
-            missing_instance_buffers_logged: false,
+            missing_frame_buffers_logged: false,
             present_mode,
             _window: PhantomData,
         };
@@ -287,12 +318,19 @@ impl<'w> SpriteRenderer<'w> {
         if !unsafe { SDL_SetGPUAllowedFramesInFlight(device, FRAMES_IN_FLIGHT) } {
             return Err(GpuError::from_sdl("SDL_SetGPUAllowedFramesInFlight"));
         }
-        for blend in [SpriteBlend::Alpha, SpriteBlend::Additive] {
-            renderer.pipelines[pipeline_index(blend)] = renderer.create_pipeline(blend)?;
-        }
+        renderer.pipeline = renderer.create_pipeline()?;
         renderer.sampler = renderer.create_sampler()?;
-        (renderer.instance_buffer, renderer.instance_transfer_buffer) =
-            renderer.create_instance_buffers(instance_capacity)?;
+        renderer.white_texture = renderer.upload_new_texture(&WHITE_PIXEL)?;
+        renderer.instance_buffer = renderer
+            .create_frame_buffer::<SpriteInstance>(instance_capacity, SDL_GPU_BUFFERUSAGE_VERTEX)?;
+        renderer.clip_buffer = renderer.create_frame_buffer::<ClipShape>(
+            SpriteList::MAX_CLIPS,
+            SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
+        )?;
+        renderer.box_buffer = renderer.create_frame_buffer::<BoxShape>(
+            SpriteList::MAX_BOXES,
+            SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ,
+        )?;
         Ok(renderer)
     }
 
@@ -424,23 +462,24 @@ impl<'w> SpriteRenderer<'w> {
             return Ok(false);
         }
         // 새 버퍼를 다 만든 뒤에 바꾼다. 실패하면 기존 버퍼와 용량이 그대로 남아 다음 프레임도 그릴 수 있다.
-        let (instance_buffer, instance_transfer_buffer) =
-            self.create_instance_buffers(instance_capacity)?;
-        let previous_buffer = std::mem::replace(&mut self.instance_buffer, instance_buffer);
-        let previous_transfer_buffer =
-            std::mem::replace(&mut self.instance_transfer_buffer, instance_transfer_buffer);
+        let instance_buffer = self
+            .create_frame_buffer::<SpriteInstance>(instance_capacity, SDL_GPU_BUFFERUSAGE_VERTEX)?;
+        let previous = std::mem::replace(&mut self.instance_buffer, instance_buffer);
         self.instance_capacity = instance_capacity;
-        // SAFETY: 두 버퍼는 이 장치에서 만들었고 self에서 뺐으므로 한 번만 해제한다.
-        // SDL은 GPU가 다 쓴 뒤에 해제한다.
-        unsafe {
-            if !previous_buffer.is_null() {
-                SDL_ReleaseGPUBuffer(self.device, previous_buffer);
-            }
-            if !previous_transfer_buffer.is_null() {
-                SDL_ReleaseGPUTransferBuffer(self.device, previous_transfer_buffer);
-            }
-        }
+        self.release_frame_buffer(previous);
         Ok(true)
+    }
+
+    /// 이 버퍼를 쓰는 필드에서 뺀 뒤 한 번만 부른다.
+    fn release_frame_buffer(&self, frame_buffer: FrameBuffer) {
+        if frame_buffer.is_null() {
+            return;
+        }
+        // SAFETY: 두 버퍼는 이 장치에서 만들었고 호출자가 한 번만 넘긴다. SDL은 GPU가 다 쓴 뒤에 해제한다.
+        unsafe {
+            SDL_ReleaseGPUBuffer(self.device, frame_buffer.buffer);
+            SDL_ReleaseGPUTransferBuffer(self.device, frame_buffer.transfer_buffer);
+        }
     }
 
     fn set(&self, set: TextureSetId) -> Option<&TextureSet> {
@@ -518,11 +557,12 @@ impl<'w> SpriteRenderer<'w> {
 
         // 생성과 재할당이 버퍼를 다 만든 뒤에만 바꾸므로 null이면 안 되지만, null을 바인드하면 SDL이 확인하지 않고
         // 죽으므로 스프라이트만 빼고 그린다. swapchain을 받은 command buffer는 취소할 수 없어 끝까지 제출한다.
-        let instance_buffers_ready =
-            !self.instance_buffer.is_null() && !self.instance_transfer_buffer.is_null();
-        if !instance_buffers_ready && !self.missing_instance_buffers_logged {
-            log::error!("instance buffers are missing; drawing frames without sprites");
-            self.missing_instance_buffers_logged = true;
+        let frame_buffers_ready = ![self.instance_buffer, self.clip_buffer, self.box_buffer]
+            .into_iter()
+            .any(FrameBuffer::is_null);
+        if !frame_buffers_ready && !self.missing_frame_buffers_logged {
+            log::error!("frame buffers are missing; drawing frames without sprites");
+            self.missing_frame_buffers_logged = true;
         }
 
         sprites.clear();
@@ -543,13 +583,13 @@ impl<'w> SpriteRenderer<'w> {
         };
         prepare(sprites, &mut uploader);
         uploader.finish();
-        let instance_count = if instance_buffers_ready {
+        let instance_count = if frame_buffers_ready {
             sprites.instances().len().min(self.instance_capacity)
         } else {
             0
         };
         if instance_count > 0 {
-            self.upload_instances(command_buffer, &sprites.instances()[..instance_count]);
+            self.upload_sprites(command_buffer, sprites, instance_count);
         }
 
         let color_target = SDL_GPUColorTargetInfo {
@@ -575,12 +615,22 @@ impl<'w> SpriteRenderer<'w> {
         };
         if instance_count > 0 {
             let instance_binding = SDL_GPUBufferBinding {
-                buffer: self.instance_buffer,
+                buffer: self.instance_buffer.buffer,
                 offset: 0,
             };
-            // SAFETY: render_pass는 진행 중이다. instance_count > 0이면 instance_buffers_ready였으므로
-            // instance_buffer는 null이 아닌 살아 있는 버퍼다. SDL은 바인드할 때 null을 확인하지 않는다.
-            unsafe { SDL_BindGPUVertexBuffers(render_pass, 0, &instance_binding, 1) };
+            let storage_buffers = [self.clip_buffer.buffer, self.box_buffer.buffer];
+            // SAFETY: render_pass는 진행 중이고 파이프라인은 살아 있는 객체다. instance_count > 0이면
+            // frame_buffers_ready였으므로 버퍼는 모두 null이 아니다. SDL은 바인드할 때 null을 확인하지 않는다.
+            unsafe {
+                SDL_BindGPUGraphicsPipeline(render_pass, self.pipeline);
+                SDL_BindGPUVertexBuffers(render_pass, 0, &instance_binding, 1);
+                SDL_BindGPUFragmentStorageBuffers(
+                    render_pass,
+                    0,
+                    storage_buffers.as_ptr(),
+                    FRAGMENT_SHADER_STORAGE_BUFFER_COUNT,
+                );
+            }
         }
         // SAFETY: render_pass와 command_buffer는 진행 중이고, 넘기는 포인터는 모두 이 블록의 지역 값을 가리킨다.
         // Projection은 repr(C)이고 셰이더의 std140 블록과 크기·배치가 같다.
@@ -593,25 +643,15 @@ impl<'w> SpriteRenderer<'w> {
                 size_of::<Projection>() as u32,
             );
         }
-        let mut bound_blend = None;
         for batch in sprites.batches() {
-            let Some(&texture) = textures.get(batch.image) else {
-                continue;
+            let texture = match batch.image {
+                Some(image) => textures.get(image).copied().unwrap_or(ptr::null_mut()),
+                None => self.white_texture,
             };
             let first = batch.first_instance as usize;
             let count = (batch.instance_count as usize).min(instance_count.saturating_sub(first));
             if texture.is_null() || count == 0 {
                 continue;
-            }
-            if bound_blend != Some(batch.blend) {
-                // SAFETY: render_pass는 진행 중이고 파이프라인은 이 장치에서 만든 살아 있는 객체다.
-                unsafe {
-                    SDL_BindGPUGraphicsPipeline(
-                        render_pass,
-                        self.pipelines[pipeline_index(batch.blend)],
-                    );
-                }
-                bound_blend = Some(batch.blend);
             }
             let binding = SDL_GPUTextureSamplerBinding {
                 texture,
@@ -707,6 +747,7 @@ impl<'w> SpriteRenderer<'w> {
         code: &[u8],
         stage: SDL_GPUShaderStage,
         sampler_count: u32,
+        storage_buffer_count: u32,
         uniform_buffer_count: u32,
     ) -> Result<*mut SDL_GPUShader, GpuError> {
         let info = SDL_GPUShaderCreateInfo {
@@ -716,6 +757,7 @@ impl<'w> SpriteRenderer<'w> {
             format: SDL_GPU_SHADERFORMAT_SPIRV,
             stage,
             num_samplers: sampler_count,
+            num_storage_buffers: storage_buffer_count,
             num_uniform_buffers: uniform_buffer_count,
             ..Default::default()
         };
@@ -727,13 +769,11 @@ impl<'w> SpriteRenderer<'w> {
         Ok(shader)
     }
 
-    fn create_pipeline(
-        &self,
-        blend: SpriteBlend,
-    ) -> Result<*mut SDL_GPUGraphicsPipeline, GpuError> {
+    fn create_pipeline(&self) -> Result<*mut SDL_GPUGraphicsPipeline, GpuError> {
         let vertex_shader = self.create_shader(
             VERTEX_SHADER_SPIRV,
             SDL_GPU_SHADERSTAGE_VERTEX,
+            0,
             0,
             VERTEX_SHADER_UNIFORM_BUFFER_COUNT,
         )?;
@@ -741,6 +781,7 @@ impl<'w> SpriteRenderer<'w> {
             FRAGMENT_SHADER_SPIRV,
             SDL_GPU_SHADERSTAGE_FRAGMENT,
             FRAGMENT_SHADER_SAMPLER_COUNT,
+            FRAGMENT_SHADER_STORAGE_BUFFER_COUNT,
             0,
         ) {
             Ok(shader) => shader,
@@ -757,45 +798,45 @@ impl<'w> SpriteRenderer<'w> {
             input_rate: SDL_GPU_VERTEXINPUTRATE_INSTANCE,
             instance_step_rate: 0,
         };
-        let vertex_attributes = [
-            SDL_GPUVertexAttribute {
-                location: 0,
-                buffer_slot: 0,
-                format: SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,
-                offset: offset_of!(SpriteInstance, dst_px) as u32,
-            },
-            SDL_GPUVertexAttribute {
-                location: 1,
-                buffer_slot: 0,
-                format: SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,
-                offset: offset_of!(SpriteInstance, uv) as u32,
-            },
-            SDL_GPUVertexAttribute {
-                location: 2,
-                buffer_slot: 0,
-                format: SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,
-                offset: offset_of!(SpriteInstance, color) as u32,
-            },
-            SDL_GPUVertexAttribute {
-                location: 3,
-                buffer_slot: 0,
-                format: SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,
-                offset: offset_of!(SpriteInstance, rotation) as u32,
-            },
+        // clip과 shape는 이어진 u32 둘이라 하나의 uvec2로 읽는다.
+        let attribute_layout = [
+            (
+                SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,
+                offset_of!(SpriteInstance, edges_px),
+            ),
+            (
+                SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2,
+                offset_of!(SpriteInstance, origin_px),
+            ),
+            (
+                SDL_GPU_VERTEXELEMENTFORMAT_UINT2,
+                SpriteInstance::CLIP_AND_SHAPE_OFFSET,
+            ),
+            (
+                SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,
+                offset_of!(SpriteInstance, uv),
+            ),
+            (
+                SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4,
+                offset_of!(SpriteInstance, color),
+            ),
         ];
-        // LR2 스킨 이미지는 premultiplied가 아닌 일반 알파다. 가산은 beatoraja `SkinObjectRenderer`의
-        // blend 2(GL_SRC_ALPHA, GL_ONE)와 같다.
-        // https://github.com/exch-bms2/beatoraja/blob/master/src/bms/player/beatoraja/skin/Skin.java
-        let dst_color_blendfactor = match blend {
-            SpriteBlend::Alpha => SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
-            SpriteBlend::Additive => SDL_GPU_BLENDFACTOR_ONE,
-        };
+        let vertex_attributes: [SDL_GPUVertexAttribute; 5] = std::array::from_fn(|location| {
+            let (format, offset) = attribute_layout[location];
+            SDL_GPUVertexAttribute {
+                location: location as u32,
+                buffer_slot: 0,
+                format,
+                offset: offset as u32,
+            }
+        });
+        // 텍스처와 색이 premultiplied alpha다. 가산은 `SpriteList`가 출력 알파를 0으로 만들어 같은 식으로 그린다.
         let color_target = SDL_GPUColorTargetDescription {
             // SAFETY: device와 window는 유효하고 window는 이미 붙어 있다.
             format: unsafe { SDL_GetGPUSwapchainTextureFormat(self.device, self.window) },
             blend_state: SDL_GPUColorTargetBlendState {
-                src_color_blendfactor: SDL_GPU_BLENDFACTOR_SRC_ALPHA,
-                dst_color_blendfactor,
+                src_color_blendfactor: SDL_GPU_BLENDFACTOR_ONE,
+                dst_color_blendfactor: SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
                 color_blend_op: SDL_GPU_BLENDOP_ADD,
                 src_alpha_blendfactor: SDL_GPU_BLENDFACTOR_ONE,
                 dst_alpha_blendfactor: SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
@@ -859,25 +900,26 @@ impl<'w> SpriteRenderer<'w> {
         Ok(sampler)
     }
 
-    /// 둘 다 만들었을 때만 돌려준다. 실패하면 이 호출에서 만든 것은 해제하고 self는 건드리지 않는다.
-    fn create_instance_buffers(
+    /// `T`를 `capacity`개 담는 버퍼를 만든다. 실패하면 이 호출에서 만든 것은 해제한다.
+    fn create_frame_buffer<T>(
         &self,
-        instance_capacity: usize,
-    ) -> Result<(*mut SDL_GPUBuffer, *mut SDL_GPUTransferBuffer), GpuError> {
-        let size_bytes = instance_buffer_size_bytes(instance_capacity).ok_or_else(|| {
+        capacity: usize,
+        usage: SDL_GPUBufferUsageFlags,
+    ) -> Result<FrameBuffer, GpuError> {
+        let size_bytes = buffer_size_bytes::<T>(capacity).ok_or_else(|| {
             GpuError::new(
-                "create_instance_buffers",
-                format!("instance capacity {instance_capacity} is too large"),
+                "create_frame_buffer",
+                format!("buffer capacity {capacity} is too large"),
             )
         })?;
         let buffer_info = SDL_GPUBufferCreateInfo {
-            usage: SDL_GPU_BUFFERUSAGE_VERTEX,
+            usage,
             size: size_bytes,
             ..Default::default()
         };
         // SAFETY: device는 유효하고 info는 지역 값이다.
-        let instance_buffer = unsafe { SDL_CreateGPUBuffer(self.device, &buffer_info) };
-        if instance_buffer.is_null() {
+        let buffer = unsafe { SDL_CreateGPUBuffer(self.device, &buffer_info) };
+        if buffer.is_null() {
             return Err(GpuError::from_sdl("SDL_CreateGPUBuffer"));
         }
         let transfer_info = SDL_GPUTransferBufferCreateInfo {
@@ -886,61 +928,81 @@ impl<'w> SpriteRenderer<'w> {
             ..Default::default()
         };
         // SAFETY: 위와 같다.
-        let instance_transfer_buffer =
-            unsafe { SDL_CreateGPUTransferBuffer(self.device, &transfer_info) };
-        if instance_transfer_buffer.is_null() {
+        let transfer_buffer = unsafe { SDL_CreateGPUTransferBuffer(self.device, &transfer_info) };
+        if transfer_buffer.is_null() {
             let error = GpuError::from_sdl("SDL_CreateGPUTransferBuffer");
-            // SAFETY: instance_buffer는 방금 만들었고 어디에도 넘기지 않았다.
-            unsafe { SDL_ReleaseGPUBuffer(self.device, instance_buffer) };
+            // SAFETY: buffer는 방금 만들었고 어디에도 넘기지 않았다.
+            unsafe { SDL_ReleaseGPUBuffer(self.device, buffer) };
             return Err(error);
         }
-        Ok((instance_buffer, instance_transfer_buffer))
+        Ok(FrameBuffer {
+            buffer,
+            transfer_buffer,
+        })
     }
 
-    /// 매 프레임 같은 transfer buffer를 cycle로 다시 쓴다. GPU가 아직 이전 내용을 읽는 중이면 SDL이 다른 내부 버퍼를 준다.
-    fn upload_instances(
+    /// `instance_count`는 `instance_capacity` 이하여야 한다.
+    fn upload_sprites(
         &self,
         command_buffer: *mut SDL_GPUCommandBuffer,
-        instances: &[SpriteInstance],
+        sprites: &SpriteList,
+        instance_count: usize,
     ) {
-        let size_bytes = size_of_val(instances);
-        // SAFETY: transfer buffer는 instance_capacity개 크기이고 instances.len()은 그 이하다.
-        let mapped =
-            unsafe { SDL_MapGPUTransferBuffer(self.device, self.instance_transfer_buffer, true) };
-        if mapped.is_null() {
-            log::error!("SDL_MapGPUTransferBuffer failed: {}", sdl3::get_error());
-            return;
-        }
-        // SAFETY: mapped는 size_bytes 이상 쓸 수 있는 영역이고 instances와 겹치지 않는다.
-        // SpriteInstance는 repr(C)의 f32 배열들이라 바이트 복사가 그대로 정점 데이터가 된다.
-        unsafe {
-            ptr::copy_nonoverlapping(
-                instances.as_ptr().cast::<u8>(),
-                mapped.cast::<u8>(),
-                size_bytes,
-            );
-            SDL_UnmapGPUTransferBuffer(self.device, self.instance_transfer_buffer);
-        }
         // SAFETY: command_buffer는 아직 제출하지 않았고 렌더 패스도 시작하지 않았다.
         let copy_pass = unsafe { SDL_BeginGPUCopyPass(command_buffer) };
         if copy_pass.is_null() {
             log::error!("SDL_BeginGPUCopyPass failed: {}", sdl3::get_error());
             return;
         }
+        let instances = &sprites.instances()[..instance_count];
+        // SAFETY: copy_pass는 방금 시작했고 버퍼는 각각 그 형의 용량(instance_capacity, MAX_CLIPS, MAX_BOXES)만큼
+        // 만들었다. SpriteList는 clip과 상자를 그 수까지만 받는다. 셋 다 f32·u32만 든 repr(C)이고 패딩이 없다.
+        unsafe {
+            self.upload_frame_buffer(copy_pass, self.instance_buffer, instances);
+            self.upload_frame_buffer(copy_pass, self.clip_buffer, sprites.clips());
+            self.upload_frame_buffer(copy_pass, self.box_buffer, sprites.boxes());
+            SDL_EndGPUCopyPass(copy_pass);
+        }
+    }
+
+    /// 매 프레임 같은 transfer buffer를 cycle로 다시 쓴다. GPU가 아직 이전 내용을 읽는 중이면 SDL이 다른 내부 버퍼를 준다.
+    ///
+    /// # Safety
+    ///
+    /// `copy_pass`는 진행 중이고, `target`은 `items`가 들어갈 크기의 null이 아닌 버퍼이며,
+    /// `T`는 패딩이 없는 `repr(C)`여야 한다.
+    unsafe fn upload_frame_buffer<T: Copy>(
+        &self,
+        copy_pass: *mut SDL_GPUCopyPass,
+        target: FrameBuffer,
+        items: &[T],
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        // SAFETY: transfer buffer는 호출자 약속대로 살아 있다.
+        let mapped = unsafe { SDL_MapGPUTransferBuffer(self.device, target.transfer_buffer, true) };
+        if mapped.is_null() {
+            log::error!("SDL_MapGPUTransferBuffer failed: {}", sdl3::get_error());
+            return;
+        }
+        let size_bytes = size_of_val(items);
+        // SAFETY: mapped는 호출자 약속대로 size_bytes 이상 쓸 수 있고 items와 겹치지 않는다.
+        unsafe {
+            ptr::copy_nonoverlapping(items.as_ptr().cast::<u8>(), mapped.cast::<u8>(), size_bytes);
+            SDL_UnmapGPUTransferBuffer(self.device, target.transfer_buffer);
+        }
         let source = SDL_GPUTransferBufferLocation {
-            transfer_buffer: self.instance_transfer_buffer,
+            transfer_buffer: target.transfer_buffer,
             offset: 0,
         };
         let destination = SDL_GPUBufferRegion {
-            buffer: self.instance_buffer,
+            buffer: target.buffer,
             offset: 0,
             size: size_bytes as u32,
         };
-        // SAFETY: 원본과 대상 모두 size_bytes 이상이고, copy_pass는 방금 시작했다.
-        unsafe {
-            SDL_UploadToGPUBuffer(copy_pass, &source, &destination, true);
-            SDL_EndGPUCopyPass(copy_pass);
-        }
+        // SAFETY: 원본과 대상 모두 size_bytes 이상이고, copy_pass는 진행 중이다.
+        unsafe { SDL_UploadToGPUBuffer(copy_pass, &source, &destination, true) };
     }
 
     fn create_streaming_texture(
@@ -1062,11 +1124,11 @@ impl<'w> SpriteRenderer<'w> {
         if mapped.is_null() {
             return Err(GpuError::from_sdl("SDL_MapGPUTransferBuffer"));
         }
-        // SAFETY: 매핑 영역은 rgba 길이와 같은 크기다(upload_image에서 확인).
-        unsafe {
-            ptr::copy_nonoverlapping(image.rgba.as_ptr(), mapped.cast::<u8>(), image.rgba.len());
-            SDL_UnmapGPUTransferBuffer(self.device, transfer_buffer);
-        }
+        // SAFETY: 매핑 영역은 rgba 길이와 같은 크기이고(upload_new_texture에서 확인) rgba와 겹치지 않는다.
+        let staging = unsafe { std::slice::from_raw_parts_mut(mapped.cast(), image.rgba.len()) };
+        write_premultiplied(image.rgba, staging);
+        // SAFETY: 위에서 매핑했고 staging은 더 쓰지 않는다.
+        unsafe { SDL_UnmapGPUTransferBuffer(self.device, transfer_buffer) };
         // SAFETY: device는 유효하다.
         let command_buffer = unsafe { SDL_AcquireGPUCommandBuffer(self.device) };
         if command_buffer.is_null() {
@@ -1128,17 +1190,40 @@ fn letterbox_viewport(
 }
 
 /// SDL 버퍼 크기는 u32라서 넘으면 `None`이다.
-fn instance_buffer_size_bytes(instance_capacity: usize) -> Option<u32> {
-    instance_capacity
-        .checked_mul(size_of::<SpriteInstance>())
+fn buffer_size_bytes<T>(capacity: usize) -> Option<u32> {
+    capacity
+        .checked_mul(size_of::<T>())
         .and_then(|size| u32::try_from(size).ok())
 }
 
-fn pipeline_index(blend: SpriteBlend) -> usize {
-    match blend {
-        SpriteBlend::Alpha => 0,
-        SpriteBlend::Additive => 1,
+/// `rgba`를 premultiplied alpha로 바꿔 `out`에 쓴다. 길이는 같아야 한다.
+/// 매핑한 GPU 메모리는 읽기가 느릴 수 있어 `out`은 쓰기만 한다.
+fn write_premultiplied(rgba: &[u8], out: &mut [MaybeUninit<u8>]) {
+    let blocks = rgba.chunks(PREMULTIPLY_BLOCK_BYTES);
+    for (block, out_block) in blocks.zip(out.chunks_mut(PREMULTIPLY_BLOCK_BYTES)) {
+        let (pixels, _) = block.as_chunks::<4>();
+        // BGA 동영상은 매 프레임 올리고 모두 불투명하다. 복사만 하면 곱셈의 절반도 안 걸린다.
+        if pixels.iter().fold(u8::MAX, |all, pixel| all & pixel[3]) == u8::MAX {
+            out_block.write_copy_of_slice(block);
+            continue;
+        }
+        let (out_pixels, _) = out_block.as_chunks_mut::<4>();
+        for (&[r, g, b, a], out_pixel) in pixels.iter().zip(out_pixels) {
+            *out_pixel = [
+                multiply_unorm8(r, a),
+                multiply_unorm8(g, a),
+                multiply_unorm8(b, a),
+                a,
+            ]
+            .map(MaybeUninit::new);
+        }
     }
+}
+
+/// `round(a × b ÷ 255)`. 나눗셈 대신 시프트를 써서 컴파일러가 벡터화할 수 있다.
+fn multiply_unorm8(a: u8, b: u8) -> u8 {
+    let product = u16::from(a) * u16::from(b) + 128;
+    ((product + (product >> 8)) >> 8) as u8
 }
 
 impl Drop for SpriteRenderer<'_> {
@@ -1159,16 +1244,14 @@ impl Drop for SpriteRenderer<'_> {
             if !self.sampler.is_null() {
                 SDL_ReleaseGPUSampler(self.device, self.sampler);
             }
-            if !self.instance_buffer.is_null() {
-                SDL_ReleaseGPUBuffer(self.device, self.instance_buffer);
+            if !self.white_texture.is_null() {
+                SDL_ReleaseGPUTexture(self.device, self.white_texture);
             }
-            if !self.instance_transfer_buffer.is_null() {
-                SDL_ReleaseGPUTransferBuffer(self.device, self.instance_transfer_buffer);
+            for frame_buffer in [self.instance_buffer, self.clip_buffer, self.box_buffer] {
+                self.release_frame_buffer(frame_buffer);
             }
-            for &pipeline in &self.pipelines {
-                if !pipeline.is_null() {
-                    SDL_ReleaseGPUGraphicsPipeline(self.device, pipeline);
-                }
+            if !self.pipeline.is_null() {
+                SDL_ReleaseGPUGraphicsPipeline(self.device, self.pipeline);
             }
             if self.window_claimed {
                 SDL_ReleaseWindowFromGPUDevice(self.device, self.window);
@@ -1185,26 +1268,74 @@ mod tests {
     const INSTANCE_SIZE_BYTES: usize = size_of::<SpriteInstance>();
 
     #[test]
-    fn instance_buffer_size_is_capacity_times_instance_size() {
-        assert_eq!(instance_buffer_size_bytes(0), Some(0));
+    fn buffer_size_is_capacity_times_item_size() {
+        assert_eq!(buffer_size_bytes::<SpriteInstance>(0), Some(0));
         assert_eq!(
-            instance_buffer_size_bytes(4096),
+            buffer_size_bytes::<SpriteInstance>(4096),
             Some((4096 * INSTANCE_SIZE_BYTES) as u32)
         );
     }
 
     #[test]
-    fn instance_buffer_size_fits_up_to_u32_max() {
+    fn buffer_size_fits_up_to_u32_max() {
         let max_capacity = u32::MAX as usize / INSTANCE_SIZE_BYTES;
         assert_eq!(
-            instance_buffer_size_bytes(max_capacity),
+            buffer_size_bytes::<SpriteInstance>(max_capacity),
             Some((max_capacity * INSTANCE_SIZE_BYTES) as u32)
         );
-        assert_eq!(instance_buffer_size_bytes(max_capacity + 1), None);
+        assert_eq!(buffer_size_bytes::<SpriteInstance>(max_capacity + 1), None);
     }
 
     #[test]
-    fn instance_buffer_size_rejects_usize_overflow() {
-        assert_eq!(instance_buffer_size_bytes(usize::MAX), None);
+    fn buffer_size_rejects_usize_overflow() {
+        assert_eq!(buffer_size_bytes::<SpriteInstance>(usize::MAX), None);
+    }
+
+    /// 셰이더의 std430 구조체 배열 간격. `vec4`가 들어 있어 16바이트 배수로 올림한다.
+    #[test]
+    fn storage_buffer_items_match_the_shader_layout() {
+        assert_eq!(size_of::<ClipShape>(), 48);
+        assert_eq!(size_of::<BoxShape>(), 112);
+    }
+
+    #[test]
+    fn unorm8_product_is_rounded_exactly() {
+        for a in 0..=u8::MAX {
+            for b in 0..=u8::MAX {
+                let exact = (f64::from(a) * f64::from(b) / 255.0).round() as u8;
+                assert_eq!(multiply_unorm8(a, b), exact, "{a} * {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn upload_multiplies_color_by_alpha_and_keeps_opaque_pixels() {
+        let straight = [255, 100, 0, 128, 10, 20, 30, 255, 255, 255, 255, 0];
+        let mut out = [MaybeUninit::uninit(); 12];
+        write_premultiplied(&straight, &mut out);
+        // SAFETY: write_premultiplied가 12바이트를 모두 썼다.
+        let out = out.map(|byte| unsafe { byte.assume_init() });
+        assert_eq!(out, [128, 50, 0, 128, 10, 20, 30, 255, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn upload_handles_opaque_and_transparent_blocks_side_by_side() {
+        const SIZE_BYTES: usize = PREMULTIPLY_BLOCK_BYTES * 2 + 4;
+        let mut straight = [200; SIZE_BYTES];
+        let (opaque, translucent) = straight.split_at_mut(PREMULTIPLY_BLOCK_BYTES);
+        for pixel in opaque.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        translucent[3] = 0;
+        let mut out = [MaybeUninit::uninit(); SIZE_BYTES];
+        write_premultiplied(&straight, &mut out);
+        // SAFETY: write_premultiplied가 모든 바이트를 썼다.
+        let out = out.map(|byte| unsafe { byte.assume_init() });
+        let (out_opaque, out_translucent) = out.split_at(PREMULTIPLY_BLOCK_BYTES);
+        assert_eq!(out_opaque, &straight[..PREMULTIPLY_BLOCK_BYTES]);
+        assert_eq!(out_translucent[..4], [0; 4]);
+        for pixel in out_translucent[4..].as_chunks::<4>().0 {
+            assert_eq!(*pixel, [157, 157, 157, 200]);
+        }
     }
 }

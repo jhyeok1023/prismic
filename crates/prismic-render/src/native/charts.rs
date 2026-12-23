@@ -7,11 +7,11 @@ use prismic_pskin::model::{
 };
 
 use super::place::{Ctx, Placed};
-use crate::layout::SpriteList;
 use crate::result_graph::{
-    NoteChartStyle, Rgba, TimingChartStyle, WHITE_UV, bpm_chart_rects, gauge_chart_rects,
-    note_chart_rects, reveal_rate_at, timing_chart_rects,
+    NoteChartStyle, Rgba, TimingChartStyle, bpm_chart_rects, gauge_chart_rects, note_chart_rects,
+    reveal_rate_at, timing_chart_rects,
 };
+use crate::sprites::{SpriteList, SpriteQuad};
 
 const NANOS_PER_MILLI: i64 = 1_000_000;
 
@@ -114,13 +114,18 @@ impl Ctx<'_> {
         reveal_rate_at(self.timer_ms(motion.timer).unwrap_or(0.0), delay_ms)
     }
 
-    /// 흰 칸을 `color`와 부품 색을 곱한 색으로 칠한다. 변형은 그래프 전체를 기준으로 건다.
+    /// `color`와 부품 색을 곱한 색으로 칠한다. 변형은 그래프 전체를 기준으로 건다.
     fn fill(&self, placed: &Placed, rect: [f32; 4], color: Rgba, out: &mut SpriteList) {
-        let Some(white_image) = self.white_image() else {
+        let color = std::array::from_fn(|channel| placed.color[channel] * color[channel]);
+        if color[3] <= 0.0 {
             return;
-        };
-        let mut tinted = *placed;
-        tinted.color = std::array::from_fn(|channel| placed.color[channel] * color[channel]);
-        self.push(out, white_image, &tinted, placed.rect, rect, WHITE_UV);
+        }
+        out.push_solid(
+            placed.blend,
+            SpriteQuad {
+                transform: placed.transform_of(placed.rect),
+                ..SpriteQuad::solid(rect, color)
+            },
+        );
     }
 }

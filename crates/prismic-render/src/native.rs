@@ -14,14 +14,19 @@ mod timeline;
 
 use prismic_bms::Note;
 use prismic_pskin::expr::Values;
-use prismic_pskin::model::{CompiledSkin, NoteChartKind, OffsetId, Part};
+use prismic_pskin::model::{
+    BarScroll, CompiledSkin, GroupPart, NoteChartKind, OffsetId, Part, Span,
+};
 use prismic_pskin::names::{PropId, TimerId};
+use prismic_pskin::spring::Spring;
 
+use crate::affine::Affine;
 use crate::bga::BgaState;
-use crate::layout::{ImageSize, NoteProgress, SpriteList};
+use crate::layout::{ImageSize, NoteProgress};
 use crate::result_graph::{BpmGraph, GaugeHistory, NoteColumn, TimingHistory};
 use crate::skin_parts::SystemFont;
 use crate::skin_state::GaugeScale;
+use crate::sprites::SpriteList;
 
 use bars::SpringScroll;
 pub use bars::{NativeBar, NativeBarList};
@@ -128,30 +133,38 @@ pub struct NativePlayFrame<'a> {
 #[derive(Debug)]
 pub struct NativeRenderer {
     skin: CompiledSkin,
-    /// 이미지, 동영상, 흰 칸 순서(`Media::Video(i)`는 `images.len() + i`번, 흰 칸은 `CompiledSkin::white_image`).
-    /// 모르는 크기는 `None`이다.
+    /// 이미지, 동영상 순서(`Media::Video(i)`는 `images.len() + i`번). 모르는 크기는 `None`이다.
     sizes: Vec<ImageSize>,
     timeline: Timeline,
     play: PlayState,
     bar_scroll: SpringScroll,
+    /// 스킨의 `bar-list`가 `scroll="spring"`일 때만 있다.
+    bar_spring: Option<Spring>,
 }
 
 impl NativeRenderer {
-    /// `image_sizes`는 `skin.images`, `skin.videos`, 흰 1×1(`CompiledSkin::white_image`) 순서의 픽셀 크기다.
-    /// 모자라면 그 그림은 그리지 않는다. 차트 그래프는 흰 칸을 칠해 그린다.
+    /// `image_sizes`는 `skin.images`, `skin.videos` 순서의 픽셀 크기다. 모자라면 그 그림은 그리지 않는다.
     /// 스프라이트 번호(`SpriteList::push`의 `image`)도 같은 순서다.
     pub fn new(skin: CompiledSkin, image_sizes: &[ImageSize]) -> Self {
-        let mut sizes = vec![None; skin.white_image() + 1];
+        let mut sizes = vec![None; skin.images.len() + skin.videos.len()];
         for (slot, size) in sizes.iter_mut().zip(image_sizes) {
             *slot = *size;
         }
         let timeline = Timeline::new(&skin);
+        let bar_spring = skin.walk_parts().find_map(|part| match part {
+            Part::BarList(bars) => match bars.scroll {
+                BarScroll::Spring(spring) => Some(spring),
+                BarScroll::Classic => None,
+            },
+            _ => None,
+        });
         Self {
             skin,
             sizes,
             timeline,
             play: PlayState::new(),
             bar_scroll: SpringScroll::default(),
+            bar_spring,
         }
     }
 
@@ -166,12 +179,6 @@ impl NativeRenderer {
         self.bar_scroll.reset();
     }
 
-    /// 마지막 `draw`에서 BGA 영역이 그려질 사각형 `[x, y, w, h]`(스킨 px). 그려지지 않았으면 `None`.
-    /// 영역 안의 그림은 앱이 `BgaState`로 그린다.
-    pub fn bga_area_px(&self) -> Option<[f32; 4]> {
-        self.play.bga_area_px
-    }
-
     /// `now_ns`는 장면 시각(단조 증가)이다. 사용자 타이머와 물리를 이 시각까지 진행한 뒤 부품을 문서 순서로 그린다.
     /// `play`가 없으면 노트·마디선은 그리지 않는다.
     pub fn draw(
@@ -183,82 +190,115 @@ impl NativeRenderer {
         out: &mut SpriteList,
     ) {
         self.timeline.advance(&self.skin, now_ns, source);
-        self.play.bga_area_px = None;
-        let ctx = Ctx::new(&self.skin, &self.sizes, &self.timeline, source);
-        for part in &self.skin.parts {
-            draw_part(
-                &ctx,
-                part,
-                play,
-                &mut self.play,
-                &mut self.bar_scroll,
-                system,
-                out,
-            );
+        // 숨은 그룹 안에 있어도 스크롤은 계속 진행한다.
+        if let (Some(spring), Some(list)) = (self.bar_spring, source.bar_list()) {
+            self.bar_scroll.advance(spring, list, self.timeline.dt_sec);
         }
+        PartDrawer {
+            ctx: Ctx::new(&self.skin, &self.sizes, &self.timeline, source),
+            play,
+            state: &mut self.play,
+            bar_scroll: &self.bar_scroll,
+            system,
+            out,
+        }
+        .draw_all(&self.skin.parts);
     }
 }
 
-fn draw_part(
-    ctx: &Ctx<'_>,
-    part: &Part,
-    play: Option<&NativePlayFrame<'_>>,
-    state: &mut PlayState,
-    bar_scroll: &mut SpringScroll,
-    system: &mut dyn SystemFont,
-    out: &mut SpriteList,
-) {
-    match part {
-        Part::Sprite { motion, source } => ctx.draw_sprite(motion, source, Default::default(), out),
-        Part::Number(number) => ctx.draw_number(number, out),
-        Part::Text(text) => ctx.draw_text(text, system, out),
-        Part::Bar {
-            motion,
-            source,
-            value,
-            direction,
-        } => ctx.draw_bar(motion, source, *value, *direction, out),
-        Part::Slider {
-            motion,
-            source,
-            value,
-            direction,
-            range,
-        } => ctx.draw_slider(motion, source, *value, *direction, *range, out),
-        Part::ImageIndex {
-            motion,
-            source,
-            value,
-            cells_per_value,
-        } => ctx.draw_image_index(motion, source, *value, *cells_per_value, out),
-        Part::ImageSet {
-            motion,
-            sources,
-            value,
-        } => ctx.draw_image_set(motion, *sources, *value, out),
-        Part::JudgeLine(sprite) => {
-            ctx.draw_sprite(&sprite.motion, &sprite.source, Default::default(), out)
+/// 한 프레임 동안 부품을 그리는 데 필요한 것들.
+struct PartDrawer<'a> {
+    ctx: Ctx<'a>,
+    play: Option<&'a NativePlayFrame<'a>>,
+    state: &'a mut PlayState,
+    bar_scroll: &'a SpringScroll,
+    system: &'a mut dyn SystemFont,
+    out: &'a mut SpriteList,
+}
+
+impl PartDrawer<'_> {
+    fn draw_all(&mut self, parts: &[Part]) {
+        for part in parts {
+            self.draw(part);
         }
-        Part::Notes(notes) => {
-            if let Some(play) = play {
-                ctx.draw_notes(notes, play, state, out);
+    }
+
+    fn draw(&mut self, part: &Part) {
+        let ctx = &self.ctx;
+        let out = &mut *self.out;
+        match part {
+            Part::Group(group) => self.draw_group(group),
+            Part::Rect(rect) => ctx.draw_rect(rect, out),
+            Part::Sprite { motion, source } => {
+                ctx.draw_sprite(motion, source, Span::default(), out);
             }
-        }
-        Part::NowJudge(now) => ctx.draw_now_judge(now, out),
-        Part::Gauge(gauge) => ctx.draw_gauge(gauge, state, out),
-        Part::Bga(motion) => {
-            let placed = ctx.place(motion, Default::default());
-            state.bga_area_px = placed.as_ref().map(|placed| placed.rect);
-            if let (Some(placed), Some(bga)) = (placed, play.and_then(|play| play.bga)) {
-                bga.draw(placed.rect, placed.color, out);
+            Part::Number(number) => ctx.draw_number(number, out),
+            Part::Text(text) => ctx.draw_text(text, self.system, out),
+            Part::Bar {
+                motion,
+                source,
+                value,
+                direction,
+            } => ctx.draw_bar(motion, source, *value, *direction, out),
+            Part::Slider {
+                motion,
+                source,
+                value,
+                direction,
+                range,
+            } => ctx.draw_slider(motion, source, *value, *direction, *range, out),
+            Part::ImageIndex {
+                motion,
+                source,
+                value,
+                cells_per_value,
+            } => ctx.draw_image_index(motion, source, *value, *cells_per_value, out),
+            Part::ImageSet {
+                motion,
+                sources,
+                value,
+            } => ctx.draw_image_set(motion, *sources, *value, out),
+            Part::JudgeLine(sprite) => {
+                ctx.draw_sprite(&sprite.motion, &sprite.source, Span::default(), out);
             }
+            Part::Notes(notes) => {
+                if let Some(play) = self.play {
+                    ctx.draw_notes(notes, play, self.state, out);
+                }
+            }
+            Part::NowJudge(now) => ctx.draw_now_judge(now, out),
+            Part::Gauge(gauge) => ctx.draw_gauge(gauge, self.state, out),
+            Part::Bga(motion) => {
+                if let Some(bga) = self.play.and_then(|play| play.bga)
+                    && let Some(placed) = ctx.place(motion, Span::default())
+                {
+                    bga.draw(placed.rect, placed.color, out);
+                }
+            }
+            Part::HiddenCover(cover) => ctx.draw_hidden_cover(cover, out),
+            Part::TimingChart(chart) => ctx.draw_timing_chart(chart, out),
+            Part::GaugeChart(chart) => ctx.draw_gauge_chart(chart, out),
+            Part::NoteChart(chart) => ctx.draw_note_chart(chart, self.play.is_some(), out),
+            Part::BpmChart(chart) => ctx.draw_bpm_chart(chart, out),
+            Part::BarList(bars) => ctx.draw_bar_list(bars, self.bar_scroll, self.system, out),
         }
-        Part::HiddenCover(cover) => ctx.draw_hidden_cover(cover, out),
-        Part::TimingChart(chart) => ctx.draw_timing_chart(chart, out),
-        Part::GaugeChart(chart) => ctx.draw_gauge_chart(chart, out),
-        Part::NoteChart(chart) => ctx.draw_note_chart(chart, play.is_some(), out),
-        Part::BpmChart(chart) => ctx.draw_bpm_chart(chart, out),
-        Part::BarList(bars) => ctx.draw_bar_list(bars, bar_scroll, system, out),
+    }
+
+    fn draw_group(&mut self, group: &GroupPart) {
+        let Some(placed) = self.ctx.place(&group.motion, Span::default()) else {
+            return;
+        };
+        if placed.color[3] <= 0.0 {
+            return;
+        }
+        let [x, y, w, h] = placed.rect;
+        let to_parent = Affine::translation([x, y]).then(&placed.transform_of(placed.rect));
+        let outer = self.out.enter_group(&to_parent, placed.color);
+        if let Some(radius_px) = group.clip_radius {
+            self.out.clip_group([0.0, 0.0, w, h], radius_px);
+        }
+        self.draw_all(&group.children);
+        self.out.leave_group(outer);
     }
 }
 

@@ -12,6 +12,7 @@ use crate::tree::{Diagnostic, Loc, Node, Prop, SourceFiles, Value};
 use crate::tween::Tween;
 
 mod screen;
+mod shape;
 
 /// 사용자 설정(`config.toml` `[skin.<화면>]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -66,6 +67,9 @@ struct PoolMark {
     cells: usize,
     offset_refs: usize,
     physics_count: u16,
+    singletons: usize,
+    clip_count: usize,
+    rect_count: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -93,6 +97,10 @@ struct Compiler<'a> {
     saw_header: bool,
     /// 스킨에 하나뿐인 부품(`notes`, `now-judge`, `bar-list`) 중 이미 나온 것.
     singletons: Vec<&'static str>,
+    group_depth: usize,
+    clip_depth: usize,
+    clip_count: usize,
+    rect_count: usize,
 }
 
 /// 노드 속성을 읽으며 쓴 속성을 표시한다. `finish`가 쓰지 않은 속성을 오류로 낸다(오타를 조용히 넘기지 않으려는 것).
@@ -200,8 +208,18 @@ fn channel_by_name(name: &str) -> Option<Channel> {
         "move-x" => Channel::MoveX,
         "move-y" => Channel::MoveY,
         "rotate" => Channel::Rotate,
+        "shear-x" => Channel::ShearX,
+        "shear-y" => Channel::ShearY,
         _ => return None,
     })
+}
+
+/// 부품의 움직임을 정하는 자식 노드.
+fn is_motion_child(node: &Node) -> bool {
+    matches!(
+        node.name.as_str(),
+        "key" | "track" | "spring" | "follow" | "tween"
+    )
 }
 
 fn span(start: usize, end: usize) -> Span {
@@ -276,6 +294,10 @@ impl<'a> Compiler<'a> {
             file_option_patterns: Vec::new(),
             saw_header: false,
             singletons: Vec::new(),
+            group_depth: 0,
+            clip_depth: 0,
+            clip_count: 0,
+            rect_count: 0,
         }
     }
 
@@ -1203,7 +1225,7 @@ impl<'a> Compiler<'a> {
         Some(out)
     }
 
-    /// 7절 공통 속성과 자식(`key`, `track`, `spring`, `follow`)을 읽는다. `None`이면 그리지 않는 부품이다
+    /// 7절 공통 속성과 자식(`key`, `track`, `spring`, `follow`, `tween`)을 읽는다. `None`이면 그리지 않는 부품이다
     /// (`show-when`이 상수 거짓이거나 오류).
     fn motion(&mut self, node: &Node, props: &mut Props<'_>) -> Option<Motion> {
         let timer = self.timer_prop(props.take("timer"));
@@ -1254,6 +1276,8 @@ impl<'a> Compiler<'a> {
             ("move-x", &mut transform.move_x),
             ("move-y", &mut transform.move_y),
             ("rotate", &mut transform.rotate_deg),
+            ("shear-x", &mut transform.shear_x),
+            ("shear-y", &mut transform.shear_y),
         ] {
             if let Some(prop) = props.take(name)
                 && let Some(value) = self.num(prop)
@@ -1665,11 +1689,7 @@ impl<'a> Compiler<'a> {
 
     fn check_children(&mut self, node: &Node, allowed: &[&str]) {
         for child in &node.children {
-            if !matches!(
-                child.name.as_str(),
-                "key" | "track" | "spring" | "follow" | "tween"
-            ) && !allowed.contains(&child.name.as_str())
-            {
+            if !is_motion_child(child) && !allowed.contains(&child.name.as_str()) {
                 self.error(
                     child.loc,
                     format!("unknown child '{}' in {}", child.name, node.name),
@@ -1923,6 +1943,8 @@ impl<'a> Compiler<'a> {
                     _ => None,
                 }
             }
+            "rect" => self.rect(node, &mut props).map(Part::Rect),
+            "group" => self.group(node, &mut props).map(Part::Group),
             other if screen::is_screen_part(other) => self.screen_part(node, &mut props),
             other => {
                 self.error(node.loc, format!("unknown part '{other}'"));
@@ -1948,6 +1970,9 @@ impl<'a> Compiler<'a> {
             cells: self.skin.cells.len(),
             offset_refs: self.skin.offset_refs.len(),
             physics_count: self.skin.physics_count,
+            singletons: self.singletons.len(),
+            clip_count: self.clip_count,
+            rect_count: self.rect_count,
         }
     }
 
@@ -1963,6 +1988,9 @@ impl<'a> Compiler<'a> {
         self.skin.cells.truncate(mark.cells);
         self.skin.offset_refs.truncate(mark.offset_refs);
         self.skin.physics_count = mark.physics_count;
+        self.singletons.truncate(mark.singletons);
+        self.clip_count = mark.clip_count;
+        self.rect_count = mark.rect_count;
     }
 }
 

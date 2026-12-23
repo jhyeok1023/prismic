@@ -334,7 +334,7 @@ fn note_bottom_sits_on_judge_line_and_moves_up_with_beats_ahead() {
     // 1beat 앞 = 레인 길이(400px)의 1/4 위.
     let bottom_y_px = JUDGE_Y_PX - 100.0;
     assert_eq!(
-        instance.dst_px,
+        instance.dst_px(),
         [
             NOTE_X_PX as f32,
             bottom_y_px - NOTE_HEIGHT_PX as f32,
@@ -360,7 +360,7 @@ fn explicit_lane_length_sets_scroll_distance() {
     };
     // 1beat 앞 = 레인 길이(200px)의 1/4 위.
     let bottom_y_px = JUDGE_Y_PX - 50.0;
-    assert_eq!(instance.dst_px[1], bottom_y_px - NOTE_HEIGHT_PX as f32);
+    assert_eq!(instance.dst_px()[1], bottom_y_px - NOTE_HEIGHT_PX as f32);
 }
 
 #[test]
@@ -421,11 +421,11 @@ fn held_long_note_pins_start_to_judge_line_and_stretches_body() {
     };
     let note_height_px = NOTE_HEIGHT_PX as f32;
     let end_bottom_y_px = JUDGE_Y_PX - 100.0;
-    assert_eq!(start.dst_px[1], JUDGE_Y_PX - note_height_px);
-    assert_eq!(end.dst_px[1], end_bottom_y_px - note_height_px);
-    assert_eq!(body.dst_px[1], end_bottom_y_px);
+    assert_eq!(start.dst_px()[1], JUDGE_Y_PX - note_height_px);
+    assert_eq!(end.dst_px()[1], end_bottom_y_px - note_height_px);
+    assert_eq!(body.dst_px()[1], end_bottom_y_px);
     assert_eq!(
-        body.dst_px[3],
+        body.dst_px()[3],
         JUDGE_Y_PX - note_height_px - end_bottom_y_px
     );
     assert_eq!(
@@ -465,8 +465,8 @@ fn pending_note_sinks_into_judge_line() {
         panic!("expected one sprite, got {:?}", sprites.instances());
     };
     let top_y_px = JUDGE_Y_PX + 6.25 - NOTE_HEIGHT_PX as f32;
-    assert_eq!(instance.dst_px[1], top_y_px);
-    assert_eq!(instance.dst_px[3], JUDGE_Y_PX - top_y_px);
+    assert_eq!(instance.dst_px()[1], top_y_px);
+    assert_eq!(instance.dst_px()[3], JUDGE_Y_PX - top_y_px);
     let full_v1 = NOTE_HEIGHT_PX as f32 / IMAGE_SIZE_PX as f32;
     assert!(
         (instance.uv[3] - full_v1 * 0.375).abs() < 1e-6,
@@ -514,9 +514,9 @@ fn pending_long_note_body_is_cut_at_judge_line() {
         panic!("expected body and end; got {:?}", sprites.instances());
     };
     let end_bottom_y_px = JUDGE_Y_PX - 175.0;
-    assert_eq!(body.dst_px[1], end_bottom_y_px);
-    assert_eq!(body.dst_px[3], JUDGE_Y_PX - end_bottom_y_px);
-    assert_eq!(end.dst_px[1], end_bottom_y_px - NOTE_HEIGHT_PX as f32);
+    assert_eq!(body.dst_px()[1], end_bottom_y_px);
+    assert_eq!(body.dst_px()[3], JUDGE_Y_PX - end_bottom_y_px);
+    assert_eq!(end.dst_px()[1], end_bottom_y_px - NOTE_HEIGHT_PX as f32);
     assert_eq!([body.uv[0], end.uv[0]], [source_u0(80), source_u0(60)]);
 }
 
@@ -542,20 +542,19 @@ fn animated_source_steps_through_cells() {
 fn sprite_list_merges_same_image_and_counts_overflow() {
     let mut sprites = SpriteList::with_capacity(3);
     for image in [0, 0, 1, 1] {
-        sprites.push(image, SpriteBlend::Alpha, SpriteInstance::default());
+        let quad = SpriteQuad::plain([0.0; 4], [0.0; 4]);
+        sprites.push(image, SpriteBlend::Alpha, quad);
     }
     assert_eq!(
         sprites.batches(),
         [
             DrawBatch {
-                image: 0,
-                blend: SpriteBlend::Alpha,
+                image: Some(0),
                 first_instance: 0,
                 instance_count: 2
             },
             DrawBatch {
-                image: 1,
-                blend: SpriteBlend::Alpha,
+                image: Some(1),
                 first_instance: 2,
                 instance_count: 1
             },
@@ -623,12 +622,12 @@ fn image_interpolates_keyframes_and_loops_from_loop_time() {
     let state = skin_state();
     // 씬 시작(−1000ms) 기준 50ms → x 25.
     assert_eq!(
-        draw_skin(&mut renderer, &state, ms(-950))[0].dst_px[0],
+        draw_skin(&mut renderer, &state, ms(-950))[0].dst_px()[0],
         25.0
     );
     // 250ms는 loop 구간(100~200ms)에서 150ms → x 75.
     assert_eq!(
-        draw_skin(&mut renderer, &state, ms(-750))[0].dst_px[0],
+        draw_skin(&mut renderer, &state, ms(-750))[0].dst_px()[0],
         75.0
     );
 }
@@ -775,14 +774,14 @@ fn now_judge_draws_combo_digits_centered_and_shifts_judge() {
         0,
     );
     let sprites = draw_skin(&mut renderer, &state, ms(10));
-    let xs: Vec<f32> = sprites.iter().map(|sprite| sprite.dst_px[0]).collect();
+    let xs: Vec<f32> = sprites.iter().map(|sprite| sprite.dst_px()[0]).collect();
     // 숫자: 왼쪽 끝 200 + 60 − 4×10/2 = 240, 빈칸 2개 → 10만큼 오른쪽으로. 판정 문자는 숫자 길이 20의 절반만큼 왼쪽.
     assert_eq!(xs, [250.0, 260.0, 190.0]);
     // 숫자 4 → 칸 4, 숫자 2 → 칸 2. 칸 폭은 10px(이미지 100px의 0.1).
     assert_eq!(sprites[0].uv[0], 0.4);
     assert_eq!(sprites[1].uv[0], 0.2);
     // 판정 문자와 숫자 바닥이 같다.
-    assert_eq!(sprites[0].dst_px[1], 300.0);
+    assert_eq!(sprites[0].dst_px()[1], 300.0);
 }
 
 #[test]
@@ -800,7 +799,7 @@ fn bad_judgment_shows_no_combo() {
     );
     let sprites = draw_skin(&mut renderer, &state, ms(10));
     assert_eq!(sprites.len(), 1);
-    assert_eq!(sprites[0].dst_px[0], 200.0);
+    assert_eq!(sprites[0].dst_px()[0], 200.0);
 }
 
 #[test]
@@ -840,7 +839,7 @@ fn groove_gauge_lights_parts_and_uses_clear_cells_from_80_percent() {
     let sprites = draw_skin(&mut renderer, &state, 0);
     assert_eq!(sprites.len(), 10);
     // 폭 = add_x × 50 = 50px, 10칸.
-    assert_eq!(sprites[9].dst_px, [45.0, 0.0, 5.0, 30.0]);
+    assert_eq!(sprites[9].dst_px(), [45.0, 0.0, 5.0, 30.0]);
     let cells: Vec<f32> = sprites.iter().map(|sprite| sprite.uv[0] * 10.0).collect();
     // 칸 i의 윗값 i×10%: 80% 미만이면 +1(파랑). 8칸이 켜짐(84% → 8칸).
     assert_eq!(
@@ -877,7 +876,7 @@ fn bar_lines_scroll_with_notes_and_vanish_after_passing() {
     let ys: Vec<f32> = sprites
         .instances()
         .iter()
-        .map(|sprite| sprite.dst_px[1])
+        .map(|sprite| sprite.dst_px()[1])
         .collect();
     assert_eq!(ys, [JUDGE_Y_PX - 100.0]);
 }
@@ -970,7 +969,7 @@ fn draw_bga(bga: &mut BgaState, now_ms: i64) -> Vec<(usize, [f32; 4], [f32; 4])>
     for batch in sprites.batches() {
         let first = batch.first_instance as usize;
         for instance in &sprites.instances()[first..first + batch.instance_count as usize] {
-            drawn.push((batch.image, instance.dst_px, instance.color));
+            drawn.push((batch.image.unwrap(), instance.dst_px(), instance.color));
         }
     }
     drawn
@@ -1089,7 +1088,7 @@ fn play_numbers_show_gauge_integer_and_first_decimal_only() {
     state.set_gauge_percent(73.46);
     let drawn: Vec<(f32, f32)> = draw_skin(&mut renderer, &state, 0)
         .iter()
-        .map(|sprite| (sprite.dst_px[0], sprite.uv[0]))
+        .map(|sprite| (sprite.dst_px()[0], sprite.uv[0]))
         .collect();
     // "73" 오른쪽 정렬(첫 칸 빔), ".4", 점수는 값이 없어 그리지 않는다.
     assert_eq!(drawn, [(10.0, 0.7), (20.0, 0.3), (100.0, 0.4)]);
@@ -1291,22 +1290,22 @@ mod select {
         // SRC는 100px 이미지의 (0, 0, 20, 10)이다.
         let right = draw_bar_graph(BarGraphDirection::Right, 0.5);
         assert_eq!(right.len(), 1);
-        assert_eq!(right[0].dst_px, [10.0, 20.0, 20.0, 10.0]);
+        assert_eq!(right[0].dst_px(), [10.0, 20.0, 20.0, 10.0]);
         assert_eq!(right[0].uv, [0.0, 0.0, 0.1, 0.1]);
 
         // 아래 방향은 beatoraja처럼 SRC 아래쪽 절반을 뒤집어 DST 위쪽부터 붙인다.
         let down = draw_bar_graph(BarGraphDirection::Down, 0.5);
-        assert_eq!(down[0].dst_px, [10.0, 20.0, 40.0, 5.0]);
+        assert_eq!(down[0].dst_px(), [10.0, 20.0, 40.0, 5.0]);
         assert_eq!(down[0].uv, [0.0, 0.1, 0.2, 0.05]);
 
         // 높이가 음수면 DST y에서 위로 자라고 SRC 아래쪽 절반이 바로 선다(LITONE5 스코어 그래프).
         let up = draw_bar_graph_with_height(BarGraphDirection::Down, -10, 0.5);
-        assert_eq!(up[0].dst_px, [10.0, 15.0, 40.0, 5.0]);
+        assert_eq!(up[0].dst_px(), [10.0, 15.0, 40.0, 5.0]);
         assert_eq!(up[0].uv, [0.0, 0.05, 0.2, 0.1]);
 
         assert!(draw_bar_graph(BarGraphDirection::Right, 0.0).is_empty());
         assert_eq!(
-            draw_bar_graph(BarGraphDirection::Right, 2.0)[0].dst_px,
+            draw_bar_graph(BarGraphDirection::Right, 2.0)[0].dst_px(),
             [10.0, 20.0, 40.0, 10.0]
         );
     }
@@ -1453,7 +1452,7 @@ mod select {
             ]
         );
         let instances = sprites.instances();
-        let bodies: Vec<[f32; 4]> = instances[..3].iter().map(|i| i.dst_px).collect();
+        let bodies: Vec<[f32; 4]> = instances[..3].iter().map(|i| i.dst_px()).collect();
         assert_eq!(
             bodies,
             [
@@ -1465,7 +1464,7 @@ mod select {
         // 레벨: C는 "12" 두 칸, A는 오른쪽 정렬 "7" 한 칸, 레벨 없는 B는 그리지 않는다.
         let levels: Vec<[f32; 2]> = instances[3..]
             .iter()
-            .map(|i| [i.dst_px[0], i.dst_px[1]])
+            .map(|i| [i.dst_px()[0], i.dst_px()[1]])
             .collect();
         assert_eq!(levels, [[130.0, 1.0], [134.0, 1.0], [114.0, 21.0]]);
     }
@@ -1481,7 +1480,10 @@ mod select {
             ms(10),
             &mut sprites,
         );
-        sprites.instances()[..3].iter().map(|i| i.dst_px).collect()
+        sprites.instances()[..3]
+            .iter()
+            .map(|i| i.dst_px())
+            .collect()
     }
 
     #[test]
@@ -1622,8 +1624,8 @@ mod select {
         // 가운데 칸(본문 (80, 20))의 그래프는 5·6번째다.
         let instances = sprites.instances();
         assert_eq!(instances.len(), 9);
-        assert_eq!(instances[5].dst_px, [82.0, 23.0, 30.0, 4.0]);
-        assert_eq!(instances[6].dst_px, [112.0, 23.0, 10.0, 4.0]);
+        assert_eq!(instances[5].dst_px(), [82.0, 23.0, 30.0, 4.0]);
+        assert_eq!(instances[6].dst_px(), [112.0, 23.0, 10.0, 4.0]);
         // 램프 3은 첫 묶음 네 번째 칸, 램프 0은 첫 칸이다.
         assert_eq!(instances[5].uv[0], 0.24);
         assert_eq!(instances[6].uv[0], 0.0);
@@ -1676,8 +1678,8 @@ mod select {
             sprites
                 .instances()
                 .iter()
-                .filter(|i| i.dst_px[1] == 20.0 && i.dst_px[2] == 4.0)
-                .map(|i| i.dst_px[0])
+                .filter(|i| i.dst_px()[1] == 20.0 && i.dst_px()[2] == 4.0)
+                .map(|i| i.dst_px()[0])
                 .collect::<Vec<_>>()
         };
         // CN 라벨(3)이 없으면 LN 라벨(0)을 쓴다.
@@ -1819,8 +1821,8 @@ fn slider_moves_by_rate_times_range_in_its_direction() {
         text: "",
     };
     let drawn = draw_with_values(&mut renderer, &skin_state(), &values, &mut NoFont);
-    assert_eq!(drawn[0].dst_px[..2], [100.0, 50.0]);
-    assert_eq!(drawn[1].dst_px[..2], [50.0, 0.0]);
+    assert_eq!(drawn[0].dst_px()[..2], [100.0, 50.0]);
+    assert_eq!(drawn[1].dst_px()[..2], [50.0, 0.0]);
 }
 
 #[test]
@@ -1847,7 +1849,7 @@ fn bar_graph_grows_with_its_rate() {
         text: "",
     };
     let drawn = draw_with_values(&mut renderer, &skin_state(), &values, &mut NoFont);
-    assert_eq!(drawn[0].dst_px[2], 50.0);
+    assert_eq!(drawn[0].dst_px()[2], 50.0);
 }
 
 #[test]
@@ -1872,7 +1874,7 @@ fn hidden_cover_is_cut_below_its_disappear_line() {
     };
     let mut renderer = SkinRenderer::new(&skin, 1.0, Vec::new());
     let drawn = draw_skin(&mut renderer, &skin_state(), 0);
-    assert_eq!(drawn[0].dst_px, [0.0, 40.0, 10.0, 60.0]);
+    assert_eq!(drawn[0].dst_px(), [0.0, 40.0, 10.0, 60.0]);
     let [_, v0, _, v1] = drawn[0].uv;
     assert!((v1 - v0 - 0.6 * 10.0 / IMAGE_SIZE_PX as f32).abs() < 1e-6);
 }
@@ -2021,13 +2023,13 @@ fn rhythm_timer_restarts_at_each_bar_line_and_counts_beats() {
     // 마디선은 beat 0과 4. beat 0.5 → 500ms.
     state.update(ms(250), 0.5);
     assert_eq!(
-        draw_skin(&mut renderer, &state, ms(250))[0].dst_px[0],
+        draw_skin(&mut renderer, &state, ms(250))[0].dst_px()[0],
         500.0
     );
     // beat 4.25 → 다음 마디에서 0.25 beat → 250ms.
     state.update(ms(2125), 4.25);
     assert_eq!(
-        draw_skin(&mut renderer, &state, ms(2125))[0].dst_px[0],
+        draw_skin(&mut renderer, &state, ms(2125))[0].dst_px()[0],
         250.0
     );
 }
@@ -2045,7 +2047,7 @@ fn ending_timers_start_once() {
         start(&mut state, ms(100));
         start(&mut state, ms(300));
         assert_eq!(
-            draw_skin(&mut renderer, &state, ms(400))[0].dst_px[0],
+            draw_skin(&mut renderer, &state, ms(400))[0].dst_px()[0],
             300.0
         );
     }
@@ -2071,7 +2073,7 @@ fn combo_timer_restarts_only_when_combo_continues() {
         ms(200),
     );
     assert_eq!(
-        draw_skin(&mut renderer, &state, ms(300))[0].dst_px[0],
+        draw_skin(&mut renderer, &state, ms(300))[0].dst_px()[0],
         200.0
     );
 }
@@ -2117,9 +2119,9 @@ fn lift_raises_judge_line_notes_and_cut_line() {
     let [judge_line, note] = sprites.instances() else {
         panic!("{:?}", sprites.instances());
     };
-    assert_eq!(judge_line.dst_px[1], 295.0);
+    assert_eq!(judge_line.dst_px()[1], 295.0);
     // 1beat 앞 = 레인 길이 400px의 1/4 = 100px 위.
-    assert_eq!(note.dst_px[1], 300.0 - 100.0 - NOTE_HEIGHT_PX as f32);
+    assert_eq!(note.dst_px()[1], 300.0 - 100.0 - NOTE_HEIGHT_PX as f32);
 }
 
 #[test]
@@ -2271,7 +2273,7 @@ mod result_graphs {
     }
 
     fn rects(sprites: &[SpriteInstance]) -> Vec<[f32; 4]> {
-        sprites.iter().map(|sprite| sprite.dst_px).collect()
+        sprites.iter().map(|sprite| sprite.dst_px()).collect()
     }
 
     fn gauge_chart(delay_ms: i32) -> SelectObject {
@@ -2316,7 +2318,7 @@ mod result_graphs {
         };
         let sprites = draw(vec![gauge_chart(1000)], &values, 500);
         assert_eq!(sprites.len(), 6);
-        assert_eq!(sprites[5].dst_px, [50.0, 5.0, 2.5, 2.0]);
+        assert_eq!(sprites[5].dst_px(), [50.0, 5.0, 2.5, 2.0]);
 
         // 중단한 플레이는 샘플이 곡 끝 전에 끝난다. 그 뒤에는 선이 없다.
         let aborted = Values {
@@ -2325,7 +2327,7 @@ mod result_graphs {
         };
         let sprites = draw(vec![gauge_chart(0)], &aborted, 10);
         assert_eq!(sprites.len(), 4);
-        assert_eq!(sprites[2].dst_px, [0.0, 25.0, 52.0, 2.0]);
+        assert_eq!(sprites[2].dst_px(), [0.0, 25.0, 52.0, 2.0]);
 
         assert!(draw(vec![gauge_chart(0)], &empty(), 10).len() <= 2);
     }
@@ -2389,7 +2391,7 @@ mod result_graphs {
         // 30줄로 늘어나 한 줄이 100/150 = 2/3배가 된다. 칸 하나는 4줄 높이다.
         assert_eq!(sprites.len(), 26);
         let scale_y = 100.0 / 150.0;
-        let last = sprites[25].dst_px;
+        let last = sprites[25].dst_px();
         assert_eq!(last[0], 10.0);
         assert!((last[3] - 4.0 * scale_y).abs() < 1e-4);
         assert!((last[1] - (100.0 - 4.0 * scale_y)).abs() < 1e-4);
@@ -2518,11 +2520,11 @@ mod result_graphs {
             draw(vec![SelectObject::Image(element)], &empty(), 10)
         };
         assert_eq!(
-            draw_stretched(StretchType::FitInner)[0].dst_px,
+            draw_stretched(StretchType::FitInner)[0].dst_px(),
             [50.0, 0.0, 100.0, 100.0]
         );
         assert_eq!(
-            draw_stretched(StretchType::Stretch)[0].dst_px,
+            draw_stretched(StretchType::Stretch)[0].dst_px(),
             [0.0, 0.0, 200.0, 100.0]
         );
     }
@@ -2571,8 +2573,8 @@ fn reference_number_slider_maps_min_to_max_onto_its_range() {
         &NumberValues(Some(25)),
         &mut NoFont,
     );
-    assert_eq!(drawn[0].dst_px[1], 150.0);
-    assert_eq!(drawn[1].dst_px[1], 50.0);
+    assert_eq!(drawn[0].dst_px()[1], 150.0);
+    assert_eq!(drawn[1].dst_px()[1], 50.0);
     // 숫자가 없으면 rate가 아니라 0이다.
     let drawn = draw_with_values(
         &mut renderer,
@@ -2580,7 +2582,7 @@ fn reference_number_slider_maps_min_to_max_onto_its_range() {
         &NumberValues(None),
         &mut NoFont,
     );
-    assert_eq!(drawn[0].dst_px[1], 0.0);
+    assert_eq!(drawn[0].dst_px()[1], 0.0);
 }
 
 #[test]
@@ -2611,7 +2613,7 @@ fn custom_offsets_move_up_and_grow_around_the_center() {
     let mut state = skin_state();
     state.set_skin(&skin);
     let drawn = draw_with_values(&mut renderer, &state, &NumberValues(None), &mut NoFont);
-    assert_eq!(drawn[0].dst_px, [53.0, 89.0, 24.0, 12.0]);
+    assert_eq!(drawn[0].dst_px(), [53.0, 89.0, 24.0, 12.0]);
 }
 
 fn turntable_angle_deg(state: &SkinState) -> f32 {
@@ -2623,7 +2625,9 @@ fn turntable_angle_deg(state: &SkinState) -> f32 {
     });
     let mut renderer = SkinRenderer::new(&skin, 1.0, Vec::new());
     let drawn = draw_with_values(&mut renderer, state, &NumberValues(None), &mut NoFont);
-    drawn[0].rotation[0].to_degrees()
+    let [right_x, right_y, ..] = drawn[0].edges_px;
+    // 화면에서 반시계 방향이 양수다(y는 아래로).
+    (-right_y).atan2(right_x).to_degrees().rem_euclid(360.0)
 }
 
 #[test]
@@ -2678,7 +2682,7 @@ fn bpm_and_stop_lines_scroll_like_bar_lines() {
     let lines: Vec<[f32; 2]> = sprites
         .instances()
         .iter()
-        .map(|sprite| [sprite.dst_px[0], sprite.dst_px[1]])
+        .map(|sprite| [sprite.dst_px()[0], sprite.dst_px()[1]])
         .collect();
     // beat 0.5는 지났다. 레인 400px = 4beat이므로 1beat 앞은 100px 위다.
     assert_eq!(
@@ -2725,7 +2729,7 @@ fn timing_chart_puts_recent_judgments_fast_to_the_right() {
         .filter(|sprite| sprite.color == [1.0, 0.0, 0.0, 1.0])
         .collect();
     assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0].dst_px, [113.0, 0.0, 1.0, 10.0]);
+    assert_eq!(lines[0].dst_px(), [113.0, 0.0, 1.0, 10.0]);
 }
 
 #[test]

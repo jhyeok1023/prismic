@@ -10,13 +10,14 @@ use prismic_pskin::{Settings, load};
 use super::{
     NativeBar, NativeBarList, NativePlayFrame, NativeRenderer, NativeSource, RunningTimer,
 };
-use crate::layout::{NoteProgress, SpriteBlend, SpriteInstance, SpriteList};
+use crate::layout::NoteProgress;
 use crate::result_graph::{
     BpmGraph, GaugeHistory, NOTE_CHART_CATEGORY_COUNT, NoteColumn, TimingHistory,
 };
 use crate::select_draw::{BarKind, BarLabels};
 use crate::skin_parts::SystemFont;
 use crate::skin_state::{GaugeScale, RecentOffsets};
+use crate::sprites::{SpriteBlend, SpriteInstance, SpriteList, SpriteQuad};
 
 const IMAGE_SIZE: [u32; 2] = [100, 100];
 const NS_PER_MS: i64 = 1_000_000;
@@ -132,9 +133,9 @@ impl SystemFont for BlockFont {
         out.push(
             0,
             SpriteBlend::Alpha,
-            SpriteInstance {
+            SpriteQuad {
                 color,
-                ..SpriteInstance::plain(rect, [0.0, 0.0, 1.0, 1.0])
+                ..SpriteQuad::plain(rect, [0.0, 0.0, 1.0, 1.0])
             },
         );
     }
@@ -151,6 +152,12 @@ fn assert_close(actual: f32, expected: f32, tolerance: f32) {
         (actual - expected).abs() <= tolerance,
         "{actual} != {expected} (±{tolerance})"
     );
+}
+
+fn assert_all_close(actual: [f32; 4], expected: [f32; 4]) {
+    for (actual, expected) in actual.into_iter().zip(expected) {
+        assert_close(actual, expected, 1e-3);
+    }
 }
 
 const KEYFRAME_SKIN: &str = r##"
@@ -173,7 +180,7 @@ fn keyframes_interpolate_and_hide_after_the_end() {
 
     let sprites = draw(&mut renderer, 0, &source);
     assert_eq!(sprites.len(), 1, "judge timer is off");
-    assert_eq!(sprites[0].dst_px, [0.0, 0.0, 100.0, 50.0]);
+    assert_eq!(sprites[0].dst_px(), [0.0, 0.0, 100.0, 50.0]);
     assert_eq!(sprites[0].uv, [0.0, 0.0, 1.0, 1.0]);
 
     for (judge_ms, expected_x, expected_alpha) in
@@ -183,7 +190,7 @@ fn keyframes_interpolate_and_hide_after_the_end() {
         let sprites = draw(&mut renderer, 1000, &source);
         if expected_alpha > 0.0 {
             assert_eq!(sprites.len(), 2, "at {judge_ms}ms");
-            assert_close(sprites[1].dst_px[0], expected_x, 1e-3);
+            assert_close(sprites[1].dst_px()[0], expected_x, 1e-3);
             assert_close(sprites[1].color[3], expected_alpha, 1e-3);
         } else {
             assert_eq!(sprites.len(), 1, "zero alpha is not pushed");
@@ -218,15 +225,15 @@ fn number_and_text_layout() {
     };
     let sprites = draw(&mut renderer, 0, &source);
     assert_eq!(sprites.len(), 2 + 2 + 4);
-    assert_eq!(sprites[0].dst_px, [510.0, 10.0, 10.0, 20.0]);
+    assert_eq!(sprites[0].dst_px(), [510.0, 10.0, 10.0, 20.0]);
     assert_close(sprites[0].uv[0], 0.4, 1e-6);
-    assert_eq!(sprites[1].dst_px, [520.0, 10.0, 10.0, 20.0]);
+    assert_eq!(sprites[1].dst_px(), [520.0, 10.0, 10.0, 20.0]);
     assert_close(sprites[1].uv[0], 0.2, 1e-6);
-    assert_eq!(sprites[2].dst_px[..2], [100.0, 200.0]);
-    assert_eq!(sprites[3].dst_px[0], 110.0);
+    assert_eq!(sprites[2].dst_px()[..2], [100.0, 200.0]);
+    assert_eq!(sprites[3].dst_px()[0], 110.0);
     // 폭 20px에 40px가 들어가므로 절반으로 줄이고 오른쪽 끝(500)에 맞춘다.
-    assert_close(sprites[4].dst_px[0], 480.0, 1e-3);
-    assert_close(sprites[4].dst_px[2], 5.0, 1e-3);
+    assert_close(sprites[4].dst_px()[0], 480.0, 1e-3);
+    assert_close(sprites[4].dst_px()[2], 5.0, 1e-3);
 
     let zero = draw(&mut renderer, 0, &Source::default());
     assert_eq!(zero.len(), 1 + 2 + 4, "combo 0 still draws one digit");
@@ -256,7 +263,7 @@ fn spring_trajectory(step_ms: i64) -> Vec<[f32; 2]> {
     while now_ms <= 2000 {
         let sprites = draw(&mut renderer, now_ms, &source);
         if now_ms % 100 == 0 {
-            samples.push([sprites[0].dst_px[0], sprites[1].dst_px[1] - 20.0]);
+            samples.push([sprites[0].dst_px()[0], sprites[1].dst_px()[1] - 20.0]);
         }
         now_ms += step_ms;
     }
@@ -294,7 +301,7 @@ fn physics_step_is_clamped_after_a_stall() {
     draw(&mut renderer, 0, &source);
     let stalled = draw(&mut renderer, 60_000, &source);
     assert!(
-        stalled[0].dst_px[0] < 100.0,
+        stalled[0].dst_px()[0] < 100.0,
         "one stalled frame advances at most 100ms"
     );
 }
@@ -328,10 +335,10 @@ fn custom_timers_start_on_change_and_reset_with_the_scene() {
     source.combo = 1;
     let frame = draw(&mut renderer, 16, &source);
     assert_eq!(frame.len(), 2);
-    assert_close(frame[0].dst_px[0], 0.0, 1e-3);
+    assert_close(frame[0].dst_px()[0], 0.0, 1e-3);
     let frame = draw(&mut renderer, 66, &source);
-    assert_close(frame[0].dst_px[0], 50.0, 1e-3);
-    assert!(frame[1].dst_px[0] > 0.0, "kick moves the spring");
+    assert_close(frame[0].dst_px()[0], 50.0, 1e-3);
+    assert!(frame[1].dst_px()[0] > 0.0, "kick moves the spring");
     let frame = draw(&mut renderer, 200, &source);
     assert_eq!(frame.len(), 1, "after-end hide");
 
@@ -339,7 +346,7 @@ fn custom_timers_start_on_change_and_reset_with_the_scene() {
     source.combo = 5;
     let frame = draw(&mut renderer, 300, &source);
     assert_eq!(frame.len(), 1);
-    assert_close(frame[0].dst_px[0], 0.0, 1e-3);
+    assert_close(frame[0].dst_px()[0], 0.0, 1e-3);
 }
 
 const KICK_SKIN: &str = r##"
@@ -366,7 +373,7 @@ fn kicked_x(judge_ms: &[i64], frame_ms: &[i64]) -> f32 {
             judge_run_id: last_judge_ms.copied().unwrap_or_default(),
             ..Source::default()
         };
-        x = draw(&mut renderer, now_ms, &source)[0].dst_px[0];
+        x = draw(&mut renderer, now_ms, &source)[0].dst_px()[0];
     }
     x
 }
@@ -424,12 +431,12 @@ fn event_timers_restart_on_every_matching_judgment() {
         // 판정을 6ms 늦게 본 프레임에서도 판정 시각부터 센다.
         let sprites = draw_at(judged_ms + 6, judged_ms, PGREAT);
         assert_eq!(sprites.len(), 3);
-        assert_close(sprites[0].dst_px[0], 6.0, 1e-3);
-        assert_close(sprites[2].dst_px[0], 6.0, 1e-3);
+        assert_close(sprites[0].dst_px()[0], 6.0, 1e-3);
+        assert_close(sprites[2].dst_px()[0], 6.0, 1e-3);
     }
     let sprites = draw_at(400, 394, GREAT);
     assert_eq!(sprites.len(), 2, "off-when-false turns the timer off");
-    assert_close(sprites[0].dst_px[0], 106.0, 1e-3);
+    assert_close(sprites[0].dst_px()[0], 106.0, 1e-3);
 }
 
 const TWEEN_SKIN: &str = r##"
@@ -451,7 +458,7 @@ fn tween_moves_from_the_current_value_when_the_target_changes() {
             combo,
             ..Source::default()
         };
-        draw(&mut renderer, now_ms, &source)[0].dst_px[0]
+        draw(&mut renderer, now_ms, &source)[0].dst_px()[0]
     };
     assert_close(x_at(0, 0), 0.0, 1e-3);
     assert_close(x_at(50, 100), 50.0, 1e-3);
@@ -506,9 +513,10 @@ fn transform_scales_around_the_pivot_and_tracks_override_properties() {
     let mut source = Source::default();
     let sprites = draw(&mut renderer, 0, &source);
     assert_eq!(sprites.len(), 2);
-    assert_eq!(sprites[0].dst_px, [105.0, 95.0, 80.0, 40.0]);
-    assert_close(sprites[0].rotation[0], -std::f32::consts::FRAC_PI_2, 1e-6);
-    assert_eq!(sprites[0].rotation[1..3], [105.0, 95.0]);
+    // 시계 방향으로 90도 돌면 윗변(80px)은 아래로, 왼변(40px)은 왼쪽으로 향한다.
+    assert_all_close(sprites[0].edges_px, [0.0, 80.0, -40.0, 0.0]);
+    assert_close(sprites[0].origin_px[0], 105.0, 1e-3);
+    assert_close(sprites[0].origin_px[1], 95.0, 1e-3);
     assert_eq!(
         sprites[1].color[3], 1.0,
         "a stopped timer uses the first track key"
@@ -574,12 +582,11 @@ fn notes_are_placed_by_beat_and_cut_at_the_judge_line() {
     let sprites = out.instances();
     // 마디선 둘, 노트 둘(beat 5는 레인 위쪽 밖).
     assert_eq!(sprites.len(), 4);
-    assert_close(sprites[0].dst_px[1], 799.0, 1e-3);
-    assert_close(sprites[1].dst_px[1], 799.0 - 200.0, 1e-3);
+    assert_close(sprites[0].dst_px()[1], 799.0, 1e-3);
+    assert_close(sprites[1].dst_px()[1], 799.0 - 200.0, 1e-3);
     // beat 0.5: 바닥 y = 800 - 0.5 / 4 * 800 = 700, 윗변 690.
-    assert_close(sprites[2].dst_px[1], 690.0, 1e-3);
-    assert_eq!(sprites[2].dst_px[2], 80.0);
-    assert_eq!(renderer.bga_area_px(), Some([10.0, 20.0, 300.0, 200.0]));
+    assert_close(sprites[2].dst_px()[1], 690.0, 1e-3);
+    assert_eq!(sprites[2].dst_px()[2], 80.0);
 
     let missed = [normal_note(0.0)];
     let missed_play = NativePlayFrame {
@@ -598,7 +605,7 @@ fn notes_are_placed_by_beat_and_cut_at_the_judge_line() {
         &mut out,
     );
     let cut = out.instances().last().unwrap();
-    assert_close(cut.dst_px[3], 6.0, 1e-3);
+    assert_close(cut.dst_px()[3], 6.0, 1e-3);
     assert_close(cut.uv[3], 0.6, 1e-6);
 }
 
@@ -620,10 +627,10 @@ fn judge_text_shifts_by_combo_and_draws_digits_first() {
     // 콤보 두 자리, 판정 문자.
     assert_eq!(sprites.len(), 3);
     // 콤보 아래 변 = 판정 문자 아래 변(580) + y(0), 왼쪽 = 판정 문자 왼쪽(800) + 20.
-    assert_eq!(sprites[0].dst_px, [820.0, 500.0, 50.0, 80.0]);
-    assert_eq!(sprites[1].dst_px[0], 870.0);
+    assert_eq!(sprites[0].dst_px(), [820.0, 500.0, 50.0, 80.0]);
+    assert_eq!(sprites[1].dst_px()[0], 870.0);
     // 숫자 길이 100px의 절반만큼 판정 문자를 왼쪽으로 민다.
-    assert_eq!(sprites[2].dst_px, [750.0, 500.0, 200.0, 80.0]);
+    assert_eq!(sprites[2].dst_px(), [750.0, 500.0, 200.0, 80.0]);
 }
 
 const GAUGE_SKIN: &str = r##"
@@ -644,7 +651,7 @@ fn gauge_lights_cells_by_percent_and_colors_below_the_clear_line() {
     };
     let sprites = draw(&mut renderer, 0, &source);
     assert_eq!(sprites.len(), 10);
-    assert_eq!(sprites[9].dst_px[0], 190.0);
+    assert_eq!(sprites[9].dst_px()[0], 190.0);
     // 35%는 10칸 중 3칸(`value * cells / max`의 정수 부분)이 켜지고, 클리어 선(80%) 아래 칸은 파랑(+1)을 쓴다.
     let cell_of = |sprite: &SpriteInstance| (sprite.uv[0] * 4.0).round() as i64;
     assert_eq!(cell_of(&sprites[0]), 1);
@@ -683,8 +690,7 @@ fn example_skin_draws_through_legacy_values() {
     let skin = load(&path, &Settings::default())
         .unwrap_or_else(|error| panic!("{error}"))
         .skin;
-    let white_image = skin.white_image();
-    let sizes = vec![Some(IMAGE_SIZE); white_image + 1];
+    let sizes = vec![Some(IMAGE_SIZE); skin.images.len()];
     let mut renderer = NativeRenderer::new(skin, &sizes);
     renderer.reset();
     let scale = GaugeScale {
@@ -740,7 +746,7 @@ fn example_skin_draws_through_legacy_values() {
     // 배경·레인 판·판정선·노트·게이지·점수·판정 문자·콤보·제목이 모두 나와야 한다.
     assert!(instances.len() > 60, "{}", instances.len());
     assert!(
-        out.batches().iter().any(|batch| batch.image == white_image),
+        out.batches().iter().any(|batch| batch.image.is_none()),
         "charts"
     );
 }
@@ -820,16 +826,12 @@ const PLAYING: NativePlayFrame<'_> = NativePlayFrame {
     bga: None,
 };
 
-/// 스킨 이미지가 하나이므로 흰 칸은 1번이다.
-const WHITE_IMAGE: usize = 1;
-
-/// 차트 부품 하나를 그린다. 스킨에는 이미지 `frame`과 흰 칸이 있다.
+/// 차트 부품 하나를 그린다.
 fn draw_chart(
     part: &str,
     now_ms: i64,
     source: &ChartSource,
     play: Option<&NativePlayFrame<'_>>,
-    image_sizes: &[Option<[u32; 2]>],
 ) -> Vec<SpriteInstance> {
     let temp = TempSkin::new(&format!(
         r##"
@@ -841,15 +843,12 @@ draw {{ {part} }}
     let skin = load(&temp.dir.join("play.pskin"), &Settings::default())
         .unwrap_or_else(|error| panic!("{error}"))
         .skin;
-    assert_eq!(skin.white_image(), WHITE_IMAGE);
-    let mut renderer = NativeRenderer::new(skin, image_sizes);
+    let mut renderer = NativeRenderer::new(skin, &[]);
     let mut out = SpriteList::with_capacity(256);
     renderer.draw(now_ms * NS_PER_MS, source, play, &mut BlockFont, &mut out);
-    assert!(out.batches().iter().all(|batch| batch.image == WHITE_IMAGE));
+    assert!(out.batches().iter().all(|batch| batch.image.is_none()));
     out.instances().to_vec()
 }
-
-const CHART_IMAGE_SIZES: [Option<[u32; 2]>; 2] = [Some(IMAGE_SIZE), Some([1, 1])];
 
 #[test]
 fn timing_chart_uses_center_then_line_color_order() {
@@ -861,13 +860,12 @@ fn timing_chart_uses_center_then_line_color_order() {
         0,
         &source,
         None,
-        &CHART_IMAGE_SIZES,
     );
     let with_color = |color: [f32; 4]| {
         sprites
             .iter()
             .filter(|sprite| sprite.color == color)
-            .map(|sprite| sprite.dst_px)
+            .map(|sprite| sprite.dst_px())
             .collect::<Vec<_>>()
     };
     assert_eq!(with_color([0.0, 1.0, 0.0, 1.0]), [[110.0, 0.0, 1.0, 10.0]]);
@@ -887,16 +885,16 @@ fn note_chart_reveals_from_the_left_and_shows_the_cursor_only_while_playing() {
     let part =
         "note-chart delay-ms=1000 background=#false no-gap=#true no-gap-x=#true x=0 y=0 w=40 h=100";
 
-    let cells = draw_chart(part, 2000, &source, None, &CHART_IMAGE_SIZES);
+    let cells = draw_chart(part, 2000, &source, None);
     // 절반만 드러났으므로 4열 중 2열이고, 세로는 20칸 중 2칸이다.
     assert_eq!(cells.len(), 2);
-    assert_eq!(cells[1].dst_px, [10.0, 90.0, 10.0, 10.0]);
+    assert_eq!(cells[1].dst_px(), [10.0, 90.0, 10.0, 10.0]);
 
-    let playing = draw_chart(part, 2000, &source, Some(&PLAYING), &CHART_IMAGE_SIZES);
+    let playing = draw_chart(part, 2000, &source, Some(&PLAYING));
     assert_eq!(playing.len(), 3);
-    assert_eq!(playing[2].dst_px[0], 20.0, "cursor at 2 s");
+    assert_eq!(playing[2].dst_px()[0], 20.0, "cursor at 2 s");
 
-    let lead_in = draw_chart(part, -100, &source, Some(&PLAYING), &CHART_IMAGE_SIZES);
+    let lead_in = draw_chart(part, -100, &source, Some(&PLAYING));
     assert_eq!(lead_in.len(), 2, "no cursor before the song starts");
 }
 
@@ -911,11 +909,10 @@ fn chart_multiplies_the_part_color_and_follows_its_transform() {
         0,
         &source,
         None,
-        &CHART_IMAGE_SIZES,
     );
-    assert_eq!(sprites[0].dst_px, [100.0, 100.0, 200.0, 200.0]);
+    assert_eq!(sprites[0].dst_px(), [100.0, 100.0, 200.0, 200.0]);
     // 클리어 기준(80%) 위쪽 20%.
-    assert_close(sprites[1].dst_px[3], 40.0, 1e-3);
+    assert_close(sprites[1].dst_px()[3], 40.0, 1e-3);
     assert!(sprites.iter().all(|sprite| sprite.color[3] == 0.5));
 }
 
@@ -931,7 +928,7 @@ fn bpm_chart_draws_segments_in_part_colors() {
     };
     let part = r##"bpm-chart x=0 y=0 w=100 h=60 line-width=2 \
         colors="#ff0000 #00ff00 #0000ff #ffff00 #ff00ff #00ffff""##;
-    let sprites = draw_chart(part, 0, &source, None, &CHART_IMAGE_SIZES);
+    let sprites = draw_chart(part, 0, &source, None);
     let colors: Vec<[f32; 4]> = sprites.iter().map(|sprite| sprite.color).collect();
     assert_eq!(
         colors,
@@ -942,9 +939,6 @@ fn bpm_chart_draws_segments_in_part_colors() {
         ],
         "transition, main, max"
     );
-
-    let without_white = draw_chart(part, 0, &source, None, &CHART_IMAGE_SIZES[..1]);
-    assert!(without_white.is_empty());
 }
 
 /// 칸 간격 100px, 가운데 칸은 2번. `on` 칸은 왼쪽으로 50px 나와 있고 높이가 더 크다.
@@ -1080,10 +1074,10 @@ const LEVEL_Y_PX: f32 = 10.0;
 fn drawn_bars(sprites: &[SpriteInstance]) -> Vec<(usize, f32)> {
     sprites
         .iter()
-        .filter(|sprite| sprite.dst_px[2] == LEVEL_WIDTH_PX)
+        .filter(|sprite| sprite.dst_px()[2] == LEVEL_WIDTH_PX)
         .map(|sprite| {
             let bar = (sprite.uv[0] * 10.0).round() as usize;
-            (bar, sprite.dst_px[1] - LEVEL_Y_PX)
+            (bar, sprite.dst_px()[1] - LEVEL_Y_PX)
         })
         .collect()
 }
@@ -1104,7 +1098,7 @@ fn bar_list_puts_the_selected_bar_in_the_center_and_wraps_around() {
         drawn_bars(&sprites),
         [(7, 0.0), (8, 100.0), (0, 200.0), (1, 300.0), (2, 400.0)]
     );
-    assert_eq!(sprites[2].dst_px, [50.0, 200.0, 500.0, 80.0]);
+    assert_eq!(sprites[2].dst_px(), [50.0, 200.0, 500.0, 80.0]);
 
     assert!(draw_bars(&mut renderer, 0, &BarSource::new(0, 0)).is_empty());
 }
@@ -1125,7 +1119,7 @@ fn bar_parts_are_drawn_over_the_bodies_from_the_body_corner() {
         .iter()
         .skip(2)
         .step_by(5)
-        .map(|sprite| sprite.dst_px)
+        .map(|sprite| sprite.dst_px())
         .collect();
     assert_eq!(
         center[..4],
@@ -1139,7 +1133,7 @@ fn bar_parts_are_drawn_over_the_bodies_from_the_body_corner() {
     );
     let labels: Vec<f32> = sprites[20..]
         .iter()
-        .map(|sprite| sprite.dst_px[2])
+        .map(|sprite| sprite.dst_px()[2])
         .collect();
     assert_eq!(labels, [5.0, 6.0].repeat(5), "ln stands in for cn");
 
@@ -1170,9 +1164,9 @@ draw {
     source.template.lamp_distribution = [1, 0, 0, 3];
     let sprites = draw_bars(&mut renderer, 0, &source);
     assert_eq!(sprites.len(), 3);
-    assert_eq!(sprites[1].dst_px, [110.0, 80.0, 150.0, 8.0]);
+    assert_eq!(sprites[1].dst_px(), [110.0, 80.0, 150.0, 8.0]);
     assert_close(sprites[1].uv[0], 0.75, 1e-6);
-    assert_eq!(sprites[2].dst_px, [260.0, 80.0, 50.0, 8.0]);
+    assert_eq!(sprites[2].dst_px(), [260.0, 80.0, 50.0, 8.0]);
     assert_close(sprites[2].uv[0], 0.0, 1e-6);
 }
 
@@ -1183,7 +1177,7 @@ fn classic_scroll_moves_position_only_toward_the_neighbor() {
     source.classic_scroll = 0.25;
     let sprites = draw_bars(&mut renderer, 0, &source);
     assert_eq!(
-        sprites[2].dst_px,
+        sprites[2].dst_px(),
         [62.5, 225.0, 500.0, 80.0],
         "the size stays"
     );
@@ -1207,7 +1201,7 @@ fn spring_scroll_moves_every_bar_continuously() {
 
     source.selected = 5;
     let mut previous = [bar_y(&resting, 4), bar_y(&resting, 5)];
-    let mut previous_height = resting[2].dst_px[3];
+    let mut previous_height = resting[2].dst_px()[3];
     let mut lowest = f32::MAX;
     for now_ms in 1..=2000 {
         let sprites = draw_bars(&mut renderer, now_ms, &source);
@@ -1217,8 +1211,8 @@ fn spring_scroll_moves_every_bar_continuously() {
         }
         let tallest = sprites
             .iter()
-            .filter(|sprite| sprite.dst_px[2] == BODY_WIDTH_PX)
-            .map(|sprite| sprite.dst_px[3])
+            .filter(|sprite| sprite.dst_px()[2] == BODY_WIDTH_PX)
+            .map(|sprite| sprite.dst_px()[3])
             .fold(0.0, f32::max);
         assert_close(tallest, previous_height, 1.0);
         lowest = lowest.min(current[1]);
@@ -1276,4 +1270,131 @@ fn spring_scroll_jumps_when_the_list_changes_or_the_scene_restarts() {
     draw_bars(&mut renderer, 80, &source);
     renderer.reset();
     assert_eq!(bar_y(&draw_bars(&mut renderer, 90, &source), 3), 200.0);
+}
+
+fn draw_at(renderer: &mut NativeRenderer, source: &Source, now_ms: i64) -> SpriteList {
+    let mut out = SpriteList::with_capacity(64);
+    renderer.draw(now_ms * NS_PER_MS, source, None, &mut BlockFont, &mut out);
+    out
+}
+
+#[test]
+fn group_moves_scales_and_tints_everything_inside() {
+    let mut renderer = renderer(
+        r##"
+pskin version=1 screen="play" width=1920 height=1080
+image "frame" path="img/frame.png"
+atlas "digits" image="frame" cols=10 rows=1
+draw {
+    group x=100 y=50 w=200 h=100 scale=2.0 pivot="top-left" alpha=0.5 {
+        sprite x=10 y=20 w=30 h=40 color="#ff000080" { src image="frame" }
+        number value=7 digits=1 x=0 y=0 w=10 h=10 { src atlas="digits" }
+        group x=5 y=5 w=10 h=10 alpha=0.5 {
+            rect x=0 y=0 w=10 h=10
+        }
+    }
+    sprite x=1 y=2 w=3 h=4 { src image="frame" }
+}
+"##,
+    );
+    let out = draw_at(&mut renderer, &Source::default(), 0);
+    let sprites = out.instances();
+    assert_eq!(sprites.len(), 4);
+    assert_all_close(sprites[0].dst_px(), [120.0, 90.0, 60.0, 80.0]);
+    let alpha = 0.5 * 128.0 / 255.0;
+    assert_all_close(sprites[0].color, [alpha, 0.0, 0.0, alpha]);
+    assert_all_close(sprites[1].dst_px(), [100.0, 50.0, 20.0, 20.0]);
+    assert_all_close(sprites[2].dst_px(), [110.0, 60.0, 20.0, 20.0]);
+    assert_all_close(sprites[2].color, [0.25; 4]);
+    assert_eq!(sprites[3].dst_px(), [1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(sprites[3].color, [1.0; 4]);
+}
+
+#[test]
+fn hidden_group_draws_nothing() {
+    let mut renderer = renderer(
+        r##"
+pskin version=1 screen="play" width=1920 height=1080
+draw {
+    group x=0 y=0 w=10 h=10 timer="judge" { rect x=0 y=0 w=10 h=10 }
+    group x=0 y=0 w=10 h=10 show-when="score.combo > 0" { rect x=0 y=0 w=10 h=10 }
+}
+"##,
+    );
+    assert!(
+        draw_at(&mut renderer, &Source::default(), 0)
+            .instances()
+            .is_empty()
+    );
+    let shown = Source {
+        judge_elapsed_ms: Some(0.0),
+        combo: 1,
+        ..Source::default()
+    };
+    assert_eq!(draw_at(&mut renderer, &shown, 16).instances().len(), 2);
+}
+
+#[test]
+fn group_clip_reaches_every_child() {
+    let mut renderer = renderer(
+        r##"
+pskin version=1 screen="play" width=1920 height=1080
+draw {
+    group x=0 y=0 w=100 h=100 {
+        clip radius=8
+        rect x=0 y=0 w=10 h=10
+        group x=0 y=0 w=50 h=50 { clip; rect x=0 y=0 w=10 h=10 }
+    }
+    rect x=0 y=0 w=10 h=10
+}
+"##,
+    );
+    let out = draw_at(&mut renderer, &Source::default(), 0);
+    assert_eq!(out.instances().len(), 3);
+    assert_eq!(out.clips().len(), 2);
+    assert_eq!(out.batches().len(), 1, "clips do not split batches");
+}
+
+#[test]
+fn shear_leans_the_top_edge_to_the_right() {
+    let mut renderer = renderer(
+        r##"
+pskin version=1 screen="play" width=1920 height=1080
+draw { rect x=100 y=100 w=40 h=20 shear-x=0.5 pivot="bottom-left" }
+"##,
+    );
+    let out = draw_at(&mut renderer, &Source::default(), 0);
+    let sprite = out.instances()[0];
+    // 아랫변은 제자리이고 20px 위의 윗변은 10px 오른쪽이다.
+    assert_all_close(sprite.edges_px, [40.0, 0.0, -10.0, 20.0]);
+    assert_eq!(sprite.origin_px, [110.0, 100.0]);
+}
+
+#[test]
+fn physics_inside_a_hidden_group_keeps_running() {
+    let mut renderer = renderer(
+        r##"
+pskin version=1 screen="play" width=1920 height=1080
+draw {
+    group x=0 y=0 w=10 h=10 show-when="gauge.value > 50" {
+        rect x=0 y=0 w=10 h=10 { follow "x" target="score.combo" half-life-ms=10 }
+    }
+}
+"##,
+    );
+    draw_at(&mut renderer, &Source::default(), 0);
+    let mut source = Source {
+        combo: 100,
+        ..Source::default()
+    };
+    for now_ms in [50, 100, 150, 200] {
+        assert!(
+            draw_at(&mut renderer, &source, now_ms)
+                .instances()
+                .is_empty()
+        );
+    }
+    source.gauge = 60.0;
+    let out = draw_at(&mut renderer, &source, 200);
+    assert_close(out.instances()[0].dst_px()[0], 100.0, 0.01);
 }

@@ -272,7 +272,7 @@ sprite timer="judge" ease="out-quad" after-end="hide" pivot="center" blend="add"
 | `scale-x`·`scale-y` | 1.0 | `pivot` 기준 축별 확대. `scale`과 곱한다 |
 | `move-x`·`move-y` | 0 | 평행 이동(px, `y`는 아래가 양수) |
 | `rotate` | 0 | `pivot` 기준 회전(도). `angle`에 더한다 |
-| `shear-x`·`shear-y` **(구현 전)** | 0 | `pivot` 기준 기울이기. `shear-x=0.2`면 아래로 1px 갈 때마다 왼쪽으로 0.2px 민다 |
+| `shear-x`·`shear-y` | 0 | `pivot` 기준 기울이기. `shear-x=0.2`면 아래로 1px 갈 때마다 왼쪽으로 0.2px, `shear-y=0.2`면 오른쪽으로 1px 갈 때마다 위로 0.2px 민다. 둘 다 주면 한꺼번에 민다 |
 
 - 부품 속성으로 고정값을 주거나, 7.6절 트랙과 7.7절 물리·전환으로 움직인다.
 - 계산 순서는 7.8절이다.
@@ -295,7 +295,7 @@ sprite x=810 y=500 w=300 h=80 {
 }
 ```
 
-- 대상 속성: `x`·`y`·`w`·`h`·`alpha`·`angle`·`color`(7.2절 값을 덮어쓴다), `scale`·`scale-x`·`scale-y`·`move-x`·`move-y`·`rotate`(7.5절 변형).
+- 대상 속성: `x`·`y`·`w`·`h`·`alpha`·`angle`·`color`(7.2절 값을 덮어쓴다), `scale`·`scale-x`·`scale-y`·`move-x`·`move-y`·`rotate`·`shear-x`·`shear-y`(7.5절 변형).
 - `track`의 `timer`·`ease`·`after-end`·`loop-from-ms`는 7.2절과 뜻이 같다. 타이머가 꺼져 있으면 그 트랙은 첫 `key` 값을 쓴다(부품을 숨기지 않는다). 첫 `key`보다 이른 시각도 첫 `key` 값이다.
 - `track`의 `key`는 `value` 하나만 갖는다. `color` 트랙의 `value`는 색 문자열이다.
 - 속성 하나에 `track`은 하나만 둘 수 있다. `key`와 `track`이 같은 속성을 움직이면 `track`이 이긴다.
@@ -368,7 +368,7 @@ sprite x=1500 y=40 w=120 h=32 {
 5. 변형을 적용한다. `pivot` 기준으로 `scale`, `shear`, `rotate`를 적용한 뒤 `move-x`·`move-y`만큼 옮긴다.
 6. 그룹 안이면 그룹의 변형·색·알파를 적용한다(7.9절).
 
-### 7.9 그룹 **(구현 전)**
+### 7.9 그룹
 
 여러 부품을 한꺼번에 움직이고, 흐리게 하고, 자른다.
 
@@ -385,7 +385,7 @@ group x=600 y=200 w=720 h=400 timer="ready" {
 - 자식 좌표는 그룹 사각형의 왼쪽 위 기준이다. 그룹의 `w`·`h`는 `pivot`과 `clip`에만 쓰고 자식 크기를 바꾸지 않는다. 자식까지 키우려면 `scale`을 쓴다.
 - 그룹이 그려지지 않으면(`show-when` 거짓, 타이머 꺼짐, `hide`로 끝남) 자식도 그리지 않는다. 자식의 물리와 사용자 타이머는 계속 진행한다.
 - 그룹의 색과 알파는 자식마다 곱한다. 겹친 자식은 서로 비쳐 보인다.
-- `clip`은 그룹 사각형 밖을 자른다. `radius`(기본 0)는 모서리 반지름(px)이다. 그룹의 변형을 따라 돌고 기운다. 겹친 `clip`은 모두 적용하고 깊이는 4까지다.
+- `clip`은 그룹 사각형 밖을 자른다. `radius`(기본 0)는 모서리 반지름(px)이다. 그룹의 변형을 따라 돌고 기운다. 겹친 `clip`은 모두 적용하고 깊이는 4까지다. 스킨 하나에 256개까지 둘 수 있다.
 - 그룹 안에 그룹과 모든 부품을 둘 수 있다. 깊이는 16까지다.
 
 ## 8. 식
@@ -576,7 +576,7 @@ timer "my.pgreat" on-event="judge" when="judge.last == pgreat"   // PGREAT마다
 
 **`sprite`**: 그림 하나. 7절 규칙 그대로다.
 
-**`rect`** **(구현 전)**: 그림 없이 그리는 사각형.
+**`rect`**: 그림 없이 그리는 사각형.
 
 ```kdl
 rect x=780 y=40 w=440 h=330 fill="#101018" fill-to="#202040" fill-angle=90 radius=12 \
@@ -584,7 +584,10 @@ rect x=780 y=40 w=440 h=330 fill="#101018" fill-to="#202040" fill-angle=90 radiu
 ```
 
 - `fill`(기본 흰색)에서 `fill-to`까지 선형 그라데이션이다. `fill-to`가 없으면 단색이다. `fill-angle`은 진행 방향(도, 0 = 오른쪽, 90 = 아래)이다. 부품의 `color`·`alpha`를 전체에 곱한다.
-- `radius`는 짧은 변의 절반까지다. 테두리는 사각형 안쪽에 그린다. `shadow-size`는 흐려지는 폭(px)이고 `shadow-x`·`shadow-y`만큼 옮긴다.
+- `radius`(기본 0)는 짧은 변의 절반까지다. 0이면 돌리거나 기울여도 가장자리를 다듬지 않는다. 이어 붙인 사각형 사이에 틈이 보이지 않게 하려는 것이다.
+- 테두리는 사각형 안쪽에 그린다. `border-color`는 기본 흰색이고 `border-width`가 있어야 쓸 수 있다.
+- `shadow-size`는 흐려지는 폭(px)이고 `shadow-x`·`shadow-y`만큼 옮긴다. `shadow-color`는 기본 검은색이다. `shadow-x`·`shadow-y`·`shadow-color`는 `shadow-size`가 있어야 쓸 수 있다. 그림자는 사각형 밖에만 그리므로 반투명한 사각형 밑으로 비치지 않는다.
+- `fill-angle`은 `fill-to`가 있어야 쓸 수 있다. `fit`은 없다. 스킨 하나에 1024개까지 둘 수 있다.
 
 **`number`**: 정수 값을 숫자 그림으로 그린다.
 

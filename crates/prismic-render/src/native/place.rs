@@ -10,8 +10,10 @@ use prismic_skin::StretchType;
 
 use super::timeline::{FrameValues, Timeline};
 use super::{NativeSource, OffsetValue};
-use crate::layout::{ImageSize, SpriteBlend, SpriteInstance, SpriteList};
+use crate::affine::Affine;
+use crate::layout::ImageSize;
 use crate::result_graph::stretch_rect;
+use crate::sprites::{SpriteBlend, SpriteList, SpriteQuad};
 
 /// 그릴 준비가 끝난 부품. `rect`는 변형(7.5절)을 걸기 전이다.
 #[derive(Debug, Clone, Copy)]
@@ -21,7 +23,7 @@ pub(super) struct Placed {
     angle_deg: f32,
     transform: Transform,
     pivot: [f32; 2],
-    blend: SpriteBlend,
+    pub(super) blend: SpriteBlend,
     pub(super) fit: Fit,
 }
 
@@ -58,35 +60,28 @@ impl Placed {
             rotate_deg: lerp(from.rotate_deg, to.rotate_deg, rate),
             move_x: lerp(from.move_x, to.move_x, rate),
             move_y: lerp(from.move_y, to.move_y, rate),
+            shear_x: lerp(from.shear_x, to.shear_x, rate),
+            shear_y: lerp(from.shear_y, to.shear_y, rate),
         };
         self
     }
 
-    /// `block`의 `pivot` 지점을 기준으로 `rect`에 변형을 걸고, 스프라이트의 `dst_px`와 `rotation`을 돌려준다.
+    /// 7.5절 변형. `block`의 `pivot` 지점이 중심이다.
     /// 숫자·글자처럼 스프라이트 여럿이 한 부품일 때 `block`은 부품 전체를 감싸는 사각형이다.
-    pub(super) fn transformed(&self, block: [f32; 4], rect: [f32; 4]) -> ([f32; 4], [f32; 4]) {
+    pub(super) fn transform_of(&self, block: [f32; 4]) -> Affine {
         let transform = &self.transform;
-        let pivot_x = block[0] + block[2] * self.pivot[0];
-        let pivot_y = block[1] + block[3] * self.pivot[1];
-        let scale_x = transform.scale * transform.scale_x;
-        let scale_y = transform.scale * transform.scale_y;
-        let dst = [
-            pivot_x + (rect[0] - pivot_x) * scale_x + transform.move_x,
-            pivot_y + (rect[1] - pivot_y) * scale_y + transform.move_y,
-            rect[2] * scale_x,
-            rect[3] * scale_y,
+        let pivot = [
+            block[0] + block[2] * self.pivot[0],
+            block[1] + block[3] * self.pivot[1],
         ];
-        // 스킨 각도는 시계 방향이 양수이고 스프라이트 셰이더의 양수 회전은 반시계 방향이다.
-        let angle_rad = -(self.angle_deg + transform.rotate_deg).to_radians();
-        (
-            dst,
-            [
-                angle_rad,
-                pivot_x + transform.move_x,
-                pivot_y + transform.move_y,
-                0.0,
-            ],
+        Affine::scale(
+            transform.scale * transform.scale_x,
+            transform.scale * transform.scale_y,
         )
+        .then(&Affine::shear(transform.shear_x, transform.shear_y))
+        .then(&Affine::rotation_deg(self.angle_deg + transform.rotate_deg))
+        .around(pivot)
+        .then(&Affine::translation([transform.move_x, transform.move_y]))
     }
 }
 
@@ -129,18 +124,8 @@ impl<'a> Ctx<'a> {
         expr::eval(self.skin.expr(expr), &values)
     }
 
-    /// 흰 1×1 이미지의 스프라이트 번호. 앱이 주지 않았으면 `None`.
-    pub(super) fn white_image(&self) -> Option<usize> {
-        let index = self.skin.white_image();
-        self.sizes.get(index).copied().flatten().map(|_| index)
-    }
-
     pub(super) fn now_ns(&self) -> i64 {
         self.timeline.now_ns()
-    }
-
-    pub(super) fn dt_sec(&self) -> f32 {
-        self.timeline.dt_sec
     }
 
     pub(super) fn timer_ms(&self, id: TimerId) -> Option<f32> {
@@ -302,19 +287,17 @@ impl<'a> Ctx<'a> {
         rect: [f32; 4],
         uv: [f32; 4],
     ) {
-        let alpha = placed.color[3];
-        if alpha <= 0.0 {
+        if placed.color[3] <= 0.0 {
             return;
         }
-        let (dst_px, rotation) = placed.transformed(block, rect);
         out.push(
             image,
             placed.blend,
-            SpriteInstance {
-                dst_px,
+            SpriteQuad {
+                rect_px: rect,
+                transform: placed.transform_of(block),
                 uv,
-                color: [placed.color[0], placed.color[1], placed.color[2], alpha],
-                rotation,
+                color: placed.color,
             },
         );
     }
@@ -344,6 +327,8 @@ impl Placed {
             Channel::MoveX => self.transform.move_x = first,
             Channel::MoveY => self.transform.move_y = first,
             Channel::Rotate => self.transform.rotate_deg = first,
+            Channel::ShearX => self.transform.shear_x = first,
+            Channel::ShearY => self.transform.shear_y = first,
         }
     }
 }

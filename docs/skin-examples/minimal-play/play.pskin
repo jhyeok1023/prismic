@@ -48,7 +48,7 @@ template "key-beam" name x {
 }
 
 draw {
-    sprite { src image="white"; key at-ms=0 x=0 y=0 w=1280 h=720 color="#101018" }
+    rect x=0 y=0 w=1280 h=720 fill="#101018"
     sprite x=780 y=40 w=440 h=330 show-when="option(\"스테이지파일\") == \"표시\"" { src image="stagefile" }
     sprite { src image="white"; key at-ms=0 x=40 y=0 w=340 h=600 color="#000000" alpha=0.85 }
     bga x=780 y=40 w=440 h=330
@@ -114,8 +114,16 @@ draw {
     bar value="rate.progress" direction="right" { src image="white"; key at-ms=0 x=780 y=380 w=440 h=4 color="#4080ff" }
     sprite { src image="white"; key at-ms=0 x=780 y=388 w=4 h=12 color="#ffffff"; follow "move-x" target="rate.score * 436" half-life-ms=120 }
 
-    text value="chart.title" font="sys" align="left" { key at-ms=0 x=780 y=520 w=480 h=28 }
-    text value="chart.artist" font="sys" align="left" { key at-ms=0 x=780 y=556 w=480 h=20 }
+    // 준비 신호와 함께 오른쪽에서 미끄러져 들어오는 곡 정보 판. 안쪽 좌표는 판의 왼쪽 위 기준이다.
+    group x=768 y=508 w=464 h=76 {
+        track "move-x" timer="ready" { key at-ms=0 value=80; key at-ms=600 value=0 ease="out-quint" }
+        track "alpha" timer="ready" { key at-ms=0 value=0; key at-ms=300 value=1 }
+        clip radius=10
+        rect x=0 y=0 w=464 h=76 fill="#24304c" fill-to="#141828" fill-angle=90 radius=10 border-width=1 border-color="#ffffff30"
+        rect x=0 y=0 w=6 h=76 fill="#80c0ff"
+        text value="chart.title" font="sys" align="left" x=20 y=10 w=432 h=28
+        text value="chart.artist" font="sys" align="left" x=20 y=46 w=432 h=20
+    }
 
     note-chart kind="notes" delay-ms=1000 { key at-ms=0 x=780 y=590 w=440 h=60 }
     bpm-chart delay-ms=1000 line-width=2 colors="#00ff00 #0000ff #ff0000 #ffff00 #ff00ff #7f7f7f" {

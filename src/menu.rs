@@ -9,7 +9,7 @@ use std::time::Instant;
 use prismic_bms::Lane;
 use prismic_library::{ChartEntry, Difficulty, ScanResult, Song};
 use prismic_record::BestRecords;
-use prismic_render::{NoteColumn, SpriteBlend, SpriteInstance, SpriteList};
+use prismic_render::{NoteColumn, SpriteBlend, SpriteList, SpriteQuad};
 use prismic_text::TextRenderer;
 use sdl3::keyboard::Keycode;
 
@@ -648,9 +648,9 @@ pub(crate) fn draw_select(
         sprites.push(
             white_image,
             SpriteBlend::Alpha,
-            SpriteInstance {
+            SpriteQuad {
                 color: SELECTION_BAR,
-                ..SpriteInstance::plain(
+                ..SpriteQuad::plain(
                     [
                         margin - ui.px(10.0),
                         center_y,

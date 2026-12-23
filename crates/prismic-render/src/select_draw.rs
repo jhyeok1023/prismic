@@ -11,7 +11,7 @@ use prismic_skin::{
     OffsetTable, SelectObject, SelectSkin, StretchType, Track,
 };
 
-use crate::layout::{ImageSize, SpriteList, image_sizes};
+use crate::layout::{ImageSize, image_sizes};
 use crate::result_graph::{
     BpmChartDraw, BpmGraph, GaugeChartDraw, GaugeHistory, ImageIndexDraw, ImageSetDraw,
     NoteChartDraw, NoteColumn, StretchedImageDraw,
@@ -19,6 +19,7 @@ use crate::result_graph::{
 use crate::skin_draw::{Animated, DstOffset, Motion, Placement, SliderDraw};
 use crate::skin_parts::{BarGraphDraw, NumberDraw, SystemFont, TextContext, TextDraw, motion_of};
 use crate::skin_state::SkinClock;
+use crate::sprites::SpriteList;
 
 /// beatoraja `SkinProperty` 타이머 번호.
 const TIMER_STARTINPUT: usize = 1;

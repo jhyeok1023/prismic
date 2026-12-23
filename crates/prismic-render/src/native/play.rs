@@ -9,7 +9,8 @@ use prismic_pskin::names::{prop, timer};
 
 use super::place::Ctx;
 use super::{NativePlayFrame, OffsetValue};
-use crate::layout::{NoteProgress, SpriteBlend, SpriteInstance, SpriteList};
+use crate::layout::NoteProgress;
+use crate::sprites::{SpriteBlend, SpriteList, SpriteQuad};
 
 /// 시스템 오프셋 번호(`names::SYSTEM_OFFSETS` 순서).
 const LIFT_OFFSET: OffsetId = OffsetId(1);
@@ -40,7 +41,6 @@ pub(super) struct PlayState {
     gauge_animation: i64,
     gauge_next_ms: i64,
     gauge_random: u64,
-    pub(super) bga_area_px: Option<[f32; 4]>,
 }
 
 impl PlayState {
@@ -53,7 +53,6 @@ impl PlayState {
             gauge_animation: 0,
             gauge_next_ms: i64::MIN,
             gauge_random: GAUGE_RANDOM_SEED,
-            bga_area_px: None,
         }
     }
 
@@ -295,7 +294,7 @@ impl Ctx<'_> {
         out.push(
             cell.image,
             SpriteBlend::Alpha,
-            SpriteInstance::plain([lane.x_px, top_y_px, lane.width_px, visible_height_px], uv),
+            SpriteQuad::plain([lane.x_px, top_y_px, lane.width_px, visible_height_px], uv),
         );
     }
 

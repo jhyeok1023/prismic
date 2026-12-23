@@ -4,7 +4,7 @@
 
 use prismic_bms::{BgaEvent, BgaImageId, BgaLayer};
 
-use crate::layout::{SpriteBlend, SpriteInstance, SpriteList};
+use crate::sprites::{SpriteBlend, SpriteList, SpriteQuad};
 
 const FULL_UV: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const BLACK: [f32; 3] = [0.0, 0.0, 0.0];
@@ -160,9 +160,9 @@ impl BgaState {
         out.push(
             self.blank.image,
             SpriteBlend::Alpha,
-            SpriteInstance {
+            SpriteQuad {
                 color: [r, g, b, color[3]],
-                ..SpriteInstance::plain(area_px, FULL_UV)
+                ..SpriteQuad::plain(area_px, FULL_UV)
             },
         );
     }
@@ -184,9 +184,9 @@ fn push_fit(texture: BgaTexture, area_px: [f32; 4], color: [f32; 4], out: &mut S
     out.push(
         texture.image,
         SpriteBlend::Alpha,
-        SpriteInstance {
+        SpriteQuad {
             color,
-            ..SpriteInstance::plain(fit_inner(texture, area_px), FULL_UV)
+            ..SpriteQuad::plain(fit_inner(texture, area_px), FULL_UV)
         },
     );
 }

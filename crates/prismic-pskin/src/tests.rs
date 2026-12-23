@@ -557,3 +557,123 @@ fn reports_screen_part_mistakes() {
         assert!(message.contains(expected), "{body}: {message}");
     }
 }
+
+fn compile(text: &str) -> CompiledSkin {
+    let temp = TempSkin::new(&[("s.pskin", text), ("a.png", "")]);
+    load(&temp.path("s.pskin"), &Settings::default())
+        .unwrap_or_else(|error| panic!("{error}"))
+        .skin
+}
+
+#[test]
+fn compiles_groups_and_rects() {
+    let skin = compile(&format!(
+        r##"{HEADER}draw {{
+            group x=10 y=20 w=100 h=50 {{
+                clip radius=8
+                spring scale target=1
+                rect x=0 y=0 w=10 h=10 fill="#ff0000" fill-to="#0000ff" fill-angle=90 radius=4 \
+                    border-width=2 border-color="#00ff00" shadow-size=6 shadow-y=3 {{
+                    spring shear-x target=1
+                }}
+                group x=0 y=0 w=10 h=10 {{ sprite x=0 y=0 w=1 h=1 {{ src image="a" }} }}
+            }}
+            rect x=0 y=0 w=1 h=1
+        }}"##
+    ));
+    assert!(skin.validate());
+    assert_eq!(skin.walk_parts().count(), 5);
+    let [Part::Group(group), Part::Rect(plain)] = skin.parts.as_slice() else {
+        panic!("{:?}", skin.parts);
+    };
+    assert_eq!(group.clip_radius, Some(8.0));
+    let [Part::Rect(rect), Part::Group(inner)] = group.children.as_slice() else {
+        panic!("{:?}", group.children);
+    };
+    assert_eq!(rect.fill, [1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(rect.fill_to, [0.0, 0.0, 1.0, 1.0]);
+    assert_eq!((rect.radius, rect.border_width), (4.0, 2.0));
+    assert_eq!(rect.fill_angle_deg, 90.0);
+    let shadow = rect.shadow.as_ref().unwrap();
+    assert_eq!((shadow.size, shadow.offset), (6.0, [0.0, 3.0]));
+    assert_eq!(shadow.color, [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(inner.clip_radius, None);
+    assert_eq!(plain.fill, plain.fill_to);
+    assert!(plain.shadow.is_none());
+}
+
+#[test]
+fn validate_looks_inside_groups() {
+    let mut skin = compile(&format!(
+        "{HEADER}draw {{ group x=0 y=0 w=1 h=1 {{ sprite x=0 y=0 w=1 h=1 {{ src image=\"a\" }} }} }}"
+    ));
+    skin.images.clear();
+    assert!(!skin.validate());
+}
+
+#[test]
+fn reports_group_and_rect_mistakes() {
+    const AREA: &str = "x=0 y=0 w=1 h=1";
+    for (body, expected) in [
+        (
+            format!("group {AREA} blend=\"add\" {{ }}"),
+            "group takes no blend",
+        ),
+        (format!("group {AREA} {{ clip; clip }}"), "one clip"),
+        (
+            format!("group {AREA} {{ clip radius=-1 }}"),
+            "must not be negative",
+        ),
+        (format!("group {AREA} {{ wobble }}"), "unknown part"),
+        (format!("rect {AREA} fit=\"cover\""), "rect takes no fit"),
+        (
+            format!("rect {AREA} fill-angle=90"),
+            "fill-angle needs fill-to",
+        ),
+        (
+            format!("rect {AREA} border-color=\"#ffffff\""),
+            "border-color needs border-width",
+        ),
+        (
+            format!("rect {AREA} shadow-x=1"),
+            "shadow-x needs shadow-size",
+        ),
+        (format!("rect {AREA} fill=\"red\""), "fill must be"),
+        (
+            nested("group x=0 y=0 w=1 h=1 { ", MAX_GROUP_DEPTH + 1),
+            "groups can be nested",
+        ),
+        (
+            nested("group x=0 y=0 w=1 h=1 { clip; ", MAX_CLIP_DEPTH + 1),
+            "clips can be nested",
+        ),
+        (
+            "rect x=0 y=0 w=1 h=1\n".repeat(MAX_RECT_PARTS + 1),
+            "at most 1024 rects",
+        ),
+        (
+            "group x=0 y=0 w=1 h=1 { clip }\n".repeat(MAX_CLIP_GROUPS + 1),
+            "at most 256 clips",
+        ),
+    ] {
+        let message = errors_of(&format!("{HEADER}draw {{\n{body}\n}}"));
+        let shown = &body[..body.len().min(80)];
+        assert!(message.contains(expected), "{shown}: {message}");
+    }
+}
+
+fn nested(open: &str, depth: usize) -> String {
+    open.repeat(depth) + &"}".repeat(depth)
+}
+
+#[test]
+fn group_that_never_shows_leaves_no_trace() {
+    let play = "pskin version=1 screen=\"play\" width=640 height=480\n";
+    let skin = compile(&format!(
+        "{play}draw {{
+            group x=0 y=0 w=1 h=1 show-when=#false {{ clip; bga x=0 y=0 w=1 h=1; rect x=0 y=0 w=1 h=1 }}
+            bga x=0 y=0 w=1 h=1
+        }}"
+    ));
+    assert_eq!(skin.walk_parts().count(), 1);
+}

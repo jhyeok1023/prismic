@@ -19,3 +19,5 @@ paths:
 - 전체화면(`--fullscreen`)은 보더리스 데스크톱 전체화면만 쓴다(독점 모드 없음). Wayland에서 독점 모드는 viewport 확대라 버퍼가 출력 크기와 달라져 direct scanout을 막을 수 있다. 전체화면 전환을 `SDL_SyncWindow`로 기다린 뒤 swapchain을 만든다.
 - 화면 시각은 swapchain 텍스처를 받은 직후 MONOTONIC으로 재고 믹서 시계 스냅샷으로 차트 시각으로 바꾼다. swapchain을 받은 뒤 화면에 나오기까지의 지연(컴포지터 포함)은 재지 않고 일정하다고 보고 디스플레이 오프셋으로 보정한다. SDL이 실제 표시 시각(`wp_presentation`)을 알려주지 않기 때문이다.
 - 노트 y는 시각이 아니라 beat로 정한다(스크롤 속도가 BPM에 비례하고 STOP 동안 멈춘다). 가리지 않은 구간(SUD+ 아래 ~ LIFT 위) = 녹색 숫자 ÷ 600초 동안 곡 시작 BPM으로 진행하는 beat 수이고, 레인 전체 길이는 그것을 (1 − 흰 숫자/1000)으로 나눈 값이다. LIFT는 판정선·노트·마디선·LIFT/HIDDEN 덮개를 레인 길이 × LIFT만큼 올린다(docs/adr/0018-lane-cover-and-lift.md). 위치 계산(`prismic-render`)은 SDL에 의존하지 않는다.
+- 합성은 premultiplied alpha 하나(`ONE, ONE_MINUS_SRC_ALPHA`)이고 파이프라인도 하나다. 스킨과 디코더는 알파를 곱하지 않은 색을 주고, `prismic-gpu`가 텍스처를 올릴 때와 `SpriteList`가 스프라이트를 넣을 때 곱한다. 가산 합성은 스프라이트 색의 알파를 0으로 둔다. 그래서 합성 방식이 바뀌어도 배치가 끊기지 않는다(docs/adr/0041-native-skin-groups-shapes-and-events.md).
+- `SpriteInstance`·`ClipShape`·`BoxShape`(`prismic-render`)는 GPU 버퍼에 그대로 올라간다. 필드를 바꾸면 `sprite.vert`·`sprite.frag`의 구조체와 `.spv`도 같이 고친다. 어긋나도 컴파일 오류가 나지 않는다.
