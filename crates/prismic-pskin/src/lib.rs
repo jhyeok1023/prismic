@@ -12,6 +12,7 @@ pub mod names;
 pub mod spring;
 pub mod syntax;
 pub mod tree;
+pub mod tween;
 
 pub use compile::{Compiled, Settings};
 pub use load::load;

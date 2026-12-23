@@ -9,6 +9,7 @@ use crate::model::*;
 use crate::names::{self, PropId, TimerId, Ty};
 use crate::spring::Spring;
 use crate::tree::{Diagnostic, Loc, Node, Prop, SourceFiles, Value};
+use crate::tween::Tween;
 
 mod screen;
 
@@ -911,10 +912,17 @@ impl<'a> Compiler<'a> {
         let mut props = Props::new(node);
         let on = props.take("on");
         let on_change = props.take("on-change");
+        let on_event = props.take("on-event");
+        let when = props.take("when");
         let off_when_false = props.take("off-when-false");
         props.finish(&mut self.errors);
-        let trigger = match (on, on_change) {
-            (Some(prop), None) => {
+        if let Some(when) = when
+            && on_event.is_none()
+        {
+            self.error(when.loc, "when only goes with on-event");
+        }
+        let trigger = match (on, on_change, on_event) {
+            (Some(prop), None, None) => {
                 let off_when_false = off_when_false
                     .and_then(|prop| self.flag(prop))
                     .unwrap_or(false);
@@ -926,22 +934,64 @@ impl<'a> Compiler<'a> {
                     off_when_false,
                 }
             }
-            (None, Some(prop)) => {
+            (None, Some(prop), None) => {
                 if let Some(prop) = off_when_false {
-                    self.error(prop.loc, "off-when-false only goes with on");
+                    self.error(prop.loc, "off-when-false does not go with on-change");
                 }
                 let Some(value) = self.expr(prop, Want::Number) else {
                     return;
                 };
                 CustomTrigger::Change { value }
             }
+            (None, None, Some(prop)) => {
+                let Some(trigger) = self.event_trigger(id, prop, when, off_when_false) else {
+                    return;
+                };
+                trigger
+            }
             _ => {
-                self.error(node.loc, "timer needs exactly one of on, on-change");
+                self.error(
+                    node.loc,
+                    "timer needs exactly one of on, on-change, on-event",
+                );
                 return;
             }
         };
         self.skin.custom_timers.push(CustomTimer { id, trigger });
         self.skin.custom_timers.sort_by_key(|timer| timer.id);
+    }
+
+    fn event_trigger(
+        &mut self,
+        id: TimerId,
+        event: &Prop,
+        when: Option<&Prop>,
+        off_when_false: Option<&Prop>,
+    ) -> Option<CustomTrigger> {
+        if let (None, Some(prop)) = (when, off_when_false) {
+            self.error(prop.loc, "off-when-false needs when");
+        }
+        let off_when_false = off_when_false
+            .and_then(|prop| self.flag(prop))
+            .unwrap_or(false);
+        let condition = match when {
+            Some(prop) => Some(self.expr(prop, Want::Bool)?),
+            None => None,
+        };
+        let timer = self.timer_prop(Some(event));
+        // 렌더러는 사용자 타이머를 선언 순서대로 한 번씩 갱신한다. 뒤에 선언한 타이머의 사건은 볼 수 없다.
+        if timer >= id {
+            self.error(
+                event.loc,
+                "on-event needs a game timer or a custom timer declared earlier",
+            );
+            return None;
+        }
+        Some(CustomTrigger::Event {
+            timer,
+            condition,
+            off_when_false,
+        })
     }
 
     /// 식을 컴파일해 `code`에 넣는다. 숫자·bool 값도 상수 식으로 받는다.
@@ -1400,7 +1450,7 @@ impl<'a> Compiler<'a> {
         let mut used = Vec::new();
         for child in &node.children {
             let kind = child.name.as_str();
-            if !matches!(kind, "track" | "spring" | "follow") {
+            if !matches!(kind, "track" | "spring" | "follow" | "tween") {
                 continue;
             }
             let Some(channel) = arg_str(child, 0).and_then(channel_by_name) else {
@@ -1504,56 +1554,13 @@ impl<'a> Compiler<'a> {
         let mut props = Props::new(node);
         let target = props.take("target");
         let initial = props.take("initial").and_then(|prop| self.num(prop));
-        let kind = if node.name == "spring" {
-            let duration_ms = props.take("duration-ms").and_then(|prop| self.num(prop));
-            let bounce = props.take("bounce").and_then(|prop| self.num(prop));
-            if let Some(bounce) = bounce
-                && !(0.0..1.0).contains(&bounce)
-            {
-                self.error(node.loc, "bounce must be within 0..1 (exclusive)");
-            }
-            let duration_sec = duration_ms.unwrap_or(500.0) / 1000.0;
-            if duration_sec <= 0.0 {
-                self.error(node.loc, "duration-ms must be positive");
-            }
-            let start = self.skin.impulses.len();
-            for child in &node.children {
-                let mut child_props = Props::new(child);
-                let timer = child_props.take("on");
-                let velocity = child_props.take("velocity").and_then(|prop| self.num(prop));
-                child_props.finish(&mut self.errors);
-                let Some(timer_prop) = timer else {
-                    self.error(child.loc, format!("{} needs on", child.name));
-                    continue;
-                };
-                let timer = self.timer_prop(Some(timer_prop));
-                match (child.name.as_str(), velocity) {
-                    ("kick", Some(velocity)) => {
-                        self.skin.impulses.push(Impulse::Kick { timer, velocity });
-                    }
-                    ("snap", None) => self.skin.impulses.push(Impulse::Snap { timer }),
-                    ("kick", None) => self.error(child.loc, "kick needs velocity"),
-                    _ => self.error(child.loc, "spring children must be kick or snap"),
-                }
-            }
-            PhysicsKind::Spring {
-                spring: Spring::new(duration_sec, bounce.unwrap_or(0.0)),
-                impulses: span(start, self.skin.impulses.len()),
-            }
-        } else {
-            if !node.children.is_empty() {
-                self.error(node.loc, "follow takes no children");
-            }
-            let half_life_ms = props.take("half-life-ms").and_then(|prop| self.num(prop));
-            match half_life_ms {
-                Some(ms) if ms > 0.0 => PhysicsKind::Follow {
-                    half_life_sec: ms / 1000.0,
-                },
-                _ => {
-                    self.error(node.loc, "follow needs a positive half-life-ms");
-                    return;
-                }
-            }
+        let kind = match node.name.as_str() {
+            "spring" => Some(self.spring_kind(node, &mut props)),
+            "follow" => self.follow_kind(node, &mut props),
+            _ => self.tween_kind(node, &mut props),
+        };
+        let Some(kind) = kind else {
+            return;
         };
         props.finish(&mut self.errors);
         let Some(target_prop) = target else {
@@ -1578,6 +1585,72 @@ impl<'a> Compiler<'a> {
         });
     }
 
+    fn spring_kind(&mut self, node: &Node, props: &mut Props<'_>) -> PhysicsKind {
+        let duration_ms = props.take("duration-ms").and_then(|prop| self.num(prop));
+        let bounce = props.take("bounce").and_then(|prop| self.num(prop));
+        if let Some(bounce) = bounce
+            && !(0.0..1.0).contains(&bounce)
+        {
+            self.error(node.loc, "bounce must be within 0..1 (exclusive)");
+        }
+        let duration_sec = duration_ms.unwrap_or(500.0) / 1000.0;
+        if duration_sec <= 0.0 {
+            self.error(node.loc, "duration-ms must be positive");
+        }
+        let start = self.skin.impulses.len();
+        for child in &node.children {
+            let mut child_props = Props::new(child);
+            let timer = child_props.take("on");
+            let velocity = child_props.take("velocity").and_then(|prop| self.num(prop));
+            child_props.finish(&mut self.errors);
+            let Some(timer_prop) = timer else {
+                self.error(child.loc, format!("{} needs on", child.name));
+                continue;
+            };
+            let timer = self.timer_prop(Some(timer_prop));
+            match (child.name.as_str(), velocity) {
+                ("kick", Some(velocity)) => {
+                    self.skin.impulses.push(Impulse::Kick { timer, velocity });
+                }
+                ("snap", None) => self.skin.impulses.push(Impulse::Snap { timer }),
+                ("kick", None) => self.error(child.loc, "kick needs velocity"),
+                _ => self.error(child.loc, "spring children must be kick or snap"),
+            }
+        }
+        PhysicsKind::Spring {
+            spring: Spring::new(duration_sec, bounce.unwrap_or(0.0)),
+            impulses: span(start, self.skin.impulses.len()),
+        }
+    }
+
+    fn follow_kind(&mut self, node: &Node, props: &mut Props<'_>) -> Option<PhysicsKind> {
+        self.reject_children(node);
+        let half_life_sec = self.positive_sec(node, props, "half-life-ms")?;
+        Some(PhysicsKind::Follow { half_life_sec })
+    }
+
+    fn tween_kind(&mut self, node: &Node, props: &mut Props<'_>) -> Option<PhysicsKind> {
+        self.reject_children(node);
+        let ease = self.ease_prop(props.take("ease"), Ease::Linear);
+        let duration_sec = self.positive_sec(node, props, "duration-ms")?;
+        Some(PhysicsKind::Tween(Tween { duration_sec, ease }))
+    }
+
+    fn reject_children(&mut self, node: &Node) {
+        if !node.children.is_empty() {
+            self.error(node.loc, format!("{} takes no children", node.name));
+        }
+    }
+
+    fn positive_sec(&mut self, node: &Node, props: &mut Props<'_>, name: &str) -> Option<f32> {
+        let ms = props.take(name).and_then(|prop| self.num(prop));
+        if ms.is_none_or(|ms| ms <= 0.0) {
+            self.error(node.loc, format!("{} needs a positive {name}", node.name));
+            return None;
+        }
+        ms.map(|ms| ms / 1000.0)
+    }
+
     fn single_source(&mut self, node: &Node) -> Option<Source> {
         let mut sources = node.children.iter().filter(|child| child.name == "src");
         let Some(first) = sources.next() else {
@@ -1592,8 +1665,10 @@ impl<'a> Compiler<'a> {
 
     fn check_children(&mut self, node: &Node, allowed: &[&str]) {
         for child in &node.children {
-            if !matches!(child.name.as_str(), "key" | "track" | "spring" | "follow")
-                && !allowed.contains(&child.name.as_str())
+            if !matches!(
+                child.name.as_str(),
+                "key" | "track" | "spring" | "follow" | "tween"
+            ) && !allowed.contains(&child.name.as_str())
             {
                 self.error(
                     child.loc,

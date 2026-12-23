@@ -7,9 +7,10 @@ use crate::ease::Ease;
 use crate::expr::{self, Op};
 use crate::names::{PropId, TimerId};
 use crate::spring::Spring;
+use crate::tween::Tween;
 
 /// 컴파일된 스킨 형식 버전. 모델이나 이름표(`names`)를 바꾸면 올린다.
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 
 /// 배열 안의 범위.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -257,6 +258,7 @@ pub enum PhysicsKind {
     Follow {
         half_life_sec: f32,
     },
+    Tween(Tween),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -283,6 +285,14 @@ pub enum CustomTrigger {
     },
     Change {
         value: ExprRef,
+    },
+    /// `timer`가 켜지거나 다시 켜질 때 `condition`이 참이면 켠다.
+    Event {
+        /// 게임 타이머이거나 이 타이머보다 먼저 선언한 사용자 타이머다.
+        timer: TimerId,
+        condition: Option<ExprRef>,
+        /// 사건이 났는데 `condition`이 거짓이면 끈다.
+        off_when_false: bool,
     },
 }
 
@@ -841,6 +851,7 @@ impl CompiledSkin {
                 && match physics.kind {
                     PhysicsKind::Spring { impulses, .. } => impulses.fits(&self.impulses),
                     PhysicsKind::Follow { .. } => true,
+                    PhysicsKind::Tween(tween) => tween.duration_sec > 0.0,
                 }
         });
         let impulses_ok = self.impulses.iter().all(|impulse| match *impulse {
@@ -851,6 +862,9 @@ impl CompiledSkin {
                 && match custom.trigger {
                     CustomTrigger::Rising { condition, .. } => expr_ok(condition),
                     CustomTrigger::Change { value } => expr_ok(value),
+                    CustomTrigger::Event {
+                        timer, condition, ..
+                    } => timer < custom.id && condition.is_none_or(expr_ok),
                 }
         });
         parts_ok

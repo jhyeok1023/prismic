@@ -14,7 +14,7 @@ pub use bga::{BgaSource, BgaState, BgaTexture};
 pub use layout::{DrawBatch, NoteLayout, NoteProgress, SpriteBlend, SpriteInstance, SpriteList};
 pub use native::{
     LegacyPlaySource, NativeBar, NativeBarList, NativePlayFrame, NativeRenderer, NativeSource,
-    OffsetValue,
+    OffsetValue, RunningTimer,
 };
 pub use result_graph::{
     BpmGraph, GaugeHistory, NOTE_CHART_CATEGORY_COUNT, NoteColumn, TIMING_WINDOW_COUNT,

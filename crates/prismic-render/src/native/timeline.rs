@@ -1,28 +1,29 @@
-//! 프레임 사이 상태: 타이머 스냅샷, 사용자 타이머, 물리(spring·follow). 배열 크기는 스킨을 읽을 때 정하고 이후 늘지 않는다.
+//! 프레임 사이 상태: 타이머 스냅샷, 사용자 타이머, 물리와 전환(spring·follow·tween). 배열 크기는 스킨을 읽을 때 정하고 이후 늘지 않는다.
 
 use prismic_pskin::expr::{self, Slot, Values};
 use prismic_pskin::model::{CompiledSkin, CustomTrigger, Impulse, PhysicsKind};
 use prismic_pskin::names::{GAME_TIMER_COUNT, PropId, TimerId};
 use prismic_pskin::spring;
+use prismic_pskin::tween::TweenRun;
 
-use super::NativeSource;
+use super::{NS_PER_MS, NativeSource, RunningTimer};
 
 const NS_PER_SEC: f64 = 1e9;
-const NS_PER_MS: f64 = 1e6;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct PhysicsState {
     pub(super) value: f32,
     pub(super) velocity: f32,
+    tween: TweenRun,
     /// 목표를 처음 알게 되어 시작값을 정했는지.
     started: bool,
 }
 
 #[derive(Debug)]
 pub(super) struct Timeline {
-    /// 지금 프레임의 타이머별 경과 시간(ms). 꺼져 있으면 `None`. 게임 타이머 뒤에 사용자 타이머가 온다.
-    pub(super) timers: Vec<Option<f32>>,
-    prev_timers: Vec<Option<f32>>,
+    /// 지금 프레임의 타이머. 꺼져 있으면 `None`. 게임 타이머 뒤에 사용자 타이머가 온다.
+    pub(super) timers: Vec<Option<RunningTimer>>,
+    prev_timers: Vec<Option<RunningTimer>>,
     custom_start_ns: Vec<Option<i64>>,
     custom_condition: Vec<bool>,
     custom_value: Vec<Slot>,
@@ -35,7 +36,7 @@ pub(super) struct Timeline {
 /// 식이 읽는 값. 게임 값은 앱에서, 타이머는 이 프레임의 스냅샷에서 읽는다(사용자 타이머도 식에서 보이게).
 pub(super) struct FrameValues<'a> {
     pub(super) source: &'a dyn NativeSource,
-    pub(super) timers: &'a [Option<f32>],
+    pub(super) timers: &'a [Option<RunningTimer>],
 }
 
 impl Values for FrameValues<'_> {
@@ -81,20 +82,21 @@ impl Timeline {
         self.last_now_ns.unwrap_or(0)
     }
 
-    pub(super) fn elapsed_ms(&self, id: TimerId) -> Option<f32> {
+    fn timer(&self, id: TimerId) -> Option<RunningTimer> {
         self.timers.get(usize::from(id.0)).copied().flatten()
+    }
+
+    pub(super) fn elapsed_ms(&self, id: TimerId) -> Option<f32> {
+        self.timer(id).map(|timer| timer.elapsed_ms)
     }
 
     /// 켜지거나 다시 켜진 프레임이면 참. 이미 켜진 채 장면이 시작된 타이머는 사건으로 치지 않는다.
     fn fired(&self, id: TimerId, first_frame: bool) -> bool {
-        let index = usize::from(id.0);
-        let now = self.timers.get(index).copied().flatten();
-        let before = self.prev_timers.get(index).copied().flatten();
-        match (now, before) {
-            (Some(_), None) => !first_frame,
-            (Some(now), Some(before)) => now < before,
-            (None, _) => false,
-        }
+        let before = self.prev_timers.get(usize::from(id.0)).copied().flatten();
+        !first_frame
+            && self
+                .timer(id)
+                .is_some_and(|now| before.is_none_or(|before| before.run_id != now.run_id))
     }
 
     pub(super) fn advance(&mut self, skin: &CompiledSkin, now_ns: i64, source: &dyn NativeSource) {
@@ -112,7 +114,9 @@ impl Timeline {
             .take(usize::from(GAME_TIMER_COUNT))
             .enumerate()
         {
-            *slot = source.timer_elapsed_ms(TimerId(index as u16));
+            *slot = source
+                .timer(TimerId(index as u16))
+                .filter(|timer| timer.elapsed_ms >= 0.0);
         }
         self.advance_custom_timers(skin, now_ns, first_frame, source);
         self.advance_physics(skin, first_frame, dt_sec, source);
@@ -159,10 +163,27 @@ impl Timeline {
                     }
                     self.custom_value[index] = current;
                 }
+                CustomTrigger::Event {
+                    timer,
+                    condition,
+                    off_when_false,
+                } => {
+                    if self.fired(timer, first_frame) {
+                        let holds = condition
+                            .is_none_or(|condition| self.eval(skin, source, condition).is_true());
+                        if holds {
+                            let since_event_ms = self.elapsed_ms(timer).unwrap_or(0.0);
+                            self.custom_start_ns[index] =
+                                Some(now_ns - (f64::from(since_event_ms) * NS_PER_MS) as i64);
+                        } else if off_when_false {
+                            self.custom_start_ns[index] = None;
+                        }
+                    }
+                }
             }
             if let Some(slot) = self.timers.get_mut(usize::from(custom.id.0)) {
                 *slot = self.custom_start_ns[index]
-                    .map(|start| ((now_ns - start) as f64 / NS_PER_MS) as f32);
+                    .map(|start_ns| RunningTimer::since(start_ns, now_ns));
             }
         }
     }
@@ -180,9 +201,11 @@ impl Timeline {
             };
             let slot = usize::from(physics.slot);
             if !self.physics[slot].started {
+                let value = physics.initial.unwrap_or(target);
                 self.physics[slot] = PhysicsState {
-                    value: physics.initial.unwrap_or(target),
+                    value,
                     velocity: 0.0,
+                    tween: TweenRun::new(value, target),
                     started: true,
                 };
             }
@@ -205,6 +228,10 @@ impl Timeline {
                 }
                 PhysicsKind::Follow { half_life_sec } => {
                     spring::follow(&mut self.physics[slot].value, target, half_life_sec, dt_sec);
+                }
+                PhysicsKind::Tween(tween) => {
+                    let state = &mut self.physics[slot];
+                    tween.step(&mut state.tween, &mut state.value, target, dt_sec);
                 }
             }
         }

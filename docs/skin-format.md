@@ -1,9 +1,10 @@
 # prismic 스킨 형식(`.pskin`)
 
-prismic 자체 스킨 형식의 명세다. 결정의 배경은 docs/adr/0040-native-skin-format.md에 있다.
+prismic 자체 스킨 형식의 명세다. 결정의 배경은 docs/adr/0040-native-skin-format.md와 docs/adr/0041-native-skin-groups-shapes-and-events.md에 있다.
 
 - 형식 버전: 1(초안). 버전 1을 구현하는 동안에는 호환을 약속하지 않고 바뀔 수 있다.
 - 표시: 각 항목 끝에 붙은 **(나중)**은 문법만 정해 두고 2~3단계(기존 기능과 같게 만들기)가 끝난 뒤 구현한다. 나머지는 기존 LR2·Lua 경로가 그리는 것과 같게 만드는 데 필요하다.
+- **(구현 전)**은 ADR 0041에서 정했고 아직 컴파일러가 받지 않는 문법이다. 구현하면 표시를 지운다.
 
 ## 1. 파일
 
@@ -86,6 +87,7 @@ font "sys" system=#true size=24         // 시스템 글꼴
 
 - 비트맵 글꼴에 없는 글자는 시스템 글꼴로 그린다.
 - 가변 글꼴은 `wght` 400으로 맞춘다(기존 `prismic-text`와 같다).
+- 글리프는 스킨 크기 × 화면 배율로 만든다. 그래서 스킨 해상도보다 큰 화면에서도 흐려지지 않는다. 높이가 애니메이션으로 바뀌면 가장 큰 높이로 한 번 만들고 줄여 그린다 **(구현 전)**.
 
 ### 3.4 동영상
 
@@ -270,8 +272,9 @@ sprite timer="judge" ease="out-quad" after-end="hide" pivot="center" blend="add"
 | `scale-x`·`scale-y` | 1.0 | `pivot` 기준 축별 확대. `scale`과 곱한다 |
 | `move-x`·`move-y` | 0 | 평행 이동(px, `y`는 아래가 양수) |
 | `rotate` | 0 | `pivot` 기준 회전(도). `angle`에 더한다 |
+| `shear-x`·`shear-y` **(구현 전)** | 0 | `pivot` 기준 기울이기. `shear-x=0.2`면 아래로 1px 갈 때마다 왼쪽으로 0.2px 민다 |
 
-- 부품 속성으로 고정값을 주거나, 7.6절 트랙과 7.7절 물리로 움직인다.
+- 부품 속성으로 고정값을 주거나, 7.6절 트랙과 7.7절 물리·전환으로 움직인다.
 - 계산 순서는 7.8절이다.
 
 ### 7.6 속성 트랙
@@ -307,9 +310,9 @@ track "color" input="gauge.value" {
 }
 ```
 
-### 7.7 물리
+### 7.7 물리와 전환
 
-물리 애니메이션은 목표값을 따라가는 상태를 프레임 사이에 들고 있다. 목표가 바뀌거나 충격을 받으면 스프링처럼 움직인다.
+`spring`·`follow`·`tween`은 목표값을 따라가는 상태를 프레임 사이에 들고 있다. 목표가 바뀌면 지금 값에서 이어서 움직인다.
 
 ```kdl
 sprite x=1500 y=40 w=120 h=32 {
@@ -319,6 +322,7 @@ sprite x=1500 y=40 w=120 h=32 {
     }
     spring "y" target="lanecover.on ? 60 : 40" duration-ms=300 bounce=0
     follow "move-x" target="rate.progress * 400" half-life-ms=80
+    tween "alpha" target="lanecover.on ? 1 : 0" duration-ms=200 ease="out-quint"
 }
 ```
 
@@ -340,10 +344,16 @@ sprite x=1500 y=40 w=120 h=32 {
 
 **`follow`**: 넘치지 않는 지수 감쇠 따라가기. `half-life-ms`마다 목표까지 남은 거리가 절반이 된다. 게이지·점수 막대를 부드럽게 움직이는 데 쓴다.
 
-물리 규칙:
+**`tween`**: 목표가 바뀔 때마다 지금 값에서 새 목표까지 `duration-ms`(필수) 동안 `ease`(기본 `linear`)로 움직인다. osu-framework의 `FadeTo`·`MoveTo`와 같은 연출이다. 켜고 끄는 상태에 쓴다.
 
-- 대상 속성은 7.6절과 같다. 같은 속성에 `track`과 물리를 함께 둘 수 없다.
-- 프레임 사이 시간 `dt`로 닫힌 해(해석해)를 써서 한 번에 갱신한다. 그래서 프레임레이트가 달라도 같은 궤적을 따르고, `dt`가 커도 발산하지 않는다. 한 프레임의 `dt`는 100ms에서 자른다(창 이동 등으로 멈췄다 돌아올 때 튀지 않게).
+- 움직이는 도중에 목표가 또 바뀌면 그때 값에서 새로 출발하고 시간도 처음부터 센다. 속도는 이어지지 않는다(이어지게 하려면 `spring`).
+- 목표가 매 프레임 바뀌는 값(진행률 등)에는 `follow`를 쓴다. `tween`은 바뀔 때마다 다시 출발해서 도착하지 못한다.
+- `initial`을 주면 장면이 시작될 때 그 값에서 목표로 움직인다. `spring`·`follow`도 `initial`을 받는다.
+
+공통 규칙:
+
+- 대상 속성은 7.6절과 같다. `color`에는 쓸 수 없다. 같은 속성에 `track`과 물리·전환을 함께 둘 수 없다.
+- `spring`·`follow`는 프레임 사이 시간 `dt`로 닫힌 해(해석해)를 써서 한 번에 갱신한다. 그래서 프레임레이트가 달라도 같은 궤적을 따르고, `dt`가 커도 발산하지 않는다. 한 프레임의 `dt`는 100ms에서 자른다(창 이동 등으로 멈췄다 돌아올 때 튀지 않게).
 - 상태(값, 속도)는 컴파일 때 정한 크기의 배열에 둔다. 플레이 중 할당이 없다.
 - 상태는 장면이 시작될 때 처음으로 돌아간다. 같은 장면에서 시간을 되돌리는 일은 없다.
 
@@ -353,9 +363,30 @@ sprite x=1500 y=40 w=120 h=32 {
 
 1. `show-when`이 거짓이면 그리지 않는다.
 2. `key`로 사각형·색·알파·각도를 정한다(타이머가 꺼졌거나 첫 `key` 전이면 그리지 않는다). `key`가 없으면 부품 속성 값이다.
-3. `track`과 물리가 덮어쓰는 속성을 바꾼다.
+3. `track`과 물리·전환이 덮어쓰는 속성을 바꾼다.
 4. 오프셋을 더한다(7.4절).
-5. 변형을 적용한다. `pivot` 기준으로 `scale`, `rotate`를 적용한 뒤 `move-x`·`move-y`만큼 옮긴다.
+5. 변형을 적용한다. `pivot` 기준으로 `scale`, `shear`, `rotate`를 적용한 뒤 `move-x`·`move-y`만큼 옮긴다.
+6. 그룹 안이면 그룹의 변형·색·알파를 적용한다(7.9절).
+
+### 7.9 그룹 **(구현 전)**
+
+여러 부품을 한꺼번에 움직이고, 흐리게 하고, 자른다.
+
+```kdl
+group x=600 y=200 w=720 h=400 timer="ready" {
+    clip radius=16
+    tween "alpha" target="lanecover.changing ? 0.3 : 1" duration-ms=200 ease="out-quint"
+    rect x=0 y=0 w=720 h=400 fill="#101018"
+    text value="chart.title" font="sys" x=24 y=24 w=672 h=32
+}
+```
+
+- 7.2~7.7절 속성과 자식을 쓸 수 있다. `src`·`blend`·`fit`은 없다.
+- 자식 좌표는 그룹 사각형의 왼쪽 위 기준이다. 그룹의 `w`·`h`는 `pivot`과 `clip`에만 쓰고 자식 크기를 바꾸지 않는다. 자식까지 키우려면 `scale`을 쓴다.
+- 그룹이 그려지지 않으면(`show-when` 거짓, 타이머 꺼짐, `hide`로 끝남) 자식도 그리지 않는다. 자식의 물리와 사용자 타이머는 계속 진행한다.
+- 그룹의 색과 알파는 자식마다 곱한다. 겹친 자식은 서로 비쳐 보인다.
+- `clip`은 그룹 사각형 밖을 자른다. `radius`(기본 0)는 모서리 반지름(px)이다. 그룹의 변형을 따라 돌고 기운다. 겹친 `clip`은 모두 적용하고 깊이는 4까지다.
+- 그룹 안에 그룹과 모든 부품을 둘 수 있다. 깊이는 16까지다.
 
 ## 8. 식
 
@@ -528,11 +559,15 @@ DJ LEVEL 열거형 `aaa`·`aa`·`a`·`b`·`c`·`d`·`e`·`f`: `score.rank`(지�
 timer "my.full-gauge" on="gauge.full"          // 거짓→참이 될 때 켜진다
 timer "my.ex-up" on-change="score.ex"          // 값이 바뀔 때마다 다시 켜진다
 timer "my.danger" on="gauge.value < 30" off-when-false=#true
+timer "my.pgreat" on-event="judge" when="judge.last == pgreat"   // PGREAT마다 다시 켜진다
 ```
 
 - `on`: bool 식이 거짓에서 참으로 바뀌는 프레임에 켠다(이미 켜져 있으면 다시 켠다). `off-when-false`면 거짓이 될 때 끈다.
 - `on-change`: 수 식의 값이 바뀌는 프레임에 다시 켠다.
-- 켜진 시각은 그 변화를 알아챈 프레임의 화면 시각이다. 매 프레임 평가하고 상태는 고정 배열에 둔다.
+- `on-event`: 그 타이머가 켜지거나 다시 켜질 때마다 켠다. `when`(bool 식)을 주면 참일 때만 켠다. `off-when-false`면 사건이 났는데 `when`이 거짓일 때 끈다. 게임 타이머나 먼저 선언한 사용자 타이머만 쓸 수 있다.
+  - 판정 종류처럼 같은 값이 이어지는 것은 `on`으로 잡을 수 없다. `on="judge.last == pgreat"`는 PGREAT이 이어지면 첫 번째에만 켜진다.
+  - 한 프레임에 여러 번 켜진 타이머는 마지막 하나만 본다. 장면이 시작될 때 이미 켜져 있던 타이머는 사건이 아니다.
+- 켜진 시각은 `on`·`on-change`는 그 변화를 알아챈 프레임의 화면 시각이고, `on-event`는 원래 타이머가 켜진 시각이다. 매 프레임 평가하고 상태는 고정 배열에 둔다.
 - beatoraja Lua의 `timer_util.timer_observe_boolean`은 가져오기가 `on`으로 바꾼다.
 
 ## 10. 부품
@@ -540,6 +575,16 @@ timer "my.danger" on="gauge.value < 30" off-when-false=#true
 ### 10.1 모든 화면
 
 **`sprite`**: 그림 하나. 7절 규칙 그대로다.
+
+**`rect`** **(구현 전)**: 그림 없이 그리는 사각형.
+
+```kdl
+rect x=780 y=40 w=440 h=330 fill="#101018" fill-to="#202040" fill-angle=90 radius=12 \
+     border-width=2 border-color="#ffffff40" shadow-size=16 shadow-color="#00000080" shadow-y=4
+```
+
+- `fill`(기본 흰색)에서 `fill-to`까지 선형 그라데이션이다. `fill-to`가 없으면 단색이다. `fill-angle`은 진행 방향(도, 0 = 오른쪽, 90 = 아래)이다. 부품의 `color`·`alpha`를 전체에 곱한다.
+- `radius`는 짧은 변의 절반까지다. 테두리는 사각형 안쪽에 그린다. `shadow-size`는 흐려지는 폭(px)이고 `shadow-x`·`shadow-y`만큼 옮긴다.
 
 **`number`**: 정수 값을 숫자 그림으로 그린다.
 

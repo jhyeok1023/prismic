@@ -3,6 +3,7 @@ use prismic_skin::{
     OFFSET_LIFT, OFFSET_SCRATCHANGLE_1P, OffsetTable, PlaySkin, ops,
 };
 
+use crate::native::RunningTimer;
 use crate::scroll::LaneCover;
 use crate::skin_draw::DstOffset;
 
@@ -151,7 +152,7 @@ pub struct SkinState {
     /// 마디선 위치(beat, 오름차순).
     bar_line_beats: Vec<f64>,
     next_bar_line: usize,
-    rhythm_elapsed_ms: Option<i64>,
+    rhythm_elapsed_ms: Option<f64>,
     bomb_worst_kind: usize,
     /// `#CUSTOMOFFSET` 사용자 값.
     offsets: OffsetTable,
@@ -328,7 +329,7 @@ impl SkinState {
                 .and_then(|index| self.bar_line_beats.get(index))
                 .copied()
                 .unwrap_or(0.0);
-            ((current_beat - section_beat).max(0.0) * RHYTHM_MS_PER_BEAT) as i64
+            (current_beat - section_beat).max(0.0) * RHYTHM_MS_PER_BEAT
         });
     }
 
@@ -412,12 +413,31 @@ impl SkinState {
             return Some(self.scene_ms(now_ns));
         }
         if timer == TIMER_RHYTHM {
-            return self.rhythm_elapsed_ms;
+            return self.rhythm_elapsed_ms.map(|elapsed_ms| elapsed_ms as i64);
         }
-        let started_ns = usize::try_from(timer)
+        Some((now_ns - self.timer_start_ns(timer)?).div_euclid(NANOS_PER_MILLI))
+    }
+
+    fn timer_start_ns(&self, timer: i32) -> Option<i64> {
+        usize::try_from(timer)
             .ok()
-            .and_then(|index| self.timers_ns.get(index).copied().flatten())?;
-        Some((now_ns - started_ns).div_euclid(NANOS_PER_MILLI))
+            .and_then(|index| self.timers_ns.get(index).copied().flatten())
+    }
+
+    /// `play_timer_ms`와 같은 타이머를 ms로 자르지 않고 준다(자체 형식 렌더러용).
+    pub(crate) fn running_timer(&self, timer: i32, now_ns: i64) -> Option<RunningTimer> {
+        if timer <= 0 {
+            return Some(RunningTimer::since(self.scene_start_ns, now_ns));
+        }
+        if timer == TIMER_RHYTHM {
+            // 시각이 아니라 beat로 재고 마디마다 0으로 돌아간다.
+            return self.rhythm_elapsed_ms.map(|elapsed_ms| RunningTimer {
+                elapsed_ms: elapsed_ms as f32,
+                run_id: self.next_bar_line as i64,
+            });
+        }
+        self.timer_start_ns(timer)
+            .map(|start_ns| RunningTimer::since(start_ns, now_ns))
     }
 
     /// 플레이 중 op(`prismic_skin::ops`). 음수는 부정이다. 모르는 op는 거짓이다.

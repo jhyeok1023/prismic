@@ -7,7 +7,9 @@ use prismic_pskin::model::NoteChartKind;
 use prismic_pskin::names::{PropId, TimerId, prop, timer};
 use prismic_pskin::{Settings, load};
 
-use super::{NativeBar, NativeBarList, NativePlayFrame, NativeRenderer, NativeSource};
+use super::{
+    NativeBar, NativeBarList, NativePlayFrame, NativeRenderer, NativeSource, RunningTimer,
+};
 use crate::layout::{NoteProgress, SpriteBlend, SpriteInstance, SpriteList};
 use crate::result_graph::{
     BpmGraph, GaugeHistory, NOTE_CHART_CATEGORY_COUNT, NoteColumn, TimingHistory,
@@ -52,9 +54,18 @@ fn renderer(pskin: &str) -> NativeRenderer {
     NativeRenderer::new(compiled.skin, &[Some(IMAGE_SIZE)])
 }
 
+/// 한 번 켜진 뒤 다시 켜지지 않는 타이머.
+fn running(elapsed_ms: f32) -> RunningTimer {
+    RunningTimer {
+        elapsed_ms,
+        run_id: 0,
+    }
+}
+
 #[derive(Default)]
 struct Source {
     judge_elapsed_ms: Option<f32>,
+    judge_run_id: i64,
     combo: i32,
     judge_last: Option<u8>,
     gauge: f32,
@@ -71,15 +82,18 @@ impl Values for Source {
     }
 
     fn timer_on(&self, id: TimerId) -> bool {
-        self.timer_elapsed_ms(id).is_some()
+        self.timer(id).is_some()
     }
 }
 
 impl NativeSource for Source {
-    fn timer_elapsed_ms(&self, id: TimerId) -> Option<f32> {
+    fn timer(&self, id: TimerId) -> Option<RunningTimer> {
         match id {
-            timer::JUDGE => self.judge_elapsed_ms,
-            timer::SCENE => Some(0.0),
+            timer::JUDGE => self.judge_elapsed_ms.map(|elapsed_ms| RunningTimer {
+                elapsed_ms,
+                run_id: self.judge_run_id,
+            }),
+            timer::SCENE => Some(running(0.0)),
             _ => None,
         }
     }
@@ -326,6 +340,147 @@ fn custom_timers_start_on_change_and_reset_with_the_scene() {
     let frame = draw(&mut renderer, 300, &source);
     assert_eq!(frame.len(), 1);
     assert_close(frame[0].dst_px[0], 0.0, 1e-3);
+}
+
+const KICK_SKIN: &str = r##"
+pskin version=1 screen="play" width=1920 height=1080
+image "frame" path="img/frame.png"
+draw {
+    sprite x=0 y=0 w=10 h=10 {
+        src image="frame"
+        spring "move-x" target=0 duration-ms=400 bounce=0.5 {
+            kick on="judge" velocity=1000
+        }
+    }
+}
+"##;
+
+/// `judge_ms`마다 판정이 난 장면을 `frame_ms`마다 그리고 마지막 프레임의 `move-x`를 돌려준다.
+fn kicked_x(judge_ms: &[i64], frame_ms: &[i64]) -> f32 {
+    let mut renderer = renderer(KICK_SKIN);
+    let mut x = 0.0;
+    for &now_ms in frame_ms {
+        let last_judge_ms = judge_ms.iter().rev().find(|&&at_ms| at_ms <= now_ms);
+        let source = Source {
+            judge_elapsed_ms: last_judge_ms.map(|&at_ms| (now_ms - at_ms) as f32),
+            judge_run_id: last_judge_ms.copied().unwrap_or_default(),
+            ..Source::default()
+        };
+        x = draw(&mut renderer, now_ms, &source)[0].dst_px[0];
+    }
+    x
+}
+
+#[test]
+fn kick_fires_even_when_the_timer_restarts_with_a_longer_elapsed_time() {
+    let frames = [0, 10, 26];
+    let once = kicked_x(&[5], &frames);
+    // 10ms 프레임에서는 5ms, 26ms 프레임에서는 14ms가 지나 있어 경과 시간이 줄지 않는다.
+    let twice = kicked_x(&[5, 12], &frames);
+    assert!(twice > once + 5.0, "{once} {twice}");
+}
+
+const EVENT_TIMER_SKIN: &str = r##"
+pskin version=1 screen="play" width=1920 height=1080
+image "frame" path="img/frame.png"
+timer "my.pgreat" on-event="judge" when="judge.last == pgreat"
+timer "my.pgreat-only" on-event="judge" when="judge.last == pgreat" off-when-false=#true
+timer "my.chained" on-event="my.pgreat"
+draw {
+    sprite timer="my.pgreat" {
+        src image="frame"
+        key at-ms=0 x=0 y=0 w=10 h=10
+        key at-ms=1000 x=1000
+    }
+    sprite show-when="timer.on(\"my.pgreat-only\")" x=0 y=1 w=10 h=10 { src image="frame" }
+    sprite timer="my.chained" {
+        src image="frame"
+        key at-ms=0 x=0 y=2 w=10 h=10
+        key at-ms=1000 x=1000
+    }
+}
+"##;
+
+#[test]
+fn event_timers_restart_on_every_matching_judgment() {
+    const PGREAT: Option<u8> = Some(0);
+    const GREAT: Option<u8> = Some(1);
+    let mut renderer = renderer(EVENT_TIMER_SKIN);
+    let mut draw_at = |now_ms: i64, judged_ms: i64, judge_last| {
+        let source = Source {
+            judge_elapsed_ms: Some((now_ms - judged_ms) as f32),
+            judge_run_id: judged_ms,
+            judge_last,
+            ..Source::default()
+        };
+        draw(&mut renderer, now_ms, &source)
+    };
+
+    assert!(
+        draw_at(0, -100, PGREAT).is_empty(),
+        "a timer already on at scene start is not an event"
+    );
+    for judged_ms in [94, 194, 294] {
+        // 판정을 6ms 늦게 본 프레임에서도 판정 시각부터 센다.
+        let sprites = draw_at(judged_ms + 6, judged_ms, PGREAT);
+        assert_eq!(sprites.len(), 3);
+        assert_close(sprites[0].dst_px[0], 6.0, 1e-3);
+        assert_close(sprites[2].dst_px[0], 6.0, 1e-3);
+    }
+    let sprites = draw_at(400, 394, GREAT);
+    assert_eq!(sprites.len(), 2, "off-when-false turns the timer off");
+    assert_close(sprites[0].dst_px[0], 106.0, 1e-3);
+}
+
+const TWEEN_SKIN: &str = r##"
+pskin version=1 screen="play" width=1920 height=1080
+image "frame" path="img/frame.png"
+draw {
+    sprite x=0 y=0 w=10 h=10 {
+        src image="frame"
+        tween "move-x" target="score.combo" duration-ms=100
+    }
+}
+"##;
+
+#[test]
+fn tween_moves_from_the_current_value_when_the_target_changes() {
+    let mut renderer = renderer(TWEEN_SKIN);
+    let mut x_at = |now_ms: i64, combo: i32| {
+        let source = Source {
+            combo,
+            ..Source::default()
+        };
+        draw(&mut renderer, now_ms, &source)[0].dst_px[0]
+    };
+    assert_close(x_at(0, 0), 0.0, 1e-3);
+    assert_close(x_at(50, 100), 50.0, 1e-3);
+    assert_close(x_at(75, 0), 37.5, 1e-3);
+    assert_close(x_at(125, 0), 12.5, 1e-3);
+    assert_close(x_at(200, 0), 0.0, 1e-3);
+}
+
+#[test]
+fn game_timers_keep_sub_millisecond_time_and_change_run_id() {
+    use crate::skin_state::{RecentJudge, SkinState};
+
+    const TIMER_JUDGE: i32 = 46;
+    let scale = GaugeScale {
+        clear_percent: 80.0,
+        max_percent: 100.0,
+    };
+    let mut state = SkinState::new(0, 10_000 * NS_PER_MS, 50.0, scale, vec![]);
+    let judge = RecentJudge {
+        kind: 0,
+        combo: 1,
+        offset_ns: 0,
+    };
+    state.on_judge(1, judge, 1_000_000);
+    let first = state.running_timer(TIMER_JUDGE, 5_250_000).unwrap();
+    assert_close(first.elapsed_ms, 4.25, 1e-6);
+    state.on_judge(1, judge, 2_000_000);
+    let second = state.running_timer(TIMER_JUDGE, 9_000_000).unwrap();
+    assert_ne!(first.run_id, second.run_id);
 }
 
 const TRANSFORM_SKIN: &str = r##"
@@ -606,13 +761,13 @@ impl Values for ChartSource {
     }
 
     fn timer_on(&self, id: TimerId) -> bool {
-        self.timer_elapsed_ms(id).is_some()
+        self.timer(id).is_some()
     }
 }
 
 impl NativeSource for ChartSource {
-    fn timer_elapsed_ms(&self, id: TimerId) -> Option<f32> {
-        (id == timer::SCENE).then_some(self.scene_ms)
+    fn timer(&self, id: TimerId) -> Option<RunningTimer> {
+        (id == timer::SCENE).then_some(running(self.scene_ms))
     }
 
     fn gauge_scale(&self) -> GaugeScale {
@@ -864,8 +1019,8 @@ impl Values for BarSource {
 }
 
 impl NativeSource for BarSource {
-    fn timer_elapsed_ms(&self, id: TimerId) -> Option<f32> {
-        (id == timer::SCENE).then_some(0.0)
+    fn timer(&self, id: TimerId) -> Option<RunningTimer> {
+        (id == timer::SCENE).then_some(running(0.0))
     }
 
     fn gauge_scale(&self) -> GaugeScale {
