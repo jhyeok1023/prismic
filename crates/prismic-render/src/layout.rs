@@ -2,119 +2,7 @@ use prismic_bms::{Note, NoteKind};
 use prismic_skin::{Destination, LANE_COUNT, LaneSprites, PlaySkin, SkinImage, Source};
 
 use crate::skin_draw::DstOffset;
-
-/// 사각형 하나를 그리는 데 필요한 값. GPU 정점 버퍼에 그대로 올라가므로 필드 순서와 `repr(C)`를 바꾸지 않는다.
-///
-/// `dst_px`는 스킨 해상도 기준 `[x, y, w, h]`(왼쪽 위 원점, y는 아래로)이고,
-/// `uv`는 `[u0, v0, u1, v1]`(텍스처 왼쪽 위 원점, 0~1)이다.
-/// `color`는 텍스처 색에 곱하는 `[r, g, b, a]`(0~1)다.
-/// `rotation`은 `[각도(rad), 중심 x(px), 중심 y(px), 0]`이고 양수 각도는 화면에서 반시계 방향이다.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct SpriteInstance {
-    pub dst_px: [f32; 4],
-    pub uv: [f32; 4],
-    pub color: [f32; 4],
-    pub rotation: [f32; 4],
-}
-
-impl SpriteInstance {
-    pub const WHITE: [f32; 4] = [1.0; 4];
-
-    /// 색을 바꾸지 않고 돌리지 않는 사각형.
-    pub fn plain(dst_px: [f32; 4], uv: [f32; 4]) -> Self {
-        Self {
-            dst_px,
-            uv,
-            color: Self::WHITE,
-            rotation: [0.0; 4],
-        }
-    }
-}
-
-/// 합성 방식. LR2 DST `blend` 2는 가산이고, 나머지는 일반 알파 합성으로 그린다.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SpriteBlend {
-    #[default]
-    Alpha,
-    Additive,
-}
-
-/// 같은 이미지(`PlaySkin::images` 인덱스)와 합성 방식으로 그리는 연속된 인스턴스 범위.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DrawBatch {
-    pub image: usize,
-    pub blend: SpriteBlend,
-    pub first_instance: u32,
-    pub instance_count: u32,
-}
-
-/// 한 프레임에 그릴 스프라이트. 생성할 때 정한 용량을 넘으면 더 넣지 않고 버린 수만 센다.
-#[derive(Debug)]
-pub struct SpriteList {
-    instances: Vec<SpriteInstance>,
-    batches: Vec<DrawBatch>,
-    dropped_count: u64,
-}
-
-impl SpriteList {
-    /// `capacity`는 한 프레임의 최대 인스턴스 수다. 이 크기만큼 미리 할당하고 다시 할당하지 않는다.
-    pub fn with_capacity(capacity: usize) -> Self {
-        Self {
-            instances: Vec::with_capacity(capacity),
-            batches: Vec::with_capacity(capacity),
-            dropped_count: 0,
-        }
-    }
-
-    pub fn capacity(&self) -> usize {
-        self.instances.capacity()
-    }
-
-    /// 인스턴스와 배치를 비운다. 버린 수는 누적값이라 남긴다.
-    pub fn clear(&mut self) {
-        self.instances.clear();
-        self.batches.clear();
-    }
-
-    pub fn push(&mut self, image: usize, blend: SpriteBlend, instance: SpriteInstance) {
-        if self.instances.len() == self.instances.capacity() {
-            self.dropped_count += 1;
-            return;
-        }
-        let index = self.instances.len() as u32;
-        self.instances.push(instance);
-        match self.batches.last_mut() {
-            Some(batch) if batch.image == image && batch.blend == blend => {
-                batch.instance_count += 1;
-            }
-            _ => self.batches.push(DrawBatch {
-                image,
-                blend,
-                first_instance: index,
-                instance_count: 1,
-            }),
-        }
-    }
-
-    pub fn instances(&self) -> &[SpriteInstance] {
-        &self.instances
-    }
-
-    /// `start`번째부터 지금까지 넣은 인스턴스. 시스템 폰트가 직접 넣은 글자 스프라이트에 변형을 거는 데 쓴다.
-    pub(crate) fn instances_since_mut(&mut self, start: usize) -> &mut [SpriteInstance] {
-        self.instances.get_mut(start..).unwrap_or(&mut [])
-    }
-
-    pub fn batches(&self) -> &[DrawBatch] {
-        &self.batches
-    }
-
-    /// 용량이 모자라 버린 인스턴스의 누적 수.
-    pub fn dropped_count(&self) -> u64 {
-        self.dropped_count
-    }
-}
+use crate::sprites::{SpriteBlend, SpriteList, SpriteQuad};
 
 /// 이미지 인덱스별 픽셀 크기 `[폭, 높이]`. 없으면 그 이미지를 쓰는 SRC는 그리지 않는다.
 pub(crate) type ImageSize = Option<[u32; 2]>;
@@ -295,7 +183,7 @@ impl LaneLayout {
         out.push(
             sprite.image,
             SpriteBlend::Alpha,
-            SpriteInstance::plain([self.x_px, top_y_px, self.width_px, visible_height_px], uv),
+            SpriteQuad::plain([self.x_px, top_y_px, self.width_px, visible_height_px], uv),
         );
     }
 }

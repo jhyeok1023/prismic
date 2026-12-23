@@ -9,9 +9,10 @@ use prismic_skin::{
     TextAlign, TextElement, Track,
 };
 
-use crate::layout::{ImageSize, SpriteInstance, SpriteList};
+use crate::layout::ImageSize;
 use crate::skin_draw::{Animated, DrawGate, Motion, Placement, normalized};
 use crate::skin_state::SkinClock;
+use crate::sprites::{SpriteList, SpriteQuad};
 
 /// 공백에 그림이 없으면 글자 높이의 이 비율만큼 띄운다(beatoraja `SkinTextImage`).
 const SPACE_WIDTH_RATIO: f32 = 0.35;
@@ -272,9 +273,9 @@ impl TextContext<'_> {
                         out.push(
                             glyph.image,
                             motion.blend(),
-                            SpriteInstance {
+                            SpriteQuad {
                                 color: placement.color,
-                                ..SpriteInstance::plain(
+                                ..SpriteQuad::plain(
                                     [pen_x, top_px, advance, height_px],
                                     [u0, v0, u1, v1],
                                 )

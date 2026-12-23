@@ -20,8 +20,6 @@ pub type SkinLoadError = Box<dyn Error + Send + Sync>;
 /// 자체 형식 스킨 파일의 확장자.
 pub const NATIVE_SKIN_EXTENSION: &str = "pskin";
 
-const WHITE_PIXEL: [u8; 4] = [u8::MAX; 4];
-
 pub fn is_native_skin(path: &Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case(NATIVE_SKIN_EXTENSION))
@@ -31,7 +29,7 @@ pub fn is_native_skin(path: &Path) -> bool {
 #[derive(Debug, Clone)]
 pub struct NativeSkin {
     pub skin: CompiledSkin,
-    /// `skin.images`, `skin.videos`, 흰 1×1(`CompiledSkin::white_image`) 순서. 곡마다 바뀌는 이미지(`ImageDef::System`), 동영상,
+    /// `skin.images`, `skin.videos` 순서. 곡마다 바뀌는 이미지(`ImageDef::System`), 동영상,
     /// 읽지 못한 파일은 `None`이다.
     pub images: Vec<Option<SkinImage>>,
     /// `images`와 같은 순서의 원본 파일 경로. 파일에서 읽은 이미지만 `Some`이다.
@@ -58,7 +56,7 @@ pub fn load_native_skin(
             ImageDef::System(_) => None,
         })
         .collect();
-    image_paths.resize(skin.white_image() + 1, None);
+    image_paths.resize(skin.images.len() + skin.videos.len(), None);
     let mut images: Vec<Option<SkinImage>> = image_paths
         .iter()
         .map(|path| path.as_deref().and_then(|path| image_cache.get(path)))
@@ -76,11 +74,6 @@ pub fn load_native_skin(
     {
         images[index] = image;
     }
-    images[skin.white_image()] = Some(SkinImage {
-        width: 1,
-        height: 1,
-        rgba: WHITE_PIXEL.to_vec().into(),
-    });
     Ok(NativeSkin {
         skin,
         images,
@@ -246,8 +239,7 @@ mod tests {
         assert!(native.skin.validate());
         let decoded = native.images.iter().flatten().count();
         let files = native.image_paths.iter().flatten().count();
-        assert_eq!(decoded, files + 1, "file images and the white pixel");
-        assert!(native.images[native.skin.white_image()].is_some());
+        assert_eq!(decoded, files);
         assert!(files > 0);
     }
 }

@@ -8,9 +8,9 @@ use prismic_pskin::model::{
 use prismic_pskin::spring::Spring;
 
 use super::place::{Ctx, Placed};
-use crate::layout::SpriteList;
 use crate::select_draw::{BarKind, BarLabels, distribution_segments};
 use crate::skin_parts::SystemFont;
+use crate::sprites::SpriteList;
 
 /// `BAR_BODY_KINDS` 순서.
 const BODY_SONG: usize = 0;
@@ -82,7 +82,11 @@ impl SpringScroll {
         *self = Self::default();
     }
 
-    fn advance(&mut self, spring: Spring, list: &dyn NativeBarList, dt_sec: f32) -> f32 {
+    pub(super) fn offset_bars(&self) -> f32 {
+        self.offset_bars
+    }
+
+    pub(super) fn advance(&mut self, spring: Spring, list: &dyn NativeBarList, dt_sec: f32) {
         let current = Followed {
             list_id: list.list_id(),
             count: list.bar_count(),
@@ -110,7 +114,6 @@ impl SpringScroll {
             self.offset_bars = 0.0;
             self.velocity_bars_per_sec = 0.0;
         }
-        self.offset_bars
     }
 }
 
@@ -173,7 +176,7 @@ impl Ctx<'_> {
     pub(super) fn draw_bar_list(
         &self,
         bars: &BarListPart,
-        spring_scroll: &mut SpringScroll,
+        spring_scroll: &SpringScroll,
         system: &mut dyn SystemFont,
         out: &mut SpriteList,
     ) {
@@ -182,9 +185,7 @@ impl Ctx<'_> {
         };
         let view = match bars.scroll {
             BarScroll::Classic => ScrollView::classic(list.classic_scroll()),
-            BarScroll::Spring(spring) => {
-                ScrollView::spring(spring_scroll.advance(spring, list, self.dt_sec()))
-            }
+            BarScroll::Spring(_) => ScrollView::spring(spring_scroll.offset_bars()),
         };
         if list.bar_count() == 0 {
             return;

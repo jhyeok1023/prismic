@@ -9,9 +9,10 @@ use prismic_skin::{
     TIMING_COLOR_LINE, TIMING_COLOR_PGREAT, TimingChart,
 };
 
-use crate::layout::{ImageSize, SpriteInstance, SpriteList};
+use crate::layout::ImageSize;
 use crate::skin_draw::{Animated, Placement};
 use crate::skin_state::{RECENT_OFFSET_COUNT, RecentOffsets, SkinClock};
+use crate::sprites::{SpriteList, SpriteQuad};
 
 /// 노트 분포 그래프 한 열(1초)의 분류별 노트 수. 분류 번호는 `NoteChartKind`마다 다르고
 /// beatoraja `SkinNoteDistributionGraph`와 같다(종류 7개, 판정 6개, FAST/SLOW 10개).
@@ -127,9 +128,9 @@ impl Painter<'_> {
         out.push(
             self.animated.sprite.image,
             self.animated.motion.blend(),
-            SpriteInstance {
+            SpriteQuad {
                 color: std::array::from_fn(|channel| color[channel] * tint[channel]),
-                ..SpriteInstance::plain(rect_px, WHITE_UV)
+                ..SpriteQuad::plain(rect_px, WHITE_UV)
             },
         );
     }

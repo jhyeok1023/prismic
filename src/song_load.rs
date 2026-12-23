@@ -83,8 +83,7 @@ impl PlaySkinModel {
             Self::Native(native) => native
                 .skin
                 .skin
-                .parts
-                .iter()
+                .walk_parts()
                 .any(|part| matches!(part, Part::Bga(_))),
         }
     }
@@ -307,7 +306,7 @@ fn load_and_report_skin(
             skin.skin.title,
             skin.skin.width,
             skin.skin.height,
-            skin.skin.parts.len(),
+            skin.skin.walk_parts().count(),
             skin.images.len(),
             started.elapsed().as_secs_f64()
         );

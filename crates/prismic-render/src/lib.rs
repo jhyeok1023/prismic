@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod affine;
 mod bga;
 mod layout;
 mod native;
@@ -9,9 +10,11 @@ mod select_draw;
 mod skin_draw;
 mod skin_parts;
 mod skin_state;
+mod sprites;
 
+pub use affine::Affine;
 pub use bga::{BgaSource, BgaState, BgaTexture};
-pub use layout::{DrawBatch, NoteLayout, NoteProgress, SpriteBlend, SpriteInstance, SpriteList};
+pub use layout::{NoteLayout, NoteProgress};
 pub use native::{
     LegacyPlaySource, NativeBar, NativeBarList, NativePlayFrame, NativeRenderer, NativeSource,
     OffsetValue, RunningTimer,
@@ -27,6 +30,10 @@ pub use select_draw::{
 pub use skin_draw::{PlayObjects, PlaySource, SkinRenderer};
 pub use skin_parts::SystemFont;
 pub use skin_state::{GaugeScale, RecentJudge, RecentOffsets, SkinState, gauge_after_dot};
+pub use sprites::{
+    BoxShadow, BoxShape, BoxStyle, ClipShape, DrawBatch, GroupState, SpriteBlend, SpriteInstance,
+    SpriteList, SpriteQuad,
+};
 
 #[cfg(test)]
 mod tests;

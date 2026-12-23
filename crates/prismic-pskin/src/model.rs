@@ -10,7 +10,14 @@ use crate::spring::Spring;
 use crate::tween::Tween;
 
 /// 컴파일된 스킨 형식 버전. 모델이나 이름표(`names`)를 바꾸면 올린다.
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
+
+/// 겹친 `clip`의 최대 깊이. `prismic-gpu`의 `sprite.frag`가 이만큼만 거슬러 올라간다.
+pub const MAX_CLIP_DEPTH: usize = 4;
+pub const MAX_GROUP_DEPTH: usize = 16;
+/// 스킨 하나의 `clip` 수와 `rect` 수. 렌더러가 GPU 버퍼를 이 크기로 미리 잡는다.
+pub const MAX_CLIP_GROUPS: usize = 256;
+pub const MAX_RECT_PARTS: usize = 1024;
 
 /// 배열 안의 범위.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -194,6 +201,8 @@ pub enum Channel {
     MoveX,
     MoveY,
     Rotate,
+    ShearX,
+    ShearY,
 }
 
 /// 7.5절 변형의 고정값.
@@ -205,6 +214,8 @@ pub struct Transform {
     pub move_x: f32,
     pub move_y: f32,
     pub rotate_deg: f32,
+    pub shear_x: f32,
+    pub shear_y: f32,
 }
 
 impl Default for Transform {
@@ -216,6 +227,8 @@ impl Default for Transform {
             move_x: 0.0,
             move_y: 0.0,
             rotate_deg: 0.0,
+            shear_x: 0.0,
+            shear_y: 0.0,
         }
     }
 }
@@ -375,8 +388,41 @@ pub struct TextPart {
     pub align: Align,
 }
 
+/// 그림 없이 그리는 사각형. 색은 알파를 곱하지 않은 RGBA(0~1)다.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RectPart {
+    pub motion: Motion,
+    pub fill: [f32; 4],
+    /// 그라데이션 끝 색. 단색이면 `fill`과 같다.
+    pub fill_to: [f32; 4],
+    /// 0도가 오른쪽, 90도가 아래쪽이다.
+    pub fill_angle_deg: f32,
+    pub radius: f32,
+    pub border_width: f32,
+    pub border_color: [f32; 4],
+    pub shadow: Option<RectShadow>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RectShadow {
+    pub color: [f32; 4],
+    pub size: f32,
+    pub offset: [f32; 2],
+}
+
+/// 자식에 변형·색·알파·표시 조건을 물려주는 묶음. 자식 좌표는 `motion` 사각형의 왼쪽 위 기준이다.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupPart {
+    pub motion: Motion,
+    /// 있으면 `motion` 사각형 밖을 자른다. 값은 모서리 반지름(px)이다.
+    pub clip_radius: Option<f32>,
+    pub children: Vec<Part>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Part {
+    Group(GroupPart),
+    Rect(RectPart),
     Sprite {
         motion: Motion,
         source: Source,
@@ -688,9 +734,17 @@ impl CompiledSkin {
         expr.0.get(&self.code)
     }
 
-    /// 차트 그래프를 칠하는 흰 1×1 이미지의 번호. `images`, `videos` 다음 자리이고 스킨 파일에는 없다.
-    pub fn white_image(&self) -> usize {
-        self.images.len() + self.videos.len()
+    /// 그룹 안까지 모든 부품을 문서 순서로 훑는다. 그룹은 자식보다 먼저 나온다.
+    /// 할당하므로 매 프레임 부르지 않는다.
+    pub fn walk_parts(&self) -> impl Iterator<Item = &Part> {
+        let mut pending: Vec<&Part> = self.parts.iter().rev().collect();
+        std::iter::from_fn(move || {
+            let part = pending.pop()?;
+            if let Part::Group(group) = part {
+                pending.extend(group.children.iter().rev());
+            }
+            Some(part)
+        })
     }
 
     pub fn timer_count(&self) -> usize {
@@ -725,7 +779,9 @@ impl CompiledSkin {
         let sprite_ok =
             |sprite: &SpritePart| motion_ok(&sprite.motion) && source_ok(&sprite.source);
         let parts_ok =
-            self.parts.iter().all(|part| match part {
+            self.walk_parts().all(|part| match part {
+                Part::Group(group) => motion_ok(&group.motion),
+                Part::Rect(rect) => motion_ok(&rect.motion),
                 Part::Sprite { motion, source } => motion_ok(motion) && source_ok(source),
                 Part::Number(number) => {
                     motion_ok(&number.motion)

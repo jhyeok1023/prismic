@@ -8,17 +8,16 @@ use prismic_skin::{
     SliderDirection, StretchType,
 };
 
+use crate::affine::Affine;
 use crate::bga::BgaState;
-use crate::layout::{
-    ImageSize, NoteLayout, NoteProgress, Sprite, SpriteBlend, SpriteInstance, SpriteList,
-    image_sizes,
-};
+use crate::layout::{ImageSize, NoteLayout, NoteProgress, Sprite, image_sizes};
 use crate::result_graph::{
     BpmChartDraw, BpmGraph, ImageIndexDraw, NoteChartDraw, NoteColumn, StretchedImageDraw,
     TIMING_WINDOW_COUNT, TimingChartDraw, TimingHistory,
 };
 use crate::skin_parts::{BarGraphDraw, NumberDraw, SystemFont, TextContext, TextDraw};
 use crate::skin_state::{SkinClock, SkinState};
+use crate::sprites::{SpriteBlend, SpriteList, SpriteQuad};
 
 /// DST `center` 번호별 회전 중심(가로 비율, 위에서 잰 세로 비율). beatoraja `CENTERX`/`CENTERY`는
 /// 아래에서 잰 값이라 세로를 뒤집었다.
@@ -395,20 +394,17 @@ impl Animated {
         out.push(
             self.sprite.image,
             self.motion.blend,
-            SpriteInstance {
-                dst_px: rect_px,
+            SpriteQuad {
+                rect_px,
+                // 스킨 각도는 반시계 방향이 양수다.
+                transform: Affine::rotation_deg(-placement.angle_deg)
+                    .around([pivot_x_px, pivot_y_px]),
                 uv,
                 color: [
                     placement.color[0],
                     placement.color[1],
                     placement.color[2],
                     alpha,
-                ],
-                rotation: [
-                    placement.angle_deg.to_radians(),
-                    pivot_x_px,
-                    pivot_y_px,
-                    0.0,
                 ],
             },
         );

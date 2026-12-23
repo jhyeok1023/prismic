@@ -1,13 +1,14 @@
 //! 모든 화면에서 쓰는 부품: 스프라이트, 숫자, 글자, 막대, 슬라이더, 이미지 고르기(docs/skin-format.md 10.1절).
 
 use prismic_pskin::model::{
-    Align, Digits, Direction, ExprRef, Motion, NumberPart, Pad, Source, Span, TextPart, TextValue,
+    Align, Digits, Direction, ExprRef, Motion, NumberPart, Pad, RectPart, Source, Span, TextPart,
+    TextValue,
 };
 use prismic_skin::NumberPadding;
 
 use super::place::{Ctx, Placed};
-use crate::layout::{SpriteInstance, SpriteList};
 use crate::skin_parts::{SystemFont, number_cells};
+use crate::sprites::{BoxShadow, BoxStyle, SpriteList, SpriteQuad, WHITE};
 
 const MAX_NUMBER_DIGITS: usize = 16;
 /// 24칸 숫자 그림은 부호 있는 숫자다(LR2 `#SRC_NUMBER`).
@@ -28,6 +29,33 @@ impl Ctx<'_> {
         if let Some(cell) = self.current_cell(source) {
             self.push_cell(out, &placed, &cell);
         }
+    }
+
+    pub(super) fn draw_rect(&self, part: &RectPart, out: &mut SpriteList) {
+        let Some(placed) = self.place(&part.motion, Span::default()) else {
+            return;
+        };
+        if placed.color[3] <= 0.0 {
+            return;
+        }
+        let quad = SpriteQuad {
+            transform: placed.transform_of(placed.rect),
+            ..SpriteQuad::solid(placed.rect, placed.color)
+        };
+        let style = BoxStyle {
+            fill: part.fill,
+            fill_to: part.fill_to,
+            fill_angle_deg: part.fill_angle_deg,
+            radius_px: part.radius,
+            border_width_px: part.border_width,
+            border_color: part.border_color,
+            shadow: part.shadow.map(|shadow| BoxShadow {
+                color: shadow.color,
+                size_px: shadow.size,
+                offset_px: shadow.offset,
+            }),
+        };
+        out.push_box(placed.blend, quad, &style);
     }
 
     pub(super) fn draw_number(&self, number: &NumberPart, out: &mut SpriteList) {
@@ -146,20 +174,13 @@ impl Ctx<'_> {
             Align::Right => x - drawn_px,
         };
         let block = [pen_x, y, drawn_px, height_px];
-        let first_instance = out.instances().len();
+        // 시스템 폰트가 글자 스프라이트를 직접 넣으므로 변형은 그룹으로 건다.
+        let outer = out.enter_group(&placed.transform_of(block), WHITE);
         for ch in content.chars() {
             system.draw_char(ch, [pen_x, y], px_size, scale, placed.color, out);
             pen_x += system.advance_px(ch, px_size) * scale;
         }
-        // 시스템 폰트가 글자 스프라이트를 직접 넣으므로, 넣은 뒤에 변형을 건다.
-        for instance in out.instances_since_mut(first_instance) {
-            let (dst_px, rotation) = placed.transformed(block, instance.dst_px);
-            *instance = SpriteInstance {
-                dst_px,
-                rotation,
-                ..*instance
-            };
-        }
+        out.leave_group(outer);
     }
 
     pub(super) fn draw_bar(

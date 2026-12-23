@@ -79,10 +79,11 @@ pub(crate) fn native_sprite_capacity(
     charts: ChartSizes,
 ) -> usize {
     let skin_sprites: usize = skin
-        .parts
-        .iter()
+        .walk_parts()
         .map(|part| match part {
-            Part::Sprite { .. }
+            Part::Group(_) => 0,
+            Part::Rect(_)
+            | Part::Sprite { .. }
             | Part::Bar { .. }
             | Part::Slider { .. }
             | Part::ImageIndex { .. }

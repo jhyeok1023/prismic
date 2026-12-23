@@ -10,7 +10,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 
 use ab_glyph::{Font, FontVec, GlyphId, PxScale, ScaleFont, VariableFont, point};
-use prismic_render::{SpriteBlend, SpriteInstance, SpriteList};
+use prismic_render::{SpriteBlend, SpriteList, SpriteQuad};
 
 pub use font_source::find_cjk_font;
 use packer::ShelfPacker;
@@ -218,9 +218,9 @@ impl TextRenderer {
                 sprites.push(
                     image,
                     SpriteBlend::Alpha,
-                    SpriteInstance {
+                    SpriteQuad {
                         color,
-                        ..SpriteInstance::plain(
+                        ..SpriteQuad::plain(
                             [x, y, width, height],
                             [u, v, u + uv_size[0], v + uv_size[1]],
                         )
