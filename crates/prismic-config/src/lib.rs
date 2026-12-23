@@ -49,10 +49,31 @@ pub struct Config {
     pub video: VideoConfig,
     pub audio: AudioConfig,
     pub play: PlayConfig,
+    pub select: SelectConfig,
     pub keys: KeysConfig,
     pub discord: DiscordConfig,
     pub launcher: LauncherConfig,
     pub experimental: ExperimentalConfig,
+}
+
+/// 곡 선택 화면.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SelectConfig {
+    /// 곡 바 스크롤 방식. 없으면 스킨이 정한 대로 움직인다. `.pskin` 스킨에만 쓴다.
+    pub bar_scroll: Option<BarScrollStyle>,
+}
+
+/// `.pskin` `bar-list`의 `scroll` 값과 이름이 같다(docs/skin-format.md 10.3절).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BarScrollStyle {
+    Classic,
+    Spring,
+}
+
+impl BarScrollStyle {
+    pub const ALL: [Self; 2] = [Self::Classic, Self::Spring];
 }
 
 /// 안정되면 지울 시험 기능 스위치(docs/adr/0040-native-skin-format.md).
@@ -763,6 +784,21 @@ mod tests {
             );
         }
         assert!(parse("[experimental]\nskin_pipeline = \"fast\"\n").is_err());
+    }
+
+    #[test]
+    fn bar_scroll_is_unset_unless_written() {
+        assert_eq!(parse("").unwrap().select.bar_scroll, None);
+        for (name, style) in [
+            ("classic", BarScrollStyle::Classic),
+            ("spring", BarScrollStyle::Spring),
+        ] {
+            let config = parse(&format!("[select]\nbar_scroll = \"{name}\"\n")).unwrap();
+            assert_eq!(config.select.bar_scroll, Some(style));
+            let text = toml::to_string(&config).unwrap();
+            assert_eq!(parse(&text).unwrap(), config, "{text}");
+        }
+        assert!(parse("[select]\nbar_scroll = \"bouncy\"\n").is_err());
     }
 
     #[test]

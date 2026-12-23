@@ -1,19 +1,22 @@
-//! `.pskin` 플레이 스킨을 가짜 차트로 돌려 정한 시각의 화면을 PNG로 저장한다. 사용법은 README.md에 있다.
+//! `.pskin` 스킨을 가짜 값으로 돌려 정한 시각의 화면을 PNG로 저장한다. 사용법은 README.md에 있다.
 #![forbid(unsafe_code)]
 
 mod sample;
+mod screens;
 
 use std::collections::BTreeMap;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use prismic_bms::{BgaEvent, BgaImageId, BgaLayer, NoteKind};
-use prismic_gpu::{ImageRgba8, PresentMode, SpriteRenderer};
+use prismic_gpu::{ImageRgba8, PresentMode, SpriteRenderer, TextureSetId};
+use prismic_pskin::model::Screen;
 use prismic_render::{
     BgaSource, BgaState, BgaTexture, GaugeScale, LaneCover, LegacyPlaySource, NativePlayFrame,
     NativeRenderer, NoteProgress, OffsetValue, RecentJudge, SkinState, SpriteList, SystemFont,
 };
 use prismic_skin::{SkinImageCache, SystemOps};
+use prismic_skin_loader::NativeSkin;
 use prismic_text::{ATLAS_SIZE_PX, TextRenderer, find_cjk_font};
 
 use sample::{BPM, NS_PER_MS, SampleValues, Score, Xorshift};
@@ -100,6 +103,131 @@ impl Args {
     }
 }
 
+/// 창과 GPU, 스킨 텍스처. 텍스처 순서: 스킨 이미지, BGA, 흰 칸, 글자 아틀라스.
+struct Stage<'window> {
+    gpu: SpriteRenderer<'window>,
+    textures: TextureSetId,
+    text: TextRenderer,
+    /// 스킨 이미지 수. BGA 그림의 텍스처 번호이기도 하다.
+    image_count: usize,
+    image_sizes: Vec<Option<[u32; 2]>>,
+    out_prefix: String,
+    size_px: [u32; 2],
+    scale: f32,
+    screen_sprites: SpriteList,
+    skipped_sprites: SpriteList,
+    max_sprite_count: usize,
+    slowest_draw: Duration,
+}
+
+impl<'window> Stage<'window> {
+    fn open(window: &'window sdl3::video::Window, native: &NativeSkin, args: &Args) -> Self {
+        let mut gpu = SpriteRenderer::new(window, PresentMode::Immediate, MAX_SPRITES).unwrap();
+        let skin_size = [native.skin.width, native.skin.height];
+        let image_count = native.images.len();
+        let textures = gpu
+            .create_texture_set(
+                image_count + 2,
+                &[[ATLAS_SIZE_PX, ATLAS_SIZE_PX]],
+                skin_size,
+            )
+            .unwrap();
+        let picture = sample::picture();
+        let picture = || ImageRgba8 {
+            width: sample::PICTURE_SIDE_PX,
+            height: sample::PICTURE_SIDE_PX,
+            rgba: &picture,
+        };
+        let mut image_sizes = Vec::new();
+        for (index, image) in native.images.iter().enumerate() {
+            // 디코딩된 그림이 없는 칸은 스테이지파일 같은 차트 그림이다.
+            let image = image.as_ref().map_or_else(picture, |image| ImageRgba8 {
+                width: image.width,
+                height: image.height,
+                rgba: &image.rgba,
+            });
+            gpu.upload_image(textures, index, &image).unwrap();
+            image_sizes.push(Some([image.width, image.height]));
+        }
+        gpu.upload_image(textures, image_count, &picture()).unwrap();
+        let white = ImageRgba8 {
+            width: 1,
+            height: 1,
+            rgba: &[255; 4],
+        };
+        gpu.upload_image(textures, image_count + 1, &white).unwrap();
+        Self {
+            textures,
+            text: TextRenderer::load(&find_cjk_font().expect("CJK font")).unwrap(),
+            image_count,
+            image_sizes,
+            out_prefix: args.out_prefix.clone(),
+            size_px: args.size_px,
+            scale: args.size_px[1] as f32 / skin_size[1] as f32,
+            screen_sprites: gpu.new_sprite_list(),
+            skipped_sprites: SpriteList::with_capacity(MAX_SPRITES),
+            max_sprite_count: 0,
+            slowest_draw: Duration::ZERO,
+            gpu,
+        }
+    }
+
+    /// 물리와 이벤트 타이머는 매 프레임 돌아야 하므로, 찍지 않는 프레임도 목록까지는 만든다.
+    fn skip(&mut self, mut draw: impl FnMut(&mut AtlasFont<'_>, &mut SpriteList, f32)) {
+        self.skipped_sprites.clear();
+        let mut font = AtlasFont {
+            text: &mut self.text,
+            image: self.image_count + 2,
+        };
+        let began = Instant::now();
+        draw(&mut font, &mut self.skipped_sprites, self.scale);
+        self.slowest_draw = self.slowest_draw.max(began.elapsed());
+        self.max_sprite_count = self
+            .max_sprite_count
+            .max(self.skipped_sprites.instances().len());
+    }
+
+    fn shoot(
+        &mut self,
+        shot_ms: i64,
+        mut draw: impl FnMut(&mut AtlasFont<'_>, &mut SpriteList, f32),
+    ) {
+        // 새로 올린 글자와 swapchain 버퍼가 모두 이 프레임이 되도록 몇 번 그린다.
+        for _ in 0..3 {
+            let text = &mut self.text;
+            let image = self.image_count + 2;
+            self.gpu
+                .render_frame(
+                    self.textures,
+                    &mut self.screen_sprites,
+                    |out, upload, scale| {
+                        draw(&mut AtlasFont { text, image }, out, scale);
+                        if let Some(update) = text.take_atlas_update() {
+                            upload.upload_rows(0, update.first_row_px, update.rgba);
+                        }
+                    },
+                )
+                .unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(120));
+        let [width, height] = self.size_px;
+        save_screen(
+            &format!("{}{shot_ms:05}.png", self.out_prefix),
+            width,
+            height,
+        );
+    }
+
+    fn report(&self) {
+        println!(
+            "max sprites {}, dropped {}, slowest draw {:?}",
+            self.max_sprite_count,
+            self.screen_sprites.dropped_count(),
+            self.slowest_draw
+        );
+    }
+}
+
 fn main() {
     let Some(args) = Args::parse() else {
         eprintln!(
@@ -107,69 +235,42 @@ fn main() {
         );
         std::process::exit(2);
     };
-    let [width, height] = args.size_px;
-    let end_ms = args.get("end").unwrap_or(60_000);
-
-    let native = prismic_skin_loader::load_native_skin(
-        args.skin_path.as_ref(),
-        &args.settings,
-        &SkinImageCache::default(),
-    )
-    .unwrap_or_else(|error| panic!("{error}"));
-    let skin_size = [native.skin.width, native.skin.height];
+    let skin_path = args.skin_path.as_ref();
+    let native = prismic_skin_loader::compile_native_skin(skin_path, &args.settings)
+        .and_then(|skin| {
+            prismic_skin_loader::load_native_skin(
+                skin_path,
+                skin.screen,
+                &args.settings,
+                &SkinImageCache::default(),
+            )
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
 
     sdl3::hint::set("SDL_VIDEO_DRIVER", "x11");
     let sdl = sdl3::init().unwrap();
     let video = sdl.video().unwrap();
     let window = video
-        .window("skin-preview", width, height)
+        .window("skin-preview", args.size_px[0], args.size_px[1])
         .vulkan()
         .position(0, 0)
         .borderless()
         .build()
         .unwrap();
-    let mut gpu = SpriteRenderer::new(&window, PresentMode::Immediate, MAX_SPRITES).unwrap();
-
-    // 텍스처 순서: 스킨 이미지, BGA, 흰 칸, 글자 아틀라스
-    let bga_image = native.skin.images.len() + native.skin.videos.len();
-    let white_image = bga_image + 1;
-    let atlas_image = bga_image + 2;
-    let textures = gpu
-        .create_texture_set(bga_image + 2, &[[ATLAS_SIZE_PX, ATLAS_SIZE_PX]], skin_size)
-        .unwrap();
-    let picture = sample::picture();
-    let picture = ImageRgba8 {
-        width: sample::PICTURE_SIDE_PX,
-        height: sample::PICTURE_SIDE_PX,
-        rgba: &picture,
-    };
-    let mut image_sizes = Vec::new();
-    for (index, image) in native.images.iter().enumerate() {
-        // 디코딩된 그림이 없는 칸은 스테이지파일 같은 차트 그림이다.
-        let image = image.as_ref().map_or(
-            ImageRgba8 {
-                width: picture.width,
-                height: picture.height,
-                rgba: picture.rgba,
-            },
-            |image| ImageRgba8 {
-                width: image.width,
-                height: image.height,
-                rgba: &image.rgba,
-            },
-        );
-        gpu.upload_image(textures, index, &image).unwrap();
-        image_sizes.push(Some([image.width, image.height]));
+    let mut stage = Stage::open(&window, &native, &args);
+    match native.skin.screen {
+        Screen::Play => run_play(&args, native, &mut stage),
+        Screen::Select | Screen::Decide | Screen::Result => {
+            screens::run(&args, native, &mut stage);
+        }
     }
-    gpu.upload_image(textures, bga_image, &picture).unwrap();
-    let white = ImageRgba8 {
-        width: 1,
-        height: 1,
-        rgba: &[255; 4],
-    };
-    gpu.upload_image(textures, white_image, &white).unwrap();
-    let mut text = TextRenderer::load(&find_cjk_font().expect("CJK font")).unwrap();
+    stage.report();
+}
 
+fn run_play(args: &Args, native: NativeSkin, stage: &mut Stage<'_>) {
+    let end_ms = args.get("end").unwrap_or(60_000);
+    let bga_image = stage.image_count;
+    let white_image = bga_image + 1;
     let mut random = Xorshift(0x1234_5678);
     let notes = sample::notes(&mut random, end_ms);
     let distribution = sample::distribution(&notes, end_ms);
@@ -224,15 +325,11 @@ fn main() {
     };
     let offsets = vec![OffsetValue::default(); native.skin.offsets.len()];
 
-    let mut renderer = NativeRenderer::new(native.skin, &image_sizes);
+    let mut renderer = NativeRenderer::new(native.skin, &stage.image_sizes);
     renderer.reset();
-    let mut screen_sprites = gpu.new_sprite_list();
-    let mut skipped_sprites = SpriteList::with_capacity(MAX_SPRITES);
 
     let mut score = Score::default();
     let mut key_up_ms = [None::<i64>; 8];
-    let mut max_sprite_count = 0;
-    let mut slowest_draw = Duration::ZERO;
     let fail_ms = args.get("fail");
     let judge_from_ms = args.get("judge-from").unwrap_or(0);
     let mut step = 0_u32;
@@ -331,53 +428,16 @@ fn main() {
             bga: bga.as_ref(),
         };
 
+        let draw = |font: &mut AtlasFont<'_>, out: &mut SpriteList, scale: f32| {
+            renderer.draw(now_ns, &source, Some(&frame), font, out, scale);
+        };
         if now < shot_ms as f64 {
-            // 물리와 이벤트 타이머는 매 프레임 돌아야 하므로, 찍지 않는 프레임도 목록까지는 만든다.
-            skipped_sprites.clear();
-            let began = Instant::now();
-            let scale = height as f32 / skin_size[1] as f32;
-            let mut font = AtlasFont {
-                text: &mut text,
-                image: atlas_image,
-            };
-            renderer.draw(
-                now_ns,
-                &source,
-                Some(&frame),
-                &mut font,
-                &mut skipped_sprites,
-                scale,
-            );
-            slowest_draw = slowest_draw.max(began.elapsed());
-            max_sprite_count = max_sprite_count.max(skipped_sprites.instances().len());
-            continue;
+            stage.skip(draw);
+        } else {
+            stage.shoot(shot_ms, draw);
+            shots.next();
         }
-        // 새로 올린 글자와 swapchain 버퍼가 모두 이 프레임이 되도록 몇 번 그린다.
-        for _ in 0..3 {
-            gpu.render_frame(textures, &mut screen_sprites, |out, upload, scale| {
-                let mut font = AtlasFont {
-                    text: &mut text,
-                    image: atlas_image,
-                };
-                renderer.draw(now_ns, &source, Some(&frame), &mut font, out, scale);
-                if let Some(update) = text.take_atlas_update() {
-                    upload.upload_rows(0, update.first_row_px, update.rgba);
-                }
-            })
-            .unwrap();
-        }
-        std::thread::sleep(Duration::from_millis(120));
-        save_screen(
-            &format!("{}{shot_ms:05}.png", args.out_prefix),
-            width,
-            height,
-        );
-        shots.next();
     }
-    println!(
-        "max sprites {max_sprite_count}, dropped {}, slowest draw {slowest_draw:?}",
-        screen_sprites.dropped_count()
-    );
 }
 
 fn save_screen(path: &str, width: u32, height: u32) {

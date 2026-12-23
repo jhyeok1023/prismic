@@ -1,0 +1,92 @@
+// 자체 형식(.pskin) 시험용 곡 선택 스킨. 형식 설명은 docs/skin-format.md에 있다.
+// config.toml에 [experimental] skin_pipeline = "native"를 두고 이 폴더를 Skins/ 아래에 넣어 고른다.
+pskin version=1 screen="select" width=1280 height=720
+meta title="Minimal Select (pskin)" maker="prismic"
+
+image "white" path="img/white.png"
+image "digits" path="img/digits.png"
+atlas "digits" image="digits" cols=10 rows=1
+image "stagefile" system="stagefile"
+image "banner" system="banner"
+font "sys" system=#true size=24
+
+scene input-start-ms=300
+
+// 폴더 분포 그래프는 램프 넷이 이미지 하나의 칸이라 색을 따로 줄 수 없다. 여기서는 전체를 한 색으로 칠한다.
+atlas "lamp-cells" image="white" cols=4 rows=1
+
+template "info-number" label value digits y {
+    text literal="$label" font="sys" align="left" x=60 y="$y" w=160 h=20 color="#8090b0"
+    number value="$value" digits="$digits" align="right" { src atlas="digits"; key at-ms=0 x=240 y="$y" w=15 h=20 }
+}
+
+template "level" name color {
+    level "$name" digits=2 { src atlas="digits"; key at-ms=0 x=16 y=8 w=15 h=20 color="$color" }
+}
+
+template "lamp" name color {
+    lamp "$name" { src image="white"; key at-ms=0 x=0 y=0 w=8 h=36 color="$color" }
+}
+
+draw {
+    rect x=0 y=0 w=1280 h=720 fill="#101018" fill-to="#1a2036" fill-angle=90
+
+    // 고른 곡이 바뀔 때마다 왼쪽에서 밀려 들어오는 정보 판.
+    group x=0 y=0 w=600 h=720 {
+        track "move-x" timer="songbar-change" { key at-ms=0 value=-24 ease="out-quint"; key at-ms=300 value=0 }
+        sprite x=60 y=40 w=440 h=330 show-when="chart.has-stagefile" { src image="stagefile" }
+        rect x=60 y=40 w=440 h=330 fill="#00000000" border-width=1 border-color="#ffffff30"
+        sprite x=60 y=384 w=300 h=80 show-when="chart.has-banner" { src image="banner" }
+        text value="chart.full-title" font="sys" align="left" x=60 y=476 w=520 h=30
+        text value="chart.full-artist" font="sys" align="left" x=60 y=512 w=520 h=20 color="#c0c8e0"
+        group x=0 y=0 w=600 h=720 show-when="bar.kind == song" {
+            use "info-number" label="BPM" value="int(chart.bpm.main)" digits=4 y=548
+            use "info-number" label="NOTES" value="chart.notes" digits=4 y=576
+            use "info-number" label="EX SCORE" value="score.ex" digits=4 y=604
+        }
+        group x=0 y=0 w=600 h=720 show-when="bar.kind == folder" {
+            use "info-number" label="CHARTS" value="folder.song-count" digits=5 y=548
+        }
+        note-chart kind="notes" { key at-ms=0 x=340 y=548 w=240 h=76 }
+        bpm-chart line-width=2 colors="#00ff00 #0000ff #ff0000 #ffff00 #ff00ff #7f7f7f" { key at-ms=0 x=340 y=548 w=240 h=76 alpha=0.8 }
+    }
+
+    // 스프링으로 따라가는 곡 목록. 끝 칸(0, 18)은 화면 밖이라 스크롤 중에 비지 않는다.
+    bar-list center=9 scroll="spring" scroll-duration-ms=300 scroll-bounce=0.15 {
+        body "song" { src image="white" }
+        body "folder" { src image="white" }
+        repeat n in="0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18" index=i {
+            slot "$n" { off { key at-ms=0 x=680 y="-72 + $i * 46" w=640 h=36 color="#28304a" } }
+        }
+        slot 9 { on { key at-ms=0 x=640 y=342 w=680 h=36 color="#4a68b0" } }
+        title "normal" font="sys" align="left" { key at-ms=0 x=64 y=6 w=500 h=24 }
+        use "level" name="none" color="#ffffff"
+        use "level" name="beginner" color="#80ff80"
+        use "level" name="normal" color="#80c0ff"
+        use "level" name="hyper" color="#ffd060"
+        use "level" name="another" color="#ff7070"
+        use "level" name="insane" color="#d080ff"
+        use "lamp" name="failed" color="#a02020"
+        use "lamp" name="clear" color="#30a0ff"
+        use "lamp" name="full-combo" color="#ffe060"
+        label "cn" { src image="white"; key at-ms=0 x=52 y=8 w=4 h=20 color="#ff80ff" }
+        graph kind="lamp" { src atlas="lamp-cells"; key at-ms=0 x=64 y=31 w=500 h=3 color="#30a0ff" }
+    }
+    slider value="rate.select-position" direction="down" range=640 { src image="white"; key at-ms=0 x=1270 y=20 w=6 h=40 color="#80c0ff" }
+
+    text value="folder.path" font="sys" align="left" x=60 y=12 w=520 h=18 color="#8090b0"
+
+    // START를 누르고 있으면 올라오는 옵션 판.
+    group timer="panel.on.1" x=340 y=560 w=600 h=120 {
+        track "move-y" timer="panel.on.1" { key at-ms=0 value=60 ease="out-quint"; key at-ms=250 value=0 }
+        track "alpha" timer="panel.on.1" { key at-ms=0 value=0; key at-ms=120 value=1 }
+        rect x=0 y=0 w=600 h=120 fill="#0c1020f0" radius=8 border-width=1 border-color="#80c0ff"
+        text literal="LANE OPTION" font="sys" align="left" x=24 y=20 w=260 h=24
+        repeat name in="off random r-random s-random mirror" index=i {
+            text literal="$name" font="sys" align="left" x="24 + $i * 114" y=70 w=108 h=22 show-when="setting.lane-option == {name}" color="#ffe060"
+            text literal="$name" font="sys" align="left" x="24 + $i * 114" y=70 w=108 h=22 show-when="setting.lane-option != {name}" color="#606880"
+        }
+    }
+
+    sprite after-end="hide" { src image="white"; key at-ms=0 x=0 y=0 w=1280 h=720 color="#000000" alpha=1.0 ease="out-cubic"; key at-ms=300 alpha=0.0 }
+}

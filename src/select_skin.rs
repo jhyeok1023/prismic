@@ -1,5 +1,6 @@
-//! 곡 선택·결정·결과 화면을 LR2 스킨으로 그린다. 스킨이 없거나 읽지 못하면 `menu`가 글자 화면으로 그린다.
-//! 결정·결과 화면 스킨은 곡 선택 스킨과 같은 커맨드를 쓰므로 같은 런타임에 화면마다 값(`ScreenValues`)만 바꿔 그린다.
+//! 곡 선택·결정·결과 화면을 스킨으로 그린다. 스킨이 없거나 읽지 못하면 `menu`가 글자 화면으로 그린다.
+//! 세 화면은 같은 런타임에 화면마다 값(`ScreenValues`)만 바꿔 그린다. LR2·Lua 스킨은 `SelectRenderer`,
+//! `.pskin`은 `NativeRenderer`가 그린다(docs/adr/0041-native-skin-groups-shapes-and-events.md).
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -8,20 +9,25 @@ use std::time::Instant;
 
 use prismic_bga::{BgaImage, FrameUpdate, VideoFrames};
 use prismic_bms::LaneOption;
-use prismic_config::{ScreenSkin, SkinResolutionChoice};
+use prismic_config::{BarScrollStyle, Config, ScreenSkin, SkinPipeline, SkinResolutionChoice};
 use prismic_gpu::{ImageRgba8, TextureUploader};
 use prismic_library::{ChartEntry, Difficulty, Song};
+use prismic_pskin::model::{BarScroll, ImageDef, OffsetDef, Screen};
 use prismic_record::{BestRecord, BestRecords, ClearLamp};
 use prismic_render::{
-    BarInfo, BarKind, BarLabels, BpmGraph, GaugeHistory, GreenNumber, LaneCover, NoteColumn,
-    SelectRenderer, SelectSource, SelectState, SpriteList, StreamedImage, SystemFont,
+    BarInfo, BarKind, BarLabels, BpmGraph, GaugeHistory, GreenNumber, LaneCover,
+    LegacyScreenSource, NativeRenderer, NoteColumn, OffsetValue, SelectRenderer, SelectSource,
+    SelectState, SpriteList, StreamedImage, SystemFont,
 };
 use prismic_skin::{
     BAR_LAMP_KIND_COUNT, BAR_LAMP_NO_PLAY, BAR_RANK_KIND_COUNT, NoteChartKind, SceneTimes,
-    SelectSkin, SkinImage, SkinOffset, SkinResolution, SkinSettings, SystemImage, SystemOps,
+    SelectSkin, SkinImage, SkinImageCache, SkinOffset, SkinResolution, SkinSettings, SystemImage,
+    SystemOps,
 };
 
-use prismic_skin_loader::{SkinLoadError, load_decide_skin, load_result_skin, load_select_skin};
+use prismic_skin_loader::{
+    NativeSkin, SkinLoadError, load_decide_skin, load_result_skin, load_select_skin,
+};
 use prismic_text::TextRenderer;
 
 use crate::pacemaker::Target;
@@ -167,9 +173,36 @@ struct SystemSlot {
     cleared: bool,
 }
 
+/// `.pskin` 화면 스킨에만 쓰는 설정.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NativeSkinOptions {
+    /// `.pskin`은 `Native`에서만 읽는다(docs/adr/0040-native-skin-format.md).
+    pub pipeline: SkinPipeline,
+    /// `None`이면 스킨이 정한 대로 움직인다.
+    pub bar_scroll: Option<BarScrollStyle>,
+}
+
+impl NativeSkinOptions {
+    pub(crate) fn of(config: &Config) -> Self {
+        Self {
+            pipeline: config.experimental.skin_pipeline,
+            bar_scroll: config.select.bar_scroll,
+        }
+    }
+}
+
+enum ScreenRenderer {
+    Legacy(Box<SelectRenderer>),
+    Native {
+        renderer: Box<NativeRenderer>,
+        /// `CompiledSkin::offsets` 순서의 사용자 오프셋.
+        custom_offsets: Vec<OffsetValue>,
+    },
+}
+
 /// 스킨으로 그리는 곡 선택·결정·결과 화면. 스트리밍 슬롯 순서: 글자 아틀라스, 동영상들, 시스템 이미지들.
 pub(crate) struct SkinnedScreen {
-    renderer: SelectRenderer,
+    renderer: ScreenRenderer,
     coordinate_size_px: [u32; 2],
     scene_times: SceneTimes,
     videos: Vec<LoopingVideo>,
@@ -195,8 +228,16 @@ pub(crate) fn load_select(
     skin: &ScreenSkin,
     skins_dir: &Path,
     atlas_size_px: [u32; 2],
+    native: NativeSkinOptions,
 ) -> Option<LoadedScreen> {
-    load(skin, skins_dir, atlas_size_px, load_select_skin, "select")
+    load(
+        skin,
+        skins_dir,
+        atlas_size_px,
+        native,
+        Screen::Select,
+        load_select_skin,
+    )
 }
 
 /// 결정 화면 스킨을 읽는다. 나머지는 `load_select`와 같다.
@@ -204,23 +245,34 @@ pub(crate) fn load_decide(
     skin: &ScreenSkin,
     skins_dir: &Path,
     atlas_size_px: [u32; 2],
+    native: NativeSkinOptions,
 ) -> Option<LoadedScreen> {
-    load(skin, skins_dir, atlas_size_px, load_decide_skin, "decide")
+    load(
+        skin,
+        skins_dir,
+        atlas_size_px,
+        native,
+        Screen::Decide,
+        load_decide_skin,
+    )
 }
 
-/// 결과 화면 스킨을 읽는다. `#IF`는 `system_ops`(클리어 여부)로 평가한다. 나머지는 `load_select`와 같다.
+/// 결과 화면 스킨을 읽는다. `#IF`는 `system_ops`(클리어 여부)로 평가한다. `.pskin`은 클리어 여부를
+/// 식으로 보므로 `system_ops`를 쓰지 않는다. 나머지는 `load_select`와 같다.
 pub(crate) fn load_result(
     skin: &ScreenSkin,
     skins_dir: &Path,
     atlas_size_px: [u32; 2],
+    native: NativeSkinOptions,
     system_ops: &SystemOps,
 ) -> Option<LoadedScreen> {
     load(
         skin,
         skins_dir,
         atlas_size_px,
+        native,
+        Screen::Result,
         |path, root, settings| load_result_skin(path, root, settings, system_ops),
-        "result",
     )
 }
 
@@ -263,93 +315,263 @@ fn load(
     screen_skin: &ScreenSkin,
     skins_dir: &Path,
     atlas_size_px: [u32; 2],
-    load_skin: impl FnOnce(&Path, &Path, &SkinSettings) -> Result<SelectSkin, SkinLoadError>,
-    name: &str,
+    native: NativeSkinOptions,
+    screen: Screen,
+    load_legacy: impl FnOnce(&Path, &Path, &SkinSettings) -> Result<SelectSkin, SkinLoadError>,
 ) -> Option<LoadedScreen> {
     let relative = screen_skin.path.as_ref()?;
     let path = skins_dir.join(relative);
     let settings = skin_settings(screen_skin);
-    let skin = match load_skin(&path, skins_dir, &settings) {
-        Ok(skin) => skin,
-        Err(error) => {
+    let loaded = if prismic_skin_loader::is_native_skin(&path) {
+        load_native(&path, &settings, native.pipeline, screen).map(|skin| {
+            log::info!(
+                "{screen:?} skin: {} (native), {} parts",
+                skin.skin.title,
+                skin.skin.walk_parts().count()
+            );
+            build_native(skin, screen_skin, native.bar_scroll, atlas_size_px)
+        })
+    } else {
+        load_legacy(&path, skins_dir, &settings).map(|skin| {
+            log::info!(
+                "{screen:?} skin: {} ({} objects)",
+                skin.header.title,
+                skin.objects.len()
+            );
+            build_legacy(skin, atlas_size_px)
+        })
+    };
+    loaded
+        .inspect_err(|error| {
             log::warn!(
-                "{name} skin {}: {error}; using the plain screen",
+                "{screen:?} skin {}: {error}; using the plain screen",
                 path.display()
             );
-            return None;
-        }
-    };
-    log::info!(
-        "select skin: {name} {} ({} objects)",
-        skin.header.title,
-        skin.objects.len()
-    );
-    Some(build(skin, atlas_size_px))
+        })
+        .ok()
 }
 
-fn build(mut skin: SelectSkin, atlas_size_px: [u32; 2]) -> LoadedScreen {
-    let static_count = skin.images.len();
-    let mut streaming_sizes = vec![atlas_size_px];
-    let mut streamed = Vec::new();
-    let mut videos = Vec::new();
-    for video in &skin.videos {
-        match prismic_bga::open_looping_video(&video.path) {
-            Ok((info, frames)) => {
-                let slot = streaming_sizes.len();
-                let size_px = [info.width, info.height];
-                streaming_sizes.push(size_px);
-                streamed.push(StreamedImage {
-                    skin_image: video.image,
-                    gpu_image: static_count + slot,
-                    size_px,
-                });
-                videos.push(LoopingVideo { slot, frames });
-            }
-            Err(error) => log::warn!("skin video {}: {error}", video.path.display()),
-        }
+fn load_native(
+    path: &Path,
+    settings: &SkinSettings,
+    pipeline: SkinPipeline,
+    screen: Screen,
+) -> Result<NativeSkin, SkinLoadError> {
+    require_native_pipeline(pipeline)?;
+    prismic_skin_loader::load_native_skin(
+        path,
+        screen,
+        &prismic_skin_loader::native_settings(settings),
+        &SkinImageCache::default(),
+    )
+}
+
+/// `.pskin`을 읽기 전에 부른다. 새 경로를 켜지 않았으면 에러다.
+pub(crate) fn require_native_pipeline(pipeline: SkinPipeline) -> Result<(), SkinLoadError> {
+    match pipeline {
+        SkinPipeline::Native => Ok(()),
+        SkinPipeline::Legacy => Err(
+            "a .pskin skin needs [experimental] skin_pipeline = \"native\" in config.toml".into(),
+        ),
     }
-    let mut system_slots = Vec::new();
-    for system in &skin.system_images {
-        let slot = streaming_sizes.len();
-        let size_px = system_image_size(system.kind);
-        streaming_sizes.push(size_px);
-        streamed.push(StreamedImage {
-            skin_image: system.image,
+}
+
+/// `skin.offsets` 순서의 사용자 오프셋.
+pub(crate) fn custom_offsets(offsets: &[OffsetDef], screen_skin: &ScreenSkin) -> Vec<OffsetValue> {
+    offsets
+        .iter()
+        .map(|def| custom_offset(def, screen_skin))
+        .collect()
+}
+
+/// LR2 오프셋 알파(0~255)를 비율로 바꾼다(옛 경로 `DstOffset::from_skin`과 같다).
+const OFFSET_ALPHA_MAX: f32 = 255.0;
+
+/// 스킨이 선언하지 않은 축은 0이다(docs/skin-format.md 4.3절).
+fn custom_offset(def: &OffsetDef, skin_settings: &ScreenSkin) -> OffsetValue {
+    let Some(value) = skin_settings.offsets.get(&def.title) else {
+        return OffsetValue::default();
+    };
+    let axis = |allowed: bool, value: i32| if allowed { value as f32 } else { 0.0 };
+    OffsetValue {
+        x_px: axis(def.axes.x, value.x),
+        up_px: axis(def.axes.y, value.y),
+        w_px: axis(def.axes.w, value.w),
+        h_px: axis(def.axes.h, value.h),
+        alpha: axis(def.axes.alpha, value.a) / OFFSET_ALPHA_MAX,
+        angle_deg: axis(def.axes.angle, value.r),
+    }
+}
+
+/// 사용자가 고른 스크롤 방식. 스킨이 이미 그 방식이면 스킨의 스프링 값을 그대로 쓴다.
+fn chosen_bar_scroll(skin: BarScroll, style: Option<BarScrollStyle>) -> BarScroll {
+    match (style, skin) {
+        (None, _) | (Some(BarScrollStyle::Spring), BarScroll::Spring(_)) => skin,
+        (Some(BarScrollStyle::Classic), _) => BarScroll::Classic,
+        (Some(BarScrollStyle::Spring), BarScroll::Classic) => BarScroll::default_spring(),
+    }
+}
+
+/// 정지 이미지 뒤에 두는 스트리밍 텍스처. 슬롯 순서: 글자 아틀라스, 동영상들, 시스템 이미지들.
+struct StreamingImages {
+    sizes_px: Vec<[u32; 2]>,
+    streamed: Vec<StreamedImage>,
+    videos: Vec<LoopingVideo>,
+    system_slots: Vec<SystemSlot>,
+}
+
+impl StreamingImages {
+    /// `videos`와 `system_images`는 (스킨 이미지 번호, 내용)이다. `static_count`는 정지 이미지 텍스처 수다.
+    fn open<'a>(
+        static_count: usize,
+        atlas_size_px: [u32; 2],
+        videos: impl Iterator<Item = (usize, &'a Path)>,
+        system_images: impl Iterator<Item = (usize, SystemImage)>,
+    ) -> Self {
+        let mut images = Self {
+            sizes_px: vec![atlas_size_px],
+            streamed: Vec::new(),
+            videos: Vec::new(),
+            system_slots: Vec::new(),
+        };
+        for (skin_image, path) in videos {
+            match prismic_bga::open_looping_video(path) {
+                Ok((info, frames)) => {
+                    let slot = images.add(static_count, skin_image, [info.width, info.height]);
+                    images.videos.push(LoopingVideo { slot, frames });
+                }
+                Err(error) => log::warn!("skin video {}: {error}", path.display()),
+            }
+        }
+        for (skin_image, kind) in system_images {
+            let slot = images.add(static_count, skin_image, system_image_size(kind));
+            images.system_slots.push(SystemSlot {
+                slot,
+                kind,
+                present: false,
+                cleared: false,
+            });
+        }
+        images
+    }
+
+    fn add(&mut self, static_count: usize, skin_image: usize, size_px: [u32; 2]) -> usize {
+        let slot = self.sizes_px.len();
+        self.sizes_px.push(size_px);
+        self.streamed.push(StreamedImage {
+            skin_image,
             gpu_image: static_count + slot,
             size_px,
         });
-        system_slots.push(SystemSlot {
-            slot,
-            kind: system.kind,
-            present: false,
-            cleared: false,
-        });
+        slot
     }
-    let blank_len = system_slots
+}
+
+fn build_legacy(mut skin: SelectSkin, atlas_size_px: [u32; 2]) -> LoadedScreen {
+    let streaming = StreamingImages::open(
+        skin.images.len(),
+        atlas_size_px,
+        skin.videos
+            .iter()
+            .map(|video| (video.image, video.path.as_path())),
+        skin.system_images
+            .iter()
+            .map(|system| (system.image, system.kind)),
+    );
+    let renderer = SelectRenderer::new(&skin, &streaming.streamed);
+    let resolution = skin.header.resolution;
+    build(
+        std::mem::take(&mut skin.images),
+        streaming,
+        ScreenRenderer::Legacy(Box::new(renderer)),
+        [resolution.width_px, resolution.height_px],
+        skin.scene_times,
+    )
+}
+
+fn build_native(
+    native: NativeSkin,
+    screen_skin: &ScreenSkin,
+    bar_scroll: Option<BarScrollStyle>,
+    atlas_size_px: [u32; 2],
+) -> LoadedScreen {
+    let NativeSkin { skin, images, .. } = native;
+    let streaming = StreamingImages::open(
+        images.len(),
+        atlas_size_px,
+        skin.videos
+            .iter()
+            .enumerate()
+            .map(|(index, path)| (skin.images.len() + index, path.as_path())),
+        skin.images
+            .iter()
+            .enumerate()
+            .filter_map(|(index, image)| match image {
+                ImageDef::System(kind) => Some((index, prismic_skin_loader::system_image(*kind))),
+                ImageDef::File(_) => None,
+            }),
+    );
+    let sizes: Vec<_> = images
+        .iter()
+        .map(|image| image.as_ref().map(|image| [image.width, image.height]))
+        .collect();
+    let coordinate_size_px = [skin.width, skin.height];
+    let scene_times = SceneTimes {
+        start_input_ms: skin.scene.input_start_ms,
+        load_start_ms: skin.scene.load_start_ms,
+        load_end_ms: skin.scene.load_end_ms,
+        play_start_ms: skin.scene.play_start_ms,
+        fade_out_ms: skin.scene.fade_out_ms,
+        close_ms: skin.scene.close_ms,
+        finish_margin_ms: skin.scene.finish_margin_ms,
+        scene_ms: skin.scene.scene_ms,
+    };
+    let custom_offsets = custom_offsets(&skin.offsets, screen_skin);
+    let mut renderer = NativeRenderer::new(skin, &sizes);
+    renderer.set_bar_scroll(chosen_bar_scroll(renderer.bar_scroll(), bar_scroll));
+    for streamed in &streaming.streamed {
+        renderer.stream_image(*streamed);
+    }
+    build(
+        images,
+        streaming,
+        ScreenRenderer::Native {
+            renderer: Box::new(renderer),
+            custom_offsets,
+        },
+        coordinate_size_px,
+        scene_times,
+    )
+}
+
+fn build(
+    images: Vec<Option<SkinImage>>,
+    streaming: StreamingImages,
+    renderer: ScreenRenderer,
+    coordinate_size_px: [u32; 2],
+    scene_times: SceneTimes,
+) -> LoadedScreen {
+    let blank_len = streaming
+        .system_slots
         .iter()
         .map(|slot| system_image_len(slot.kind))
         .max()
         .unwrap_or(0);
-    let renderer = SelectRenderer::new(&skin, &streamed);
-    let resolution = skin.header.resolution;
     let screen = SkinnedScreen {
         renderer,
-        coordinate_size_px: [resolution.width_px, resolution.height_px],
-        scene_times: skin.scene_times,
-        videos,
-        system_slots,
+        coordinate_size_px,
+        scene_times,
+        videos: streaming.videos,
+        system_slots: streaming.system_slots,
         loader: SystemImageLoader::start(),
         blank_rgba: vec![0; blank_len],
         epoch: Instant::now(),
         state: None,
-        atlas_image: static_count,
-    };
-    let images = SkinImages {
-        images: std::mem::take(&mut skin.images),
+        atlas_image: images.len(),
     };
     LoadedScreen {
-        images,
-        streaming_sizes_px: streaming_sizes,
+        images: SkinImages { images },
+        streaming_sizes_px: streaming.sizes_px,
         screen,
     }
 }
@@ -388,6 +610,9 @@ impl SkinnedScreen {
     pub(crate) fn start(&mut self, images: SystemImagePaths<'_>) {
         let now_ns = self.now_ns();
         self.state = Some(SelectState::new(now_ns, self.scene_times.start_input_ms));
+        if let ScreenRenderer::Native { renderer, .. } = &mut self.renderer {
+            renderer.reset();
+        }
         self.request_system_images(images);
     }
 
@@ -455,12 +680,14 @@ impl SkinnedScreen {
         self.loader.request(jobs);
     }
 
+    /// `screen_scale`은 스킨 1px이 차지하는 화면 px 수다.
     pub(crate) fn draw(
         &mut self,
         values: &dyn ScreenValues,
         text: &mut TextRenderer,
         sprites: &mut SpriteList,
         uploader: &mut TextureUploader<'_>,
+        screen_scale: f32,
     ) {
         let now_ns = self.now_ns();
         let Some(state) = &mut self.state else {
@@ -499,8 +726,23 @@ impl SkinnedScreen {
             text,
             image: self.atlas_image,
         };
-        self.renderer
-            .draw(state, &source, &mut font, now_ns, sprites);
+        match &mut self.renderer {
+            ScreenRenderer::Legacy(renderer) => {
+                renderer.draw(state, &source, &mut font, now_ns, sprites);
+            }
+            ScreenRenderer::Native {
+                renderer,
+                custom_offsets,
+            } => {
+                let source = LegacyScreenSource {
+                    state,
+                    values: &source,
+                    custom_offsets,
+                    now_ns,
+                };
+                renderer.draw(now_ns, &source, None, &mut font, sprites, screen_scale);
+            }
+        }
     }
 }
 
@@ -560,6 +802,8 @@ pub(crate) struct SelectView<'a> {
     pub note_columns: &'a [NoteColumn],
     /// `SelectSource::bar_scroll`.
     pub bar_scroll: f32,
+    /// `SelectSource::bar_list_id`.
+    pub list_id: u64,
     /// 열린 폴더 제목. 최상위면 빈 문자열이다.
     pub directory: &'a str,
     pub play_totals: PlayTotals,
@@ -712,6 +956,10 @@ pub(crate) trait ScreenValues {
     fn bar_scroll(&self) -> f32 {
         0.0
     }
+    /// `SelectSource::bar_list_id`.
+    fn bar_list_id(&self) -> u64 {
+        0
+    }
 }
 
 struct SourceWithPresence<'a> {
@@ -766,6 +1014,10 @@ impl SelectSource for SourceWithPresence<'_> {
 
     fn bar_scroll(&self) -> f32 {
         self.values.bar_scroll()
+    }
+
+    fn bar_list_id(&self) -> u64 {
+        self.values.bar_list_id()
     }
 }
 
@@ -1041,6 +1293,10 @@ impl ScreenValues for SelectView<'_> {
         self.bar_scroll
     }
 
+    fn bar_list_id(&self) -> u64 {
+        self.list_id
+    }
+
     fn text(&self, id: i32) -> &str {
         use property::*;
         if id == STRING_DIRECTORY {
@@ -1286,6 +1542,7 @@ mod tests {
             best_records,
             note_columns: &[],
             bar_scroll: 0.0,
+            list_id: 0,
             directory: "",
             play_totals: PlayTotals::of(best_records),
             settings: SelectSettings {
@@ -1432,5 +1689,49 @@ mod tests {
         assert!(view.op(OPTION_BPMCHANGE, presence) && !view.op(OPTION_NO_BPMCHANGE, presence));
         let labels = view.bar(0).labels;
         assert!(labels.charge_note && labels.mine && !labels.random);
+    }
+
+    #[test]
+    fn the_bar_scroll_setting_keeps_the_skin_spring() {
+        use prismic_pskin::spring::Spring;
+
+        let skin_spring = BarScroll::Spring(Spring::new(0.5, 0.3));
+        let classic = Some(BarScrollStyle::Classic);
+        let spring = Some(BarScrollStyle::Spring);
+        assert_eq!(chosen_bar_scroll(skin_spring, None), skin_spring);
+        assert_eq!(chosen_bar_scroll(skin_spring, spring), skin_spring);
+        assert_eq!(chosen_bar_scroll(skin_spring, classic), BarScroll::Classic);
+        assert_eq!(
+            chosen_bar_scroll(BarScroll::Classic, spring),
+            BarScroll::default_spring()
+        );
+    }
+
+    #[test]
+    fn native_screens_load_only_in_the_native_pipeline() {
+        let skins_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/skin-examples");
+        let load = |file: &str, pipeline| {
+            let skin = ScreenSkin {
+                path: Some(PathBuf::from("minimal-screens").join(file)),
+                ..ScreenSkin::default()
+            };
+            let native = NativeSkinOptions {
+                pipeline,
+                bar_scroll: None,
+            };
+            load_select(&skin, &skins_dir, [64, 64], native)
+        };
+        assert!(load("select.pskin", SkinPipeline::Legacy).is_none());
+        assert!(load("decide.pskin", SkinPipeline::Native).is_none());
+
+        let loaded = load("select.pskin", SkinPipeline::Native).unwrap();
+        // 그림 둘과 시스템 이미지 둘. 시스템 이미지는 글자 아틀라스 뒤 스트리밍 텍스처로 간다.
+        assert_eq!(loaded.images.len(), 4);
+        assert_eq!(
+            loaded.streaming_sizes_px,
+            [[64, 64], STAGE_FILE_SIZE_PX, BANNER_SIZE_PX]
+        );
+        assert_eq!(loaded.screen.atlas_image(), 4);
+        assert_eq!(loaded.screen.scene_times().start_input_ms, 300);
     }
 }

@@ -645,6 +645,19 @@ pub enum BarScroll {
     Spring(Spring),
 }
 
+impl BarScroll {
+    pub const DEFAULT_SPRING_DURATION_MS: f32 = 300.0;
+    pub const DEFAULT_SPRING_BOUNCE: f32 = 0.0;
+
+    /// 값을 적지 않은 `scroll="spring"`.
+    pub fn default_spring() -> Self {
+        Self::Spring(Spring::new(
+            Self::DEFAULT_SPRING_DURATION_MS / 1000.0,
+            Self::DEFAULT_SPRING_BOUNCE,
+        ))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct BarSlot {
     /// 선택한 칸(`BarListPart::center`)에서만 쓴다.

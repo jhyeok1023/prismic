@@ -713,7 +713,7 @@ bar-list center=8 {
 }
 ```
 
-- 스크롤: `scroll="classic"`(기본)은 beatoraja `BarRenderer`처럼 움직인다. 한 칸 움직이는 동안 남은 비율만큼 이웃 칸 쪽으로 자리만 선형으로 옮긴다. `scroll="spring"`이면 목록 위치가 7.7절 `spring`으로 선택한 곡을 따라간다(`scroll-duration-ms`, `scroll-bounce`). 사용자 설정(`[select] bar_scroll`)이 있으면 스킨 값보다 우선한다.
+- 스크롤: `scroll="classic"`(기본)은 beatoraja `BarRenderer`처럼 움직인다. 한 칸 움직이는 동안 남은 비율만큼 이웃 칸 쪽으로 자리만 선형으로 옮긴다. `scroll="spring"`이면 목록 위치가 7.7절 `spring`으로 선택한 곡을 따라간다(`scroll-duration-ms`, `scroll-bounce`). 사용자 설정(`[select] bar_scroll = "classic"`·`"spring"`)이 있으면 스킨 값보다 우선한다. 설정이 `spring`이어도 스킨이 `scroll="spring"`이면 스킨의 길이와 bounce를 쓰고, `classic`이면 기본값(300ms, bounce 0)을 쓴다.
 - 칸은 0~59(beatoraja `SkinBar`와 같은 60칸)이고 `center`가 선택한 곡 칸이다. `on`은 선택한 칸에서만 쓴다. 선택한 칸에 `on`이 없으면 `off`를 쓴다.
 - 스프링은 같은 목록 안에서 선택이 바뀔 때마다(여러 칸을 건너뛰어도) 쓴다. 목록 끝과 처음은 이어져 있어 가까운 쪽으로 돈다. 폴더를 열거나 닫아 목록이 바뀌면 스프링 없이 바로 옮긴다.
 - 스프링으로 움직이는 동안에는 이웃 칸과 자리뿐 아니라 크기·색·각도·배율도 섞는다. 가운데 칸에는 가장 가까운 바가 오므로 `on` 모양은 스크롤이 절반을 넘을 때 새 바로 넘어간다.

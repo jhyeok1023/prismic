@@ -15,9 +15,9 @@ use iced::widget::{
 };
 use iced::{Element, Font, Length, Size, Subscription, Task};
 use prismic_config::{
-    Config, GREEN_NUMBER_RANGE, KeysConfig, Language, MAX_FPS_CHOICES, OFFSET_MS_RANGE,
-    OffsetValue, PresentModeSetting, QUANTUM_FRAME_CHOICES, Resolution, STANDARD_RESOLUTIONS,
-    ScreenSkin, SkinPipeline, SkinResolutionChoice, WHITE_NUMBER_RANGE,
+    BarScrollStyle, Config, GREEN_NUMBER_RANGE, KeysConfig, Language, MAX_FPS_CHOICES,
+    OFFSET_MS_RANGE, OffsetValue, PresentModeSetting, QUANTUM_FRAME_CHOICES, Resolution,
+    STANDARD_RESOLUTIONS, ScreenSkin, SkinPipeline, SkinResolutionChoice, WHITE_NUMBER_RANGE,
 };
 
 use i18n::{Text, tr};
@@ -30,6 +30,12 @@ const MIXER_SAMPLE_RATE_HZ: f64 = 48_000.0;
 const SPACING: f32 = 8.0;
 const PADDING: f32 = 16.0;
 const LABEL_WIDTH: f32 = 160.0;
+/// `[select] bar_scroll`에 고를 수 있는 값. `None`은 스킨이 정한 대로다.
+const BAR_SCROLL_CHOICES: [Option<BarScrollStyle>; 3] = [
+    None,
+    Some(BarScrollStyle::Classic),
+    Some(BarScrollStyle::Spring),
+];
 const PANEL_SLOT_START: usize = KeysConfig::PANEL_START_SLOT;
 
 fn main() -> iced::Result {
@@ -166,6 +172,7 @@ enum Message {
     BgaToggled(bool),
     DiscordToggled(bool),
     SkinPipelineSelected(usize),
+    BarScrollSelected(usize),
     KeyCaptureStarted(usize),
     KeyEvent(keyboard::Event),
     KeysReset,
@@ -365,6 +372,11 @@ impl Launcher {
             Message::SkinPipelineSelected(index) => {
                 if let Some(pipeline) = SkinPipeline::ALL.get(index) {
                     self.config.experimental.skin_pipeline = *pipeline;
+                }
+            }
+            Message::BarScrollSelected(index) => {
+                if let Some(style) = BAR_SCROLL_CHOICES.get(index) {
+                    self.config.select.bar_scroll = *style;
                 }
             }
             Message::KeyCaptureStarted(slot) => {
@@ -1069,6 +1081,23 @@ impl Launcher {
             .iter()
             .position(|pipeline| *pipeline == current)
             .and_then(|index| choices.get(index).cloned());
+        let scroll_choices: Vec<LabelChoice> = BAR_SCROLL_CHOICES
+            .iter()
+            .enumerate()
+            .map(|(index, style)| LabelChoice {
+                index,
+                label: match style {
+                    None => tr(language, Text::BarScrollSkin),
+                    Some(BarScrollStyle::Classic) => tr(language, Text::BarScrollClassic),
+                    Some(BarScrollStyle::Spring) => tr(language, Text::BarScrollSpring),
+                }
+                .to_owned(),
+            })
+            .collect();
+        let selected_scroll = BAR_SCROLL_CHOICES
+            .iter()
+            .position(|style| *style == self.config.select.bar_scroll)
+            .and_then(|index| scroll_choices.get(index).cloned());
         column![
             checkbox(self.config.discord.rich_presence)
                 .font(self.font)
@@ -1079,6 +1108,15 @@ impl Launcher {
                 tr(language, Text::SkinPipeline),
                 pick_list(choices, selected, |choice: LabelChoice| {
                     Message::SkinPipelineSelected(choice.index)
+                })
+                .font(self.font)
+                .width(Length::Fill),
+            ),
+            labeled(
+                self.font,
+                tr(language, Text::BarScroll),
+                pick_list(scroll_choices, selected_scroll, |choice: LabelChoice| {
+                    Message::BarScrollSelected(choice.index)
                 })
                 .font(self.font)
                 .width(Length::Fill),

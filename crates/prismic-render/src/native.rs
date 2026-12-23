@@ -19,19 +19,19 @@ use prismic_pskin::model::{
     BarScroll, CompiledSkin, GroupPart, NoteChartKind, OffsetId, Part, Span,
 };
 use prismic_pskin::names::{PropId, TimerId};
-use prismic_pskin::spring::Spring;
 
 use crate::affine::Affine;
 use crate::bga::BgaState;
 use crate::layout::{ImageSize, NoteProgress};
 use crate::result_graph::{BpmGraph, GaugeHistory, NoteColumn, TimingHistory};
+use crate::select_draw::StreamedImage;
 use crate::skin_parts::SystemFont;
 use crate::skin_state::GaugeScale;
 use crate::sprites::SpriteList;
 
-use bars::SpringScroll;
+use bars::{BarView, SpringScroll};
 pub use bars::{NativeBar, NativeBarList};
-pub use legacy::LegacyPlaySource;
+pub use legacy::{LegacyPlaySource, LegacyScreenSource};
 use place::Ctx;
 use play::PlayState;
 use timeline::Timeline;
@@ -84,8 +84,10 @@ pub trait NativeSource: Values {
         ""
     }
 
-    /// 그루브 게이지를 칸으로 나눌 기준(%).
-    fn gauge_scale(&self) -> GaugeScale;
+    /// 그루브 게이지를 칸으로 나눌 기준(%). `None`이면 게이지를 그리지 않는다.
+    fn gauge_scale(&self) -> Option<GaugeScale> {
+        None
+    }
 
     /// 타이밍 그래프. `None`이면 그리지 않는다.
     fn timing_history(&self) -> Option<TimingHistory<'_>> {
@@ -130,17 +132,26 @@ pub struct NativePlayFrame<'a> {
     pub bga: Option<&'a BgaState>,
 }
 
+/// 스킨 이미지 하나.
+#[derive(Debug, Clone, Copy)]
+struct ImageSlot {
+    /// 모르면 그 그림은 그리지 않는다.
+    size_px: ImageSize,
+    /// 스프라이트에 쓸 텍스처 번호. `stream_image`로 옮기지 않으면 이미지 번호와 같다.
+    texture: usize,
+}
+
 /// 컴파일된 스킨 하나를 그리는 렌더러.
 #[derive(Debug)]
 pub struct NativeRenderer {
     skin: CompiledSkin,
-    /// 이미지, 동영상 순서(`Media::Video(i)`는 `images.len() + i`번). 모르는 크기는 `None`이다.
-    sizes: Vec<ImageSize>,
+    /// 이미지, 동영상 순서(`Media::Video(i)`는 `images.len() + i`번).
+    images: Vec<ImageSlot>,
     timeline: Timeline,
     play: PlayState,
-    bar_scroll: SpringScroll,
-    /// 스킨의 `bar-list`가 `scroll="spring"`일 때만 있다.
-    bar_spring: Option<Spring>,
+    spring_scroll: SpringScroll,
+    /// 처음에는 스킨의 `bar-list` 값이다. `bar-list`가 없으면 쓰지 않는다.
+    bar_scroll: BarScroll,
     /// 글리프를 미리 만들어 둔 화면 배율.
     prewarmed_screen_scale: Option<f32>,
 }
@@ -149,25 +160,27 @@ impl NativeRenderer {
     /// `image_sizes`는 `skin.images`, `skin.videos` 순서의 픽셀 크기다. 모자라면 그 그림은 그리지 않는다.
     /// 스프라이트 번호(`SpriteList::push`의 `image`)도 같은 순서다.
     pub fn new(skin: CompiledSkin, image_sizes: &[ImageSize]) -> Self {
-        let mut sizes = vec![None; skin.images.len() + skin.videos.len()];
-        for (slot, size) in sizes.iter_mut().zip(image_sizes) {
-            *slot = *size;
-        }
+        let images = (0..skin.images.len() + skin.videos.len())
+            .map(|image| ImageSlot {
+                size_px: image_sizes.get(image).copied().flatten(),
+                texture: image,
+            })
+            .collect();
         let timeline = Timeline::new(&skin);
-        let bar_spring = skin.walk_parts().find_map(|part| match part {
-            Part::BarList(bars) => match bars.scroll {
-                BarScroll::Spring(spring) => Some(spring),
-                BarScroll::Classic => None,
-            },
-            _ => None,
-        });
+        let bar_scroll = skin
+            .walk_parts()
+            .find_map(|part| match part {
+                Part::BarList(bars) => Some(bars.scroll),
+                _ => None,
+            })
+            .unwrap_or(BarScroll::Classic);
         Self {
             skin,
-            sizes,
+            images,
             timeline,
             play: PlayState::new(),
-            bar_scroll: SpringScroll::default(),
-            bar_spring,
+            spring_scroll: SpringScroll::default(),
+            bar_scroll,
             prewarmed_screen_scale: None,
         }
     }
@@ -176,11 +189,32 @@ impl NativeRenderer {
         &self.skin
     }
 
+    /// 이미지 번호와 다른 텍스처에 올린 그림(동영상, 곡마다 바뀌는 이미지)을 그 텍스처로 그린다.
+    /// 스킨에 없는 이미지 번호는 무시한다.
+    pub fn stream_image(&mut self, streamed: StreamedImage) {
+        if let Some(slot) = self.images.get_mut(streamed.skin_image) {
+            *slot = ImageSlot {
+                size_px: Some(streamed.size_px),
+                texture: streamed.gpu_image,
+            };
+        }
+    }
+
+    pub fn bar_scroll(&self) -> BarScroll {
+        self.bar_scroll
+    }
+
+    /// 스킨의 `bar-list` 스크롤 방식을 덮어쓴다.
+    pub fn set_bar_scroll(&mut self, scroll: BarScroll) {
+        self.bar_scroll = scroll;
+        self.spring_scroll.reset();
+    }
+
     /// 장면이 시작될 때 부른다. 물리·사용자 타이머·노트 진행 위치·곡 바 스크롤을 처음으로 돌린다.
     pub fn reset(&mut self) {
         self.timeline.reset();
         self.play.reset();
-        self.bar_scroll.reset();
+        self.spring_scroll.reset();
     }
 
     /// `text` 부품의 글리프를 미리 만들어 플레이 중 처음 래스터화하며 할당하지 않게 한다.
@@ -195,7 +229,7 @@ impl NativeRenderer {
         self.prewarmed_screen_scale = Some(screen_scale);
         Ctx::new(
             &self.skin,
-            &self.sizes,
+            &self.images,
             &self.timeline,
             source,
             screen_scale,
@@ -220,20 +254,24 @@ impl NativeRenderer {
         }
         self.timeline.advance(&self.skin, now_ns, source);
         // 숨은 그룹 안에 있어도 스크롤은 계속 진행한다.
-        if let (Some(spring), Some(list)) = (self.bar_spring, source.bar_list()) {
-            self.bar_scroll.advance(spring, list, self.timeline.dt_sec);
+        if let (BarScroll::Spring(spring), Some(list)) = (self.bar_scroll, source.bar_list()) {
+            self.spring_scroll
+                .advance(spring, list, self.timeline.dt_sec);
         }
         PartDrawer {
             ctx: Ctx::new(
                 &self.skin,
-                &self.sizes,
+                &self.images,
                 &self.timeline,
                 source,
                 screen_scale,
             ),
             play,
             state: &mut self.play,
-            bar_scroll: &self.bar_scroll,
+            bar_view: BarView {
+                scroll: self.bar_scroll,
+                spring: &self.spring_scroll,
+            },
             system,
             out,
         }
@@ -246,7 +284,7 @@ struct PartDrawer<'a> {
     ctx: Ctx<'a>,
     play: Option<&'a NativePlayFrame<'a>>,
     state: &'a mut PlayState,
-    bar_scroll: &'a SpringScroll,
+    bar_view: BarView<'a>,
     system: &'a mut dyn SystemFont,
     out: &'a mut SpriteList,
 }
@@ -315,7 +353,7 @@ impl PartDrawer<'_> {
             Part::GaugeChart(chart) => ctx.draw_gauge_chart(chart, out),
             Part::NoteChart(chart) => ctx.draw_note_chart(chart, self.play.is_some(), out),
             Part::BpmChart(chart) => ctx.draw_bpm_chart(chart, out),
-            Part::BarList(bars) => ctx.draw_bar_list(bars, self.bar_scroll, self.system, out),
+            Part::BarList(bars) => ctx.draw_bar_list(bars, self.bar_view, self.system, out),
         }
     }
 

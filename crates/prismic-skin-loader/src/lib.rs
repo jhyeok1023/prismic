@@ -10,9 +10,10 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 
 use prismic_pskin::CompiledSkin;
-use prismic_pskin::model::ImageDef;
+use prismic_pskin::model::{self, ImageDef, Screen};
 use prismic_skin::{
-    PlaySkin, PlaySkinLoad, SelectSkin, SkinImage, SkinImageCache, SkinSettings, SystemOps,
+    PlaySkin, PlaySkinLoad, SelectSkin, SkinImage, SkinImageCache, SkinSettings, SystemImage,
+    SystemOps,
 };
 
 pub type SkinLoadError = Box<dyn Error + Send + Sync>;
@@ -41,13 +42,21 @@ pub struct NativeSkin {
 ///
 /// # Errors
 ///
-/// 문법·컴파일 오류(파일·줄·열이 붙는다).
+/// 문법·컴파일 오류(파일·줄·열이 붙는다), 스킨의 `screen`이 `screen`과 다름.
 pub fn load_native_skin(
     path: &Path,
+    screen: Screen,
     settings: &prismic_pskin::Settings,
     image_cache: &SkinImageCache,
 ) -> Result<NativeSkin, SkinLoadError> {
     let skin = compile_native_skin(path, settings)?;
+    if skin.screen != screen {
+        return Err(format!(
+            "this skin is for the {:?} screen, not {screen:?}",
+            skin.screen
+        )
+        .into());
+    }
     let mut image_paths: Vec<Option<PathBuf>> = skin
         .images
         .iter()
@@ -141,6 +150,7 @@ pub fn preload_play_skin_images(
     if is_native_skin(skin_path) {
         let native = load_native_skin(
             skin_path,
+            Screen::Play,
             &native_settings(settings),
             &SkinImageCache::default(),
         )?;
@@ -160,6 +170,15 @@ pub fn preload_play_skin_images(
     Ok(prismic_skin::preload_play_skin_images(
         skin_path, skins_dir, settings, system_ops, font_chars,
     )?)
+}
+
+/// `.pskin`의 곡별 이미지에 해당하는 옛 모델의 종류.
+pub fn system_image(kind: model::SystemImage) -> SystemImage {
+    match kind {
+        model::SystemImage::StageFile => SystemImage::StageFile,
+        model::SystemImage::Banner => SystemImage::Banner,
+        model::SystemImage::BackBmp => SystemImage::BackBmp,
+    }
 }
 
 /// 옛 모델의 스킨 설정에서 `.pskin` 컴파일 설정(옵션·파일 선택 제목 → 고른 값)을 만든다.
@@ -225,25 +244,43 @@ pub fn load_result_skin(
 mod tests {
     use super::*;
 
+    fn example(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/skin-examples")
+            .join(name)
+    }
+
+    fn load(name: &str, screen: Screen) -> Result<NativeSkin, SkinLoadError> {
+        load_native_skin(
+            &example(name),
+            screen,
+            &prismic_pskin::Settings::default(),
+            &SkinImageCache::default(),
+        )
+    }
+
     /// 저장소에 둔 손으로 쓴 예제 스킨이 형식 변경 뒤에도 컴파일되는지 본다.
     #[test]
-    fn example_play_skins_compile_and_decode_images() {
-        for name in ["minimal-play", "prismic-play"] {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../docs/skin-examples")
-                .join(name)
-                .join("play.pskin");
-            let native = load_native_skin(
-                &path,
-                &prismic_pskin::Settings::default(),
-                &SkinImageCache::default(),
-            )
-            .unwrap_or_else(|error| panic!("{error}"));
+    fn example_skins_compile_and_decode_images() {
+        for (name, screen) in [
+            ("minimal-play/play.pskin", Screen::Play),
+            ("prismic-play/play.pskin", Screen::Play),
+            ("minimal-screens/select.pskin", Screen::Select),
+            ("minimal-screens/decide.pskin", Screen::Decide),
+            ("minimal-screens/result.pskin", Screen::Result),
+        ] {
+            let native = load(name, screen).unwrap_or_else(|error| panic!("{error}"));
             assert!(native.skin.validate(), "{name}");
             let decoded = native.images.iter().flatten().count();
             let files = native.image_paths.iter().flatten().count();
             assert_eq!(decoded, files, "{name}");
             assert!(files > 0, "{name}");
         }
+    }
+
+    #[test]
+    fn a_skin_for_another_screen_is_an_error() {
+        let error = load("minimal-play/play.pskin", Screen::Select).unwrap_err();
+        assert!(error.to_string().contains("Play"), "{error}");
     }
 }

@@ -11,7 +11,7 @@ use prismic_bga::BgaLoadResult;
 use prismic_bms::{Chart, LaneOption, NoteKind, load_chart_file};
 use prismic_config::{ScreenSkin, SkinPipeline};
 use prismic_library::Difficulty;
-use prismic_pskin::model::{ImageDef, OffsetDef, Part};
+use prismic_pskin::model::{ImageDef, Part, Screen};
 use prismic_render::OffsetValue;
 use prismic_skin::{
     PlaySkin, PlaySkinLoad, SkinImage, SkinImageCache, SkinObject, SystemImage, SystemOps,
@@ -289,14 +289,10 @@ fn load_and_report_skin(
     let system_ops = play_system_ops(&ChartTraits::of(chart), options);
     let settings = crate::select_skin::skin_settings(skin_settings);
     if prismic_skin_loader::is_native_skin(skin_path) {
-        if pipeline != SkinPipeline::Native {
-            return Err(
-                "a .pskin skin needs [experimental] skin_pipeline = \"native\" in config.toml"
-                    .into(),
-            );
-        }
+        crate::select_skin::require_native_pipeline(pipeline)?;
         let mut skin = prismic_skin_loader::load_native_skin(
             skin_path,
+            Screen::Play,
             &prismic_skin_loader::native_settings(&settings),
             image_cache,
         )?;
@@ -310,12 +306,7 @@ fn load_and_report_skin(
             skin.images.len(),
             started.elapsed().as_secs_f64()
         );
-        let custom_offsets = skin
-            .skin
-            .offsets
-            .iter()
-            .map(|def| custom_offset(def, skin_settings))
-            .collect();
+        let custom_offsets = crate::select_skin::custom_offsets(&skin.skin.offsets, skin_settings);
         return Ok(PlaySkinModel::Native(Box::new(NativePlaySkin {
             skin,
             system_ops,
@@ -332,25 +323,6 @@ fn load_and_report_skin(
     fill_system_images(&mut skin, chart);
     print_skin_summary(&skin, started.elapsed().as_secs_f64());
     Ok(PlaySkinModel::Legacy(Box::new(skin)))
-}
-
-/// LR2 오프셋 알파(0~255)를 비율로 바꾼다(옛 경로 `DstOffset::from_skin`과 같다).
-const OFFSET_ALPHA_MAX: f32 = 255.0;
-
-/// 스킨이 선언하지 않은 축은 0이다(docs/skin-format.md 4.3절).
-fn custom_offset(def: &OffsetDef, skin_settings: &ScreenSkin) -> OffsetValue {
-    let Some(value) = skin_settings.offsets.get(&def.title) else {
-        return OffsetValue::default();
-    };
-    let axis = |allowed: bool, value: i32| if allowed { value as f32 } else { 0.0 };
-    OffsetValue {
-        x_px: axis(def.axes.x, value.x),
-        up_px: axis(def.axes.y, value.y),
-        w_px: axis(def.axes.w, value.w),
-        h_px: axis(def.axes.h, value.h),
-        alpha: axis(def.axes.alpha, value.a) / OFFSET_ALPHA_MAX,
-        angle_deg: axis(def.axes.angle, value.r),
-    }
 }
 
 /// 로드 때 정해지는 op를 고르는 차트의 성질.
@@ -445,14 +417,10 @@ fn fill_system_images(skin: &mut PlaySkin, chart: &Chart) {
 
 fn fill_native_system_images(skin: &mut NativeSkin, chart: &Chart) {
     for (index, def) in skin.skin.images.iter().enumerate() {
-        let kind = match def {
-            ImageDef::System(prismic_pskin::model::SystemImage::StageFile) => {
-                SystemImage::StageFile
-            }
-            ImageDef::System(prismic_pskin::model::SystemImage::Banner) => SystemImage::Banner,
-            ImageDef::System(prismic_pskin::model::SystemImage::BackBmp) => SystemImage::BackBmp,
-            ImageDef::File(_) => continue,
+        let ImageDef::System(kind) = def else {
+            continue;
         };
+        let kind = prismic_skin_loader::system_image(*kind);
         if let Some(image) = chart_system_image(kind, chart)
             && let Some(target) = skin.images.get_mut(index)
         {

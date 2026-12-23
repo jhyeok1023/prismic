@@ -3,18 +3,19 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use prismic_bms::{Lane, Note, NoteKind};
 use prismic_pskin::expr::{Slot, Values};
-use prismic_pskin::model::{NoteChartKind, OffsetId};
+use prismic_pskin::model::{BarScroll, NoteChartKind, OffsetId};
 use prismic_pskin::names::{PropId, TimerId, prop, timer};
 use prismic_pskin::{Settings, load};
 
 use super::{
-    NativeBar, NativeBarList, NativePlayFrame, NativeRenderer, NativeSource, RunningTimer,
+    LegacyScreenSource, NativeBar, NativeBarList, NativePlayFrame, NativeRenderer, NativeSource,
+    OffsetValue, RunningTimer,
 };
 use crate::layout::NoteProgress;
 use crate::result_graph::{
     BpmGraph, GaugeHistory, NOTE_CHART_CATEGORY_COUNT, NoteColumn, TimingHistory,
 };
-use crate::select_draw::{BarKind, BarLabels};
+use crate::select_draw::{BarInfo, BarKind, BarLabels, SelectSource, SelectState, StreamedImage};
 use crate::skin_parts::SystemFont;
 use crate::skin_state::{GaugeScale, RecentOffsets};
 use crate::sprites::{SpriteBlend, SpriteInstance, SpriteList, SpriteQuad};
@@ -99,11 +100,11 @@ impl NativeSource for Source {
         }
     }
 
-    fn gauge_scale(&self) -> GaugeScale {
-        GaugeScale {
+    fn gauge_scale(&self) -> Option<GaugeScale> {
+        Some(GaugeScale {
             clear_percent: 80.0,
             max_percent: 100.0,
-        }
+        })
     }
 }
 
@@ -824,11 +825,11 @@ impl NativeSource for ChartSource {
         (id == timer::SCENE).then_some(running(self.scene_ms))
     }
 
-    fn gauge_scale(&self) -> GaugeScale {
-        GaugeScale {
+    fn gauge_scale(&self) -> Option<GaugeScale> {
+        Some(GaugeScale {
             clear_percent: 80.0,
             max_percent: 100.0,
-        }
+        })
     }
 
     fn timing_history(&self) -> Option<TimingHistory<'_>> {
@@ -1072,11 +1073,11 @@ impl NativeSource for BarSource {
         (id == timer::SCENE).then_some(running(0.0))
     }
 
-    fn gauge_scale(&self) -> GaugeScale {
-        GaugeScale {
+    fn gauge_scale(&self) -> Option<GaugeScale> {
+        Some(GaugeScale {
             clear_percent: 80.0,
             max_percent: 100.0,
-        }
+        })
     }
 
     fn bar_list(&self) -> Option<&dyn NativeBarList> {
@@ -1594,4 +1595,224 @@ fn prewarm_covers_hidden_text_and_follows_the_screen_scale() {
 
     draw_text_skin(&mut renderer, &Source::default(), &mut font, 2.0);
     assert_eq!(font.px_sizes, [40]);
+}
+
+/// 옛 번호로 값을 주는 곡 선택 화면. 바는 LR2 램프 번호 0·1·3·6 순서로 넷이고 모두 곡이다.
+#[derive(Default)]
+struct LegacyBars {
+    selected: usize,
+    list_id: u64,
+}
+
+const LR2_LAMPS: [usize; 4] = [0, 1, 3, 6];
+
+impl SelectSource for LegacyBars {
+    fn bar_count(&self) -> usize {
+        LR2_LAMPS.len()
+    }
+
+    fn bar(&self, index: usize) -> BarInfo<'_> {
+        let mut lamp_distribution = [0; prismic_skin::BAR_LAMP_KIND_COUNT];
+        for (count, lamp) in (10..).zip(LR2_LAMPS) {
+            lamp_distribution[lamp] = count;
+        }
+        BarInfo {
+            kind: BarKind::Song,
+            title: "Song",
+            level: Some(index as i32),
+            difficulty: 3,
+            lamp: LR2_LAMPS[index],
+            labels: BarLabels::default(),
+            lamp_distribution,
+            rank_distribution: [0; 28],
+        }
+    }
+
+    fn selected_bar(&self) -> usize {
+        self.selected
+    }
+
+    /// 2 = 곡 바, 90 = 클리어.
+    fn op(&self, id: i32) -> bool {
+        [2, 90].contains(&id)
+    }
+
+    fn number(&self, id: i32) -> Option<i32> {
+        (id == 71).then_some(1234)
+    }
+
+    fn text(&self, _id: i32) -> &str {
+        "text"
+    }
+
+    fn rate(&self, _id: i32) -> f32 {
+        0.5
+    }
+
+    fn bar_list_id(&self) -> u64 {
+        self.list_id
+    }
+}
+
+fn screen_source<'a>(
+    state: &'a SelectState,
+    values: &'a LegacyBars,
+    custom_offsets: &'a [OffsetValue],
+    now_ms: i64,
+) -> LegacyScreenSource<'a> {
+    LegacyScreenSource {
+        state,
+        values,
+        custom_offsets,
+        now_ns: now_ms * NS_PER_MS,
+    }
+}
+
+#[test]
+fn legacy_screen_values_reach_the_native_names() {
+    let mut state = SelectState::new(100 * NS_PER_MS, 50);
+    state.set_panel(2, 120 * NS_PER_MS);
+    state.update(130 * NS_PER_MS);
+    let values = LegacyBars {
+        list_id: 7,
+        ..LegacyBars::default()
+    };
+    let offsets = [OffsetValue {
+        x_px: 5.0,
+        ..OffsetValue::default()
+    }];
+    let source = screen_source(&state, &values, &offsets, 130);
+
+    let elapsed_ms = |name: &str| {
+        let id = prismic_pskin::names::game_timer_by_name(name).unwrap();
+        NativeSource::timer(&source, id).map(|timer| timer.elapsed_ms)
+    };
+    assert_eq!(elapsed_ms("scene"), Some(30.0));
+    assert_eq!(elapsed_ms("songbar-change"), Some(30.0));
+    assert_eq!(elapsed_ms("panel.on.2"), Some(10.0));
+    assert_eq!(elapsed_ms("panel.on.1"), None);
+    assert_eq!(elapsed_ms("input-start"), None);
+    assert_eq!(elapsed_ms("judge"), None);
+
+    // 최고 EX 점수(71)는 플레이의 지금 점수(100)와 같은 이름이다.
+    assert_eq!(source.value(prop::SCORE_EX), Slot::Int(1234));
+    let first_custom = prismic_pskin::names::SYSTEM_OFFSETS.len() as u16;
+    assert_eq!(source.offset(OffsetId(first_custom)).x_px, 5.0);
+    assert_eq!(source.offset(OffsetId(first_custom + 1)).x_px, 0.0);
+    assert_eq!(source.offset(OffsetId(0)).x_px, 0.0);
+
+    let list = source.bar_list().unwrap();
+    assert_eq!(list.list_id(), 7);
+    let lamps: Vec<usize> = (0..4).map(|index| list.bar(index).lamp).collect();
+    assert_eq!(lamps, [0, 1, 2, 3], "bar.lamp order");
+    assert_eq!(list.bar(0).lamp_distribution, [10, 11, 12, 13]);
+}
+
+#[test]
+fn the_app_can_override_the_skin_bar_scroll() {
+    let state = SelectState::new(0, 0);
+    let first = LegacyBars::default();
+    let next = LegacyBars {
+        selected: 1,
+        ..LegacyBars::default()
+    };
+    let center_y_after_move = |scroll: Option<BarScroll>| {
+        let mut renderer = renderer(&bar_list_skin(""));
+        if let Some(scroll) = scroll {
+            renderer.set_bar_scroll(scroll);
+        }
+        let mut sprites = SpriteList::with_capacity(256);
+        for (now_ms, values) in [(0, &first), (10, &next)] {
+            sprites.clear();
+            renderer.draw(
+                now_ms * NS_PER_MS,
+                &screen_source(&state, values, &[], now_ms),
+                None,
+                &mut BlockFont,
+                &mut sprites,
+                1.0,
+            );
+        }
+        bar_y(sprites.instances(), 1)
+    };
+    assert_eq!(center_y_after_move(None), 200.0, "classic without progress");
+    assert_eq!(center_y_after_move(Some(BarScroll::Classic)), 200.0);
+    let y = center_y_after_move(Some(BarScroll::default_spring()));
+    assert!((200.0..300.0).contains(&y) && y > 200.0, "{y}");
+}
+
+#[test]
+fn streamed_images_use_their_own_texture_and_size() {
+    let mut renderer = renderer(
+        r##"
+pskin version=1 screen="decide" width=1920 height=1080
+image "frame" path="img/frame.png"
+image "stagefile" system="stagefile"
+draw {
+    sprite x=0 y=0 w=10 h=10 { src image="stagefile" x=0 y=0 w=320 h=240 }
+    sprite x=20 y=0 w=10 h=10 { src image="frame" }
+}
+"##,
+    );
+    let state = SelectState::new(0, 0);
+    let values = LegacyBars::default();
+    let draw = |renderer: &mut NativeRenderer| {
+        let mut sprites = SpriteList::with_capacity(8);
+        renderer.draw(
+            0,
+            &screen_source(&state, &values, &[], 0),
+            None,
+            &mut BlockFont,
+            &mut sprites,
+            1.0,
+        );
+        sprites
+    };
+    assert_eq!(draw(&mut renderer).instances().len(), 1, "size unknown");
+    renderer.stream_image(StreamedImage {
+        skin_image: 1,
+        gpu_image: 9,
+        size_px: [640, 480],
+    });
+    let sprites = draw(&mut renderer);
+    let textures: Vec<usize> = sprites
+        .batches()
+        .iter()
+        .filter_map(|batch| batch.image)
+        .collect();
+    assert_eq!(textures, [9, 0]);
+    assert_eq!(sprites.instances()[0].uv, [0.0, 0.0, 0.5, 0.5]);
+}
+
+#[test]
+fn example_screens_draw_through_legacy_values() {
+    for name in ["select", "decide", "result"] {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/skin-examples/minimal-screens")
+            .join(format!("{name}.pskin"));
+        let skin = load(&path, &Settings::default())
+            .unwrap_or_else(|error| panic!("{error}"))
+            .skin;
+        let sizes = vec![Some(IMAGE_SIZE); skin.images.len()];
+        let mut renderer = NativeRenderer::new(skin, &sizes);
+        let mut state = SelectState::new(0, 0);
+        let values = LegacyBars::default();
+        let mut sprites = SpriteList::with_capacity(4096);
+        let mut most_sprites = 0;
+        for now_ms in (0..2000).step_by(100) {
+            state.update(now_ms * NS_PER_MS);
+            sprites.clear();
+            renderer.draw(
+                now_ms * NS_PER_MS,
+                &screen_source(&state, &values, &[], now_ms),
+                None,
+                &mut BlockFont,
+                &mut sprites,
+                1.0,
+            );
+            assert_eq!(sprites.dropped_count(), 0, "{name}");
+            most_sprites = most_sprites.max(sprites.instances().len());
+        }
+        assert!(most_sprites > 10, "{name}: {most_sprites}");
+    }
 }

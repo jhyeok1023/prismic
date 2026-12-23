@@ -392,7 +392,9 @@ impl Ctx<'_> {
         if cell_total < cells_per_frame {
             return;
         }
-        let scale = self.source.gauge_scale();
+        let Some(scale) = self.source.gauge_scale() else {
+            return;
+        };
         let value = self.source.value(prop::GAUGE_VALUE).as_f32().unwrap_or(0.0) as f64;
         let parts = i64::from(gauge.cells);
         let lit_parts = if value > 0.0 {
