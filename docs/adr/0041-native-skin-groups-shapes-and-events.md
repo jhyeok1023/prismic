@@ -1,6 +1,6 @@
 # 0041. 자체 스킨에 그룹·도형·사건 타이머·전환을 더하고 가져오기보다 먼저 만든다
 
-- 상태: 채택(구현 중: 4단계까지 완료)
+- 상태: 채택(구현 중: 5단계까지 완료)
 - 날짜: 2026-12-22
 - ADR 0040의 "이징과 물리 애니메이션", "캐시", "단계"를 아래 내용으로 바꾼다. 나머지는 그대로다.
 
@@ -62,7 +62,7 @@ ADR 0040의 목표에는 osu!lazer처럼 연출을 많이 쓰는 스킨을 손�
 - 가장 큰 높이는 `key`와 `h` 트랙에서만 찾는다. `spring`·`follow`·`tween`의 끝 값과 `scale`은 보지 않으므로 그만큼 커진 글자는 흐려진다. 매 프레임 값을 보고 크기를 고르면 지나가는 크기마다 글리프를 만들게 된다.
 - 옛 경로(LR2·Lua)의 글자는 바꾸지 않았다. 가져오기로 옮기면 새 경로를 쓰게 된다.
 
-스킨을 만들며 정한 것(4단계, `docs/skin-examples/prismic-play/`):
+스킨을 만들며 정한 것(4단계, `docs/skin-examples/prismic/play.pskin`):
 
 - 배치는 beatmania IIDX 34 ZINRAI 플레이 화면(1P)을 따른다. 1280×720 플레이 영상에서 잰 좌표를 1.5배 한 것이다. KONAMI 그림은 쓰지 않고 `tools/make_images.py`가 모두 새로 만든다. 자료: https://www.youtube.com/watch?v=mWOlm84JWPs , https://www.youtube.com/watch?v=_7zoqn4uwK4
 - 겉모습은 역대 IIDX 스킨의 관습(깎은 금속 틀, 검은 유리 창, 네온, 이름표를 새긴 판)을 따른다. 처음에는 둥근 `rect`와 시스템 글꼴로 그렸는데 웹 화면처럼 보인다는 사용자 의견이 있어 바꿨다. 무늬는 ZINRAI의 "디지털 + 일본 전통" 콘셉트에 맞춰 삼잎 문양과 수묵화로 했다. 콘셉트 자료: https://www.konami.com/arcadegames/products/am_bmiidx34/
@@ -79,6 +79,34 @@ ADR 0040의 목표에는 osu!lazer처럼 연출을 많이 쓰는 스킨을 손�
 - 플레이 화면에 글꼴 굵기가 없다(시스템 글꼴 `wght` 400뿐). 굵은 글자는 그림으로 만들었다. TTF 글꼴(나중)이 있으면 그림이 줄어든다.
 - 열거형 값에 따라 글자를 고르려면 `show-when`을 건 `text`를 값마다 하나씩 둔다. 이 스킨은 글자를 그림으로 만들고 `image-index`로 고른다.
 - `notes`가 하나뿐이고 좌표가 상수라서 옵션으로 2P 배치를 고를 수 없다.
+
+### 곡 선택·결정·결과 화면
+
+구현하며 정한 것(5단계):
+
+- 세 화면의 값은 플레이 화면처럼 `pskin_map` 번호 대응표를 거쳐 옛 `SelectState`·`SelectSource`에서 읽는다(`LegacyScreenSource`). 앱이 값을 주는 곳이 하나라 두 경로가 같은 값을 본다. 대신 옛 경로를 지울 때(7단계) 이 다리도 바꿔야 한다.
+- 결과 `.pskin`은 한 벌만 읽는다. LR2 스킨은 로드 때 `#IF`로 CLEAR/FAILED를 갈라 두 벌이 필요하지만, `.pskin`은 그릴 때 `result.clear`로 가른다. VRAM이 절반이 된다.
+- 시스템 이미지와 동영상은 스트리밍 텍스처라 스킨 이미지 번호와 GPU 텍스처 번호가 다르다. `NativeRenderer::stream_image`로 짝을 알려 준다. 크기를 모르는 이미지는 그리지 않는다.
+- 스프링은 목록의 세대 번호(`SelectSource::bar_list_id`)가 같을 때만 쓴다. 폴더를 열고 닫을 때와 램프 폴더를 다시 만들 때 번호를 올린다.
+- `[select] bar_scroll`은 `classic`·`spring`이고, 없으면 스킨 값을 따른다. `spring`인데 스킨에 스프링 값이 있으면 그 값을 쓰고, 없으면 300ms·bounce 0을 쓴다. 사용자는 방식만 고르고 느낌은 스킨 제작자가 정하게 하려는 것이다. 옛 렌더러에는 넣지 않았다.
+- 고른 파일의 `screen`이 그 화면과 다르면 오류로 처리한다. 빈 화면이 나오는 것보다 원인을 알기 쉽다.
+- 예제는 `docs/skin-examples/minimal-screens/`다. 문법과 배선을 확인하는 용도다. 실제로 쓸 스킨은 `docs/skin-examples/prismic/`이다.
+
+실제로 쓸 세 화면 스킨을 만들며 정한 것(`docs/skin-examples/prismic/`, 사용자 결정으로 6단계보다 먼저 했다):
+
+- 플레이 스킨과 한 폴더에 둔다. 런처의 테마는 폴더 하나에서 네 화면의 스킨을 고르고, 숫자 그림과 `theme.kdl`도 같이 쓴다. 그래서 폴더 이름을 `prismic-play`에서 `prismic`으로 바꿨다. 플레이에서만 쓰는 자원은 `play-theme.kdl`로 나눠 다른 화면이 VRAM에 올리지 않게 했다.
+- 배치는 beatmania IIDX 34 ZINRAI의 정지화면에서 잰 좌표를 따르고 그림은 `tools/make_screen_images.py`가 모두 새로 만든다. 자료: https://www.youtube.com/watch?v=LKrwn1XGDoU (곡 선택), https://www.youtube.com/watch?v=IkO140NV9vQ (결정), https://www.youtube.com/watch?v=jVBP-YKFdiw , https://www.youtube.com/watch?v=lBAAwQIavow (결과). 결과 화면 항목의 뜻: https://p.eagate.573.jp/game/2dx/34/howto/play/game_start.html
+- 앱에 값이 없는 자리는 다른 것으로 채웠다. 노츠 레이더는 노트 분포 그래프, 순위표는 플레이 옵션, 결과의 순위판은 판정·FAST/SLOW 흐름과 타이밍 통계, 인물 그림은 스테이지파일이다.
+- 옵션 판은 `panel.on.*` 타이머를 목표로 하는 `spring` 하나로 열고 닫는다. 켜질 때와 꺼질 때의 트랙을 따로 두면 도중에 다시 눌렀을 때 위치가 튄다.
+- `gauge-chart`에 `background`를 더했다. 바탕색이 원색으로 정해져 있고 불투명해서, 스킨이 그린 창과 DJ LEVEL을 덮었다. 선 색은 아직 바꿀 수 없다.
+- `rate.score`가 곡 선택에서 늘 0이던 문제를 고쳤다. 비율은 "값 없음"을 나타낼 수 없어 대응표의 `fallback`을 읽지 않는데, 곡 선택이 주지 않는 110이 앞에 있었다.
+
+이 스킨들을 쓰며 더 드러난 형식의 모자란 점(아직 고치지 않음):
+
+- 고른 곡의 다른 난이도 레벨을 알 수 없다. 난이도 칩 다섯 중 지금 고른 것에만 레벨이 나온다(IIDX는 모두 보여 준다).
+- 부채꼴 부품이 없다. 결과의 원그래프는 반원 그림을 `clip` 안에서 돌려 덧그린다.
+- 결과 화면은 `score.combo-break`와 `rate.<판정>`을 주지 않는다. 스킨이 판정 수로 계산한다.
+- `note-chart`의 색을 바꿀 수 없다.
 
 ### 캐시
 

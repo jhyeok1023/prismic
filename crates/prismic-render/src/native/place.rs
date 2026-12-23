@@ -9,9 +9,8 @@ use prismic_pskin::names::TimerId;
 use prismic_skin::StretchType;
 
 use super::timeline::{FrameValues, Timeline};
-use super::{NativeSource, OffsetValue};
+use super::{ImageSlot, NativeSource, OffsetValue};
 use crate::affine::Affine;
-use crate::layout::ImageSize;
 use crate::result_graph::stretch_rect;
 use crate::sprites::{SpriteBlend, SpriteList, SpriteQuad};
 
@@ -88,7 +87,7 @@ impl Placed {
 /// 한 프레임을 그리는 동안 읽기만 하는 것들.
 pub(super) struct Ctx<'a> {
     pub(super) skin: &'a CompiledSkin,
-    sizes: &'a [ImageSize],
+    images: &'a [ImageSlot],
     timeline: &'a Timeline,
     pub(super) source: &'a dyn NativeSource,
     /// 스킨 1px이 차지하는 화면 px 수.
@@ -98,6 +97,7 @@ pub(super) struct Ctx<'a> {
 /// 소스 칸 하나를 그릴 때 필요한 값.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Cell {
+    /// 스프라이트에 쓸 텍스처 번호.
     pub(super) image: usize,
     pub(super) uv: [f32; 4],
     pub(super) size_px: [f32; 2],
@@ -106,14 +106,14 @@ pub(super) struct Cell {
 impl<'a> Ctx<'a> {
     pub(super) fn new(
         skin: &'a CompiledSkin,
-        sizes: &'a [ImageSize],
+        images: &'a [ImageSlot],
         timeline: &'a Timeline,
         source: &'a dyn NativeSource,
         screen_scale: f32,
     ) -> Self {
         Self {
             skin,
-            sizes,
+            images,
             timeline,
             source,
             screen_scale,
@@ -258,14 +258,15 @@ impl<'a> Ctx<'a> {
             Media::Image(index) => usize::from(index),
             Media::Video(index) => self.skin.images.len() + usize::from(index),
         };
-        let [image_w, image_h] = (*self.sizes.get(image)?)?;
+        let ImageSlot { size_px, texture } = *self.images.get(image)?;
+        let [image_w, image_h] = size_px?;
         let [image_w, image_h] = [image_w as f32, image_h as f32];
         let [rect_x, rect_y, rect_w, rect_h] = source.rect.unwrap_or([0.0, 0.0, image_w, image_h]);
         let (cell_w, cell_h) = (rect_w / cols as f32, rect_h / rows as f32);
         let x = rect_x + (grid % cols) as f32 * cell_w;
         let y = rect_y + (grid / cols) as f32 * cell_h;
         Some(Cell {
-            image,
+            image: texture,
             uv: [
                 x / image_w,
                 y / image_h,

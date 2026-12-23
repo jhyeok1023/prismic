@@ -26,7 +26,8 @@ use crate::presence::{self, SongInfo};
 use crate::preview::SongPreview;
 use crate::result::{self, PlayResult};
 use crate::select_skin::{
-    self, LoadedScreen, SelectSettings, SkinImages, SkinnedScreen, SystemImagePaths,
+    self, LoadedScreen, NativeSkinOptions, SelectSettings, SkinImages, SkinnedScreen,
+    SystemImagePaths,
 };
 use crate::song_load::{PlayOptions, ScrollSettings, SongLoad, SongRequest};
 use crate::texture_upload::{TEXTURE_UPLOAD_BYTES_PER_FRAME, UploadQueue};
@@ -305,6 +306,7 @@ impl Menu {
         text: &mut TextRenderer,
         sprites: &mut SpriteList,
         uploader: &mut TextureUploader<'_>,
+        screen_scale: f32,
     ) {
         let Self {
             state,
@@ -321,6 +323,7 @@ impl Menu {
                     text,
                     sprites,
                     uploader,
+                    screen_scale,
                 );
             }
             (State::Select(select), _) => {
@@ -366,51 +369,65 @@ fn upload_atlas(text: &mut TextRenderer, uploader: &mut TextureUploader<'_>) {
 /// 플레이 뒤에 읽으면 결과 화면이 뜨기 전에 기다려야 해서(debug 약 3초) VRAM을 더 쓰는 쪽을 골랐다(사용자 결정).
 struct ResultScreens {
     clear: BackgroundScreen,
-    failed: BackgroundScreen,
+    /// `None`이면 `clear`를 함께 쓴다. `.pskin`은 `result.clear`를 그릴 때 식으로 보므로 한 벌이면 된다.
+    failed: Option<BackgroundScreen>,
 }
 
 impl ResultScreens {
-    fn start(skin: &ScreenSkin, skins_dir: &Path) -> Self {
+    fn start(skin: &ScreenSkin, skins_dir: &Path, native: NativeSkinOptions) -> Self {
         let start = |clear: bool, name| {
             let ops = result::result_skin_ops(clear);
             BackgroundScreen::start(
                 skin,
                 skins_dir.to_path_buf(),
                 name,
-                move |skin, dir, atlas| select_skin::load_result(skin, dir, atlas, &ops),
+                move |skin, dir, atlas| select_skin::load_result(skin, dir, atlas, native, &ops),
             )
         };
+        let one_for_both = skin
+            .path
+            .as_deref()
+            .is_some_and(prismic_skin_loader::is_native_skin);
         Self {
             clear: start(true, "result-clear"),
-            failed: start(false, "result-failed"),
+            failed: (!one_for_both).then(|| start(false, "result-failed")),
         }
     }
 
     fn unavailable() -> Self {
         Self {
             clear: BackgroundScreen::Unavailable,
-            failed: BackgroundScreen::Unavailable,
+            failed: None,
         }
     }
 
     fn update(&mut self, gpu: &mut Gpu<'_>) -> Result<(), GpuError> {
         self.clear.update(gpu)?;
-        self.failed.update(gpu)
+        match &mut self.failed {
+            Some(failed) => failed.update(gpu),
+            None => Ok(()),
+        }
+    }
+
+    fn is_settled(&self) -> bool {
+        self.clear.is_settled()
+            && self
+                .failed
+                .as_ref()
+                .is_none_or(BackgroundScreen::is_settled)
     }
 
     fn of(&mut self, result: &PlayResult) -> &mut BackgroundScreen {
-        if result.is_clear() {
-            &mut self.clear
-        } else {
-            &mut self.failed
+        match &mut self.failed {
+            Some(failed) if !result.is_clear() => failed,
+            _ => &mut self.clear,
         }
     }
 
     fn of_ref(&self, result: &PlayResult) -> &BackgroundScreen {
-        if result.is_clear() {
-            &self.clear
-        } else {
-            &self.failed
+        match &self.failed {
+            Some(failed) if !result.is_clear() => failed,
+            _ => &self.clear,
         }
     }
 }
@@ -531,6 +548,7 @@ impl App {
     pub(crate) fn menu(config: &Config, skins_dir: PathBuf) -> Result<(Self, usize), String> {
         let boot = Boot::start(config.bms.folders.clone());
         let text = load_text()?;
+        let native = NativeSkinOptions::of(config);
         let menu = Menu {
             state: State::Boot(boot),
             line: String::new(),
@@ -544,13 +562,13 @@ impl App {
                 &config.skin.select,
                 skins_dir.clone(),
                 "select",
-                select_skin::load_select,
+                move |skin, dir, atlas| select_skin::load_select(skin, dir, atlas, native),
             ),
             decide: BackgroundScreen::start(
                 &config.skin.decide,
                 skins_dir.clone(),
                 "decide",
-                select_skin::load_decide,
+                move |skin, dir, atlas| select_skin::load_decide(skin, dir, atlas, native),
             ),
             preview: SongPreview::start(&config.audio),
         };
@@ -571,7 +589,7 @@ impl App {
             key_bindings: prismic_input::bindings_from_names(config.keys.lane_names()),
             option_panel: OptionPanel::default(),
             panel_changes_unsaved: false,
-            result_screens: ResultScreens::start(&config.skin.result, &skins_dir),
+            result_screens: ResultScreens::start(&config.skin.result, &skins_dir, native),
             play_skin_textures,
             skins_dir,
             play_skin: config.skin.play.clone(),
@@ -608,7 +626,11 @@ impl App {
         let (text, result_screens) = match load_text() {
             Ok(text) => (
                 Some(text),
-                ResultScreens::start(&config.skin.result, &skins_dir),
+                ResultScreens::start(
+                    &config.skin.result,
+                    &skins_dir,
+                    NativeSkinOptions::of(config),
+                ),
             ),
             Err(error) => {
                 log::warn!("{error}; skipping the result screen");
@@ -762,8 +784,7 @@ impl App {
         let skins_settled = [
             menu.select_screen.is_settled(),
             menu.decide.is_settled(),
-            self.result_screens.clear.is_settled(),
-            self.result_screens.failed.is_settled(),
+            self.result_screens.is_settled(),
             self.play_skin_textures.is_settled(),
         ];
         let records_loading = self.records.as_ref().is_some_and(RecordStore::is_loading);
@@ -1156,7 +1177,7 @@ impl window::App for App {
                     return;
                 };
                 if scene.started {
-                    screen.draw(&scene.result, text, sprites, uploader);
+                    screen.draw(&scene.result, text, sprites, uploader, screen_scale);
                     upload_atlas(text, uploader);
                 }
             }
@@ -1164,7 +1185,14 @@ impl window::App for App {
                 let (Some(menu), Some(text)) = (&mut self.menu, &mut self.text) else {
                     return;
                 };
-                menu.draw_select(&self.best_records, settings, text, sprites, uploader);
+                menu.draw_select(
+                    &self.best_records,
+                    settings,
+                    text,
+                    sprites,
+                    uploader,
+                    screen_scale,
+                );
                 upload_atlas(text, uploader);
             }
             Phase::Loading(loading) => {
@@ -1185,6 +1213,7 @@ impl window::App for App {
                             text,
                             sprites,
                             uploader,
+                            screen_scale,
                         );
                     }
                     _ => menu::draw_loading(text, line, *ui, &loading.title, sprites),

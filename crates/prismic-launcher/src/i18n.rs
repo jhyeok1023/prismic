@@ -89,6 +89,10 @@ pub(crate) enum Text {
     SkinPipeline,
     SkinPipelineLegacy,
     SkinPipelineNative,
+    BarScroll,
+    BarScrollSkin,
+    BarScrollClassic,
+    BarScrollSpring,
     Launched,
     NoExePath,
 }
@@ -360,6 +364,22 @@ pub(crate) fn tr(language: Language, text: Text) -> &'static str {
             "新形式（.pskin）",
             "新格式（.pskin）",
         ),
+        BarScroll => pick(
+            l,
+            "곡 바 스크롤(.pskin 스킨만)",
+            "Song list scrolling (.pskin skins only)",
+            "曲リストのスクロール（.pskinスキンのみ）",
+            "曲目列表滚动（仅 .pskin 皮肤）",
+        ),
+        BarScrollSkin => pick(
+            l,
+            "스킨 설정대로",
+            "As set by the skin",
+            "スキンの設定に従う",
+            "按皮肤设置",
+        ),
+        BarScrollClassic => pick(l, "한 칸씩", "Step by step", "1つずつ", "逐格"),
+        BarScrollSpring => pick(l, "스프링", "Spring", "スプリング", "弹簧"),
         Launched => pick(
             l,
             "게임을 실행했습니다",

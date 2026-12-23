@@ -1,0 +1,18 @@
+// 네 화면이 같이 쓰는 자원과 템플릿.
+font "sys" system=#true size=32
+
+image "stagefile" system="stagefile"
+image "banner" system="banner"
+image "bga-back" path="img/bga-back.png"
+
+repeat size in="tiny small medium large" {
+    image "digits-{size}" path="img/digits-{size}.png"
+    atlas "digits-{size}" image="digits-{size}" cols=10 rows=1
+}
+image "digits-signed" path="img/digits-signed.png"
+atlas "digits-signed" image="digits-signed" cols=24 rows=1
+
+// 숫자 그림 한 줄. h와 w는 한 자리 크기다.
+template "digits" value atlas digits align x y w h color {
+    number value="{value}" digits="$digits" align="{align}" x="$x" y="$y" w="$w" h="$h" color="{color}" { src atlas="{atlas}" }
+}

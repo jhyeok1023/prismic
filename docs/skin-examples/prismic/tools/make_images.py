@@ -831,18 +831,20 @@ def song_card():
 PIECES = [frame_left, frame_center, frame_right, lane_cover, lift_shutter, shutters, notes, keys, turntable_label, gauge, bars, goal_bar, bpm_housing, digits, judge_words, combo_digits, big_words, labels, bomb, hold_loop, beam, bga_back, song_card]
 
 
-def run(name):
-    globals()[name]()
+def run(piece):
+    piece()
 
 
-def main():
+def main(pieces, usage):
+    """명령줄에 이름을 주면 그 그림만, 없으면 모두 만든다."""
     if len(sys.argv) < 2:
-        sys.exit(__doc__)
+        sys.exit(usage)
     IMG_DIR.mkdir(exist_ok=True)
-    names = sys.argv[2:] or [piece.__name__ for piece in PIECES]
+    names = sys.argv[2:]
+    chosen = [piece for piece in pieces if not names or piece.__name__ in names]
     with ProcessPoolExecutor(max_workers=3) as pool:
-        list(pool.map(run, names))
+        list(pool.map(run, chosen))
 
 
 if __name__ == "__main__":
-    main()
+    main(PIECES, __doc__)

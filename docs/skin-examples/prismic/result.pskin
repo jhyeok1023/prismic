@@ -1,0 +1,34 @@
+// 결과 화면. 배치는 beatmania IIDX 34 ZINRAI를 따르고 그림은 모두 새로 만들었다.
+// 순위판 자리에는 판정·FAST/SLOW 흐름과 타이밍 통계를 둔다.
+pskin version=1 screen="result" width=1920 height=1080
+meta title="prismic" maker="prismic"
+
+scene input-start-ms=600 fade-out-ms=600
+
+include "parts/theme.kdl"
+include "parts/screens.kdl"
+include "parts/result-left.kdl"
+include "parts/result-right.kdl"
+include "parts/result-center.kdl"
+
+repeat name in="clear failed" { image "back-{name}" path="img/back-{name}.png" }
+
+draw {
+    group x=0 y=0 w=1920 h=1080 show-when="result.clear" {
+        use "backdrop" image="back-clear"
+        use "petals"
+    }
+    group x=0 y=0 w=1920 h=1080 show-when="result.fail" { use "backdrop" image="back-failed" }
+
+    // 나갈 때 양옆 판이 벌어지며 닫힌다.
+    use "center"
+    group x=0 y=0 w=580 h=1080 {
+        track "move-x" timer="fade-out" ease="in-cubic" { key at-ms=0 value=0; key at-ms=500 value=-600 }
+        use "left"
+    }
+    group x=0 y=0 w=1920 h=1080 {
+        track "move-x" timer="fade-out" ease="in-cubic" { key at-ms=0 value=0; key at-ms=500 value=600 }
+        use "right"
+    }
+    use "curtain" open-ms=500 close-ms=560
+}

@@ -107,6 +107,10 @@ pub trait SelectSource {
     fn bar_scroll(&self) -> f32 {
         0.0
     }
+    /// 바 목록이 바뀌면(폴더를 열거나 닫으면) 달라지는 번호. `NativeRenderer`만 쓴다.
+    fn bar_list_id(&self) -> u64 {
+        0
+    }
 }
 
 /// 곡 선택 화면 타이머. 시각은 모두 CLOCK_MONOTONIC ns다.
@@ -152,6 +156,10 @@ impl SelectState {
 
     pub fn panel(&self) -> usize {
         self.panel
+    }
+
+    pub(crate) fn scene_start_ns(&self) -> i64 {
+        self.scene_start_ns
     }
 
     /// 타이머 `timer`가 켜진 시각. 꺼져 있거나 모르는 번호면 `None`.

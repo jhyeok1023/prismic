@@ -129,6 +129,13 @@ fn shortest_move(before: &Followed, current: &Followed, classic_scroll: f32) -> 
     }
 }
 
+/// 지금 쓰는 스크롤 방식과 그 상태.
+#[derive(Clone, Copy)]
+pub(super) struct BarView<'a> {
+    pub(super) scroll: BarScroll,
+    pub(super) spring: &'a SpringScroll,
+}
+
 /// 이번 프레임에 칸들을 어떻게 놓을지.
 #[derive(Debug, Clone, Copy)]
 struct ScrollView {
@@ -176,16 +183,16 @@ impl Ctx<'_> {
     pub(super) fn draw_bar_list(
         &self,
         bars: &BarListPart,
-        spring_scroll: &SpringScroll,
+        bar_view: BarView<'_>,
         system: &mut dyn SystemFont,
         out: &mut SpriteList,
     ) {
         let Some(list) = self.source.bar_list() else {
             return;
         };
-        let view = match bars.scroll {
+        let view = match bar_view.scroll {
             BarScroll::Classic => ScrollView::classic(list.classic_scroll()),
-            BarScroll::Spring(_) => ScrollView::spring(spring_scroll.offset_bars()),
+            BarScroll::Spring(_) => ScrollView::spring(bar_view.spring.offset_bars()),
         };
         if list.bar_count() == 0 {
             return;

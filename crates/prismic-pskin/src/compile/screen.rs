@@ -30,7 +30,6 @@ const DEFAULT_GAUGE_CELLS: u16 = 50;
 const DEFAULT_GAUGE_ANIM_RANGE: u16 = 3;
 const DEFAULT_GAUGE_ANIM_CYCLE_MS: i32 = 33;
 const MAX_CHART_LINE_WIDTH: f32 = 4.0;
-const DEFAULT_SCROLL_DURATION_MS: f32 = 300.0;
 
 pub(super) fn is_screen_part(name: &str) -> bool {
     PLAY_PARTS
@@ -82,11 +81,16 @@ impl Compiler<'_> {
                 self.check_children(node, &[]);
                 let delay_ms = self.delay_ms(props);
                 let line_width = self.line_width(props);
+                let background = props
+                    .take("background")
+                    .and_then(|prop| self.flag(prop))
+                    .unwrap_or(true);
                 let motion = self.motion(node, props)?;
                 Some(Part::GaugeChart(GaugeChartPart {
                     motion,
                     delay_ms,
                     line_width,
+                    background,
                 }))
             }
             "note-chart" => self.note_chart(node, props).map(Part::NoteChart),
@@ -509,8 +513,8 @@ impl Compiler<'_> {
                 BarScroll::Classic
             }
             Some((_, Some("spring"))) => {
-                let duration_ms = duration_ms.unwrap_or(DEFAULT_SCROLL_DURATION_MS);
-                let bounce = bounce.unwrap_or(0.0);
+                let duration_ms = duration_ms.unwrap_or(BarScroll::DEFAULT_SPRING_DURATION_MS);
+                let bounce = bounce.unwrap_or(BarScroll::DEFAULT_SPRING_BOUNCE);
                 if duration_ms <= 0.0 || !(0.0..1.0).contains(&bounce) {
                     self.error(
                         node.loc,

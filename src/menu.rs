@@ -166,6 +166,8 @@ pub(crate) struct Select {
     open: Option<usize>,
     /// 열린 폴더의 곡 바.
     entries: Vec<FolderEntry>,
+    /// 바 목록이 바뀔 때마다 1씩 늘린다. 같은 목록 안의 이동과 구분하는 데만 쓴다.
+    list_id: u64,
     /// 지금 바 목록(`folders` 또는 `entries`)의 인덱스.
     cursor: usize,
     /// 곡 바를 골랐을 때 그 곡의 `Song::charts` 인덱스.
@@ -249,6 +251,7 @@ impl Select {
             folders,
             open: None,
             entries: Vec::new(),
+            list_id: 0,
             cursor: 0,
             chart: 0,
             preferred: Difficulty::Hyper,
@@ -335,6 +338,7 @@ impl Select {
             best_records,
             note_columns: &self.note_columns,
             bar_scroll: self.scroll.remaining(self.now_ms()),
+            list_id: self.list_id,
             directory: self
                 .open
                 .map_or("", |open| self.folders[open].title.as_str()),
@@ -424,6 +428,7 @@ impl Select {
             return false;
         }
         self.open = Some(self.cursor);
+        self.list_id += 1;
         self.cursor = 0;
         self.scroll = BarScroll::default();
         self.pick_preferred_chart();
@@ -437,6 +442,7 @@ impl Select {
         };
         self.cursor = folder;
         self.entries.clear();
+        self.list_id += 1;
         self.scroll = BarScroll::default();
         self.refresh_selected_chart();
         true
@@ -467,6 +473,7 @@ impl Select {
             best_records,
             &mut self.entries,
         );
+        self.list_id += 1;
         if self.entries.is_empty() {
             self.close_folder();
             return;
@@ -984,11 +991,16 @@ mod tests {
         while select.cursor != level_12 {
             select.move_song(true);
         }
+        let top_list_id = select.list_id;
         assert!(select.open_folder(&records));
+        let folder_list_id = select.list_id;
+        assert_ne!(folder_list_id, top_list_id);
         assert_eq!(selected_song(&select), Some(1));
         assert!(select.position() != (None, level_12, 0));
         assert!(!select.open_folder(&records));
+        assert_eq!(select.list_id, folder_list_id);
         assert!(select.close_folder());
+        assert_ne!(select.list_id, folder_list_id);
         assert_eq!(select.position(), (None, level_12, 0));
         assert!(!select.close_folder());
         // 비어 있는 램프 폴더는 열리지 않는다.
@@ -1052,7 +1064,9 @@ mod tests {
         };
         // 고르지 않은 곡이 빠지면 고른 곡에 커서가 남는다.
         records.insert([10; 32], cleared);
+        let list_id = select.list_id;
         select.refresh_records(&records);
+        assert_ne!(select.list_id, list_id);
         assert_eq!(select.entries.len(), 1);
         assert_eq!(selected_song(&select), Some(1));
         // 폴더가 비면 닫고 그 폴더 바로 돌아간다.

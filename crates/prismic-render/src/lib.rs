@@ -16,8 +16,8 @@ pub use affine::Affine;
 pub use bga::{BgaSource, BgaState, BgaTexture};
 pub use layout::{NoteLayout, NoteProgress};
 pub use native::{
-    LegacyPlaySource, NativeBar, NativeBarList, NativePlayFrame, NativeRenderer, NativeSource,
-    OffsetValue, RunningTimer,
+    LegacyPlaySource, LegacyScreenSource, NativeBar, NativeBarList, NativePlayFrame,
+    NativeRenderer, NativeSource, OffsetValue, RunningTimer,
 };
 pub use result_graph::{
     BpmGraph, GaugeHistory, NOTE_CHART_CATEGORY_COUNT, NoteColumn, TIMING_WINDOW_COUNT,

@@ -1,0 +1,22 @@
+// 자체 형식(.pskin) 시험용 결정 스킨. 곡을 읽는 동안 보인다.
+pskin version=1 screen="decide" width=1280 height=720
+meta title="Minimal Decide (pskin)" maker="prismic"
+
+image "white" path="img/white.png"
+image "stagefile" system="stagefile"
+font "sys" system=#true size=48
+
+scene scene-ms=1500 fade-out-ms=500
+
+draw {
+    rect x=0 y=0 w=1280 h=720 fill="#080810"
+    sprite x=320 y=60 w=640 h=480 fit="inner" show-when="chart.has-stagefile" { src image="stagefile" }
+    group x=0 y=560 w=1280 h=120 {
+        track "move-x" timer="scene" { key at-ms=0 value=120 ease="out-quint"; key at-ms=700 value=0 }
+        track "alpha" timer="scene" { key at-ms=0 value=0; key at-ms=300 value=1 }
+        text value="chart.genre" font="sys" align="center" x=640 y=0 w=1200 h=20 color="#8090b0"
+        text value="chart.full-title" font="sys" align="center" x=640 y=26 w=1200 h=48
+        text value="chart.full-artist" font="sys" align="center" x=640 y=84 w=1200 h=24 color="#c0c8e0"
+    }
+    sprite timer="fade-out" { src image="white"; key at-ms=0 x=0 y=0 w=1280 h=720 color="#000000" alpha=0.0; key at-ms=500 alpha=1.0 }
+}

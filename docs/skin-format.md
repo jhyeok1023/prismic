@@ -535,7 +535,7 @@ DJ LEVEL은 열거형 값으로 준다(9.4절).
 | `rate.lanecover` | 4·5 |
 | `rate.progress` | 6·101 |
 | `rate.select-position` | 1 |
-| `rate.score`·`rate.score-final` | 110·147, 111 |
+| `rate.score`·`rate.score-final` | 147·110, 111 |
 | `rate.best-now`·`rate.best` | 112, 113 |
 | `rate.target-now`·`rate.target` | 114, 115 |
 | `rate.<판정>` | 140~144 |
@@ -713,7 +713,7 @@ bar-list center=8 {
 }
 ```
 
-- 스크롤: `scroll="classic"`(기본)은 beatoraja `BarRenderer`처럼 움직인다. 한 칸 움직이는 동안 남은 비율만큼 이웃 칸 쪽으로 자리만 선형으로 옮긴다. `scroll="spring"`이면 목록 위치가 7.7절 `spring`으로 선택한 곡을 따라간다(`scroll-duration-ms`, `scroll-bounce`). 사용자 설정(`[select] bar_scroll`)이 있으면 스킨 값보다 우선한다.
+- 스크롤: `scroll="classic"`(기본)은 beatoraja `BarRenderer`처럼 움직인다. 한 칸 움직이는 동안 남은 비율만큼 이웃 칸 쪽으로 자리만 선형으로 옮긴다. `scroll="spring"`이면 목록 위치가 7.7절 `spring`으로 선택한 곡을 따라간다(`scroll-duration-ms`, `scroll-bounce`). 사용자 설정(`[select] bar_scroll = "classic"`·`"spring"`)이 있으면 스킨 값보다 우선한다. 설정이 `spring`이어도 스킨이 `scroll="spring"`이면 스킨의 길이와 bounce를 쓰고, `classic`이면 기본값(300ms, bounce 0)을 쓴다.
 - 칸은 0~59(beatoraja `SkinBar`와 같은 60칸)이고 `center`가 선택한 곡 칸이다. `on`은 선택한 칸에서만 쓴다. 선택한 칸에 `on`이 없으면 `off`를 쓴다.
 - 스프링은 같은 목록 안에서 선택이 바뀔 때마다(여러 칸을 건너뛰어도) 쓴다. 목록 끝과 처음은 이어져 있어 가까운 쪽으로 돈다. 폴더를 열거나 닫아 목록이 바뀌면 스프링 없이 바로 옮긴다.
 - 스프링으로 움직이는 동안에는 이웃 칸과 자리뿐 아니라 크기·색·각도·배율도 섞는다. 가운데 칸에는 가장 가까운 바가 오므로 `on` 모양은 스크롤이 절반을 넘을 때 새 바로 넘어간다.
@@ -725,7 +725,7 @@ bar-list center=8 {
 - `graph kind="lamp"`는 프레임 하나가 `bar.lamp` 수(4)칸, `kind="rank"`는 28칸(점수율 27등분, beatoraja `DirectoryBar`)이다.
 - `center`와 그 칸의 `slot`은 필수다. `scroll-duration-ms`(기본 300)·`scroll-bounce`(기본 0)는 `scroll="spring"`일 때만 쓴다.
 
-**`gauge-chart`**·**`note-chart`**·**`bpm-chart`**: 기존 `GaugeChart`·`NoteChart`·`BpmChart` 속성을 kebab-case로 쓴다(`delay-ms`, `line-width`, `kind="notes|judge|early-late"`, `background=#false`, `order-reverse`, `no-gap`, `no-gap-x`, `colors`). `bpm-chart` `colors`는 6개(기본, 최소, 최대, 그 밖, STOP, 바뀌는 선)이고 필수다. 이 셋은 어느 화면에서나 쓸 수 있지만, 화면이 데이터를 주지 않으면 그리지 않는다(플레이 화면은 게이지 기록을 주지 않는다). `note-chart`는 플레이 중에 지금 곡 위치에 흰 세로선을 긋는다.
+**`gauge-chart`**·**`note-chart`**·**`bpm-chart`**: 기존 `GaugeChart`·`NoteChart`·`BpmChart` 속성을 kebab-case로 쓴다(`delay-ms`, `line-width`, `kind="notes|judge|early-late"`, `background=#false`, `order-reverse`, `no-gap`, `no-gap-x`, `colors`). `bpm-chart` `colors`는 6개(기본, 최소, 최대, 그 밖, STOP, 바뀌는 선)이고 필수다. `background`는 `gauge-chart`와 `note-chart`에 있고, 끄면 바탕을 칠하지 않아 스킨이 그린 창이 비친다. 이 셋은 어느 화면에서나 쓸 수 있지만, 화면이 데이터를 주지 않으면 그리지 않는다(플레이 화면은 게이지 기록을 주지 않는다). `note-chart`는 플레이 중에 지금 곡 위치에 흰 세로선을 긋는다.
 
 10.2절 부품은 플레이 화면, `bar-list`는 곡 선택 화면에서만 쓸 수 있다. `notes`·`now-judge`·`bar-list`는 스킨에 하나뿐이다.
 

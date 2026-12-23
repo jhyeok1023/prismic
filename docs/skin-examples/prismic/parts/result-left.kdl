@@ -1,0 +1,34 @@
+// 왼쪽: 곡 그림과 레벨, 판정과 FAST/SLOW의 흐름, 타이밍 통계.
+image "song" path="img/result-song.png"
+image "timeline" path="img/result-timeline.png"
+image "timing" path="img/result-timing.png"
+image "plate" path="img/difficulty-plate.png"
+atlas "plate" image="plate" cols=1 rows=5
+
+template "left" {
+    group x=8 y=52 w=560 h=324 {
+        use "arrive" property="move-x" from=-600 delay-ms=100
+        sprite x=0 y=0 w=560 h=324 { src image="song" }
+        use "jacket" x=31 y=29 w=350 h=260
+        number value="chart.level" digits=2 align="center" x=422 y=50 w=45 h=55 { src atlas="digits-level" }
+        image-index value="chart.difficulty == beginner ? 0 : chart.difficulty == normal ? 1 : chart.difficulty == hyper ? 2 : chart.difficulty == another ? 3 : 4" x=402 y=112 w=130 h=22.4 show-when="chart.difficulty != none" { src atlas="plate" }
+        use "digits" value="chart.notes" atlas="digits-medium" digits=4 align="right" x=422 y=191 w=26 h=22.4 color="#ffffff"
+        use "digits" value="score.max-combo" atlas="digits-medium" digits=4 align="right" x=422 y=261 w=26 h=22.4 color="#ffffff"
+    }
+    group x=8 y=380 w=560 h=340 {
+        use "arrive" property="move-x" from=-600 delay-ms=190
+        sprite x=0 y=0 w=560 h=340 { src image="timeline" }
+        note-chart kind="judge" background=#false delay-ms=900 { key at-ms=0 x=36 y=66 w=490 h=106 }
+        note-chart kind="early-late" background=#false delay-ms=900 { key at-ms=0 x=36 y=206 w=490 h=96 }
+    }
+    group x=8 y=716 w=560 h=330 {
+        use "arrive" property="move-x" from=-600 delay-ms=280
+        sprite x=0 y=0 w=560 h=330 { src image="timing" }
+        repeat judgment in="pgreat great good bad poor" index=i {
+            use "digits" value="score.fast.{judgment}" atlas="digits-small" digits=4 align="right" x=246 y="75 + $i * 32" w=19 h=18 color="#28d6ff"
+            use "digits" value="score.slow.{judgment}" atlas="digits-small" digits=4 align="right" x=416 y="75 + $i * 32" w=19 h=18 color="#ffa828"
+        }
+        number value="round(timing.avg-ms)" digits=4 align="right" x=152 y=259 w=21 h=18 { src atlas="digits-signed" }
+        use "digits" value="round(timing.stddev-ms)" atlas="digits-small" digits=3 align="right" x=426 y=259 w=19 h=18 color="#ffffff"
+    }
+}

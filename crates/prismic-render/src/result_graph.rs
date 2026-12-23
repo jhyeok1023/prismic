@@ -195,6 +195,7 @@ impl GaugeChartDraw {
         gauge_chart_rects(
             placement.rect_px,
             self.line_width_px,
+            true,
             reveal_rate(&self.animated, self.delay_ms, clock, now_ns),
             &history,
             |rect_px, color| painter.fill(rect_px, color, out),
@@ -207,6 +208,7 @@ impl GaugeChartDraw {
 pub(crate) fn gauge_chart_rects(
     [x, y, w, h]: [f32; 4],
     line: f32,
+    background: bool,
     reveal: f32,
     history: &GaugeHistory<'_>,
     fill: impl FnMut([f32; 4], Rgba),
@@ -217,8 +219,10 @@ pub(crate) fn gauge_chart_rects(
     let mut fill = skip_empty(fill);
     let bottom = y + h;
     let border_rate = (history.border_percent / history.max_percent).clamp(0.0, 1.0);
-    fill([x, y, w, h], GAUGE_AREA);
-    fill([x, y, w, h * (1.0 - border_rate)], GAUGE_BORDER_AREA);
+    if background {
+        fill([x, y, w, h], GAUGE_AREA);
+        fill([x, y, w, h * (1.0 - border_rate)], GAUGE_BORDER_AREA);
+    }
 
     let line_span = (h - line).max(0.0);
     let reveal_right = x + w * reveal;

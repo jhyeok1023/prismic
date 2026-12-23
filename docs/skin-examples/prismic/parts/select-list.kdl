@@ -1,0 +1,82 @@
+// 오른쪽: 스프링으로 따라오는 곡 목록.
+image "bar-song" path="img/bar-song.png"
+image "bar-folder" path="img/bar-folder.png"
+image "bar-cursor" path="img/bar-cursor.png"
+image "lamps" path="img/lamps.png"
+atlas "lamps" image="lamps" cols=4 rows=3
+image "lamp-graph" path="img/lamp-graph.png"
+atlas "lamp-graph" image="lamp-graph" cols=4 rows=1
+image "tags" path="img/tags.png"
+atlas "tags" image="tags" cols=3 rows=1
+image "rail" path="img/select-rail.png"
+image "rail-knob" path="img/rail-knob.png"
+
+template "bar-level" name color {
+    level "{name}" digits=2 { src atlas="digits-medium"; key at-ms=0 x=30 y=14 w=28 h=24.1 color="$color" }
+}
+
+template "bar-lamp" name cells cycle-ms {
+    lamp "{name}" { src atlas="lamps" cells="{cells}" cycle-ms="$cycle-ms"; key at-ms=0 x=7 y=7 w=11 h=38 }
+}
+
+template "bar-tag" name cell x {
+    label "{name}" { src atlas="tags" cells="{cell}"; key at-ms=0 x="$x" y=17 w=43 h=18 }
+}
+
+template "list" {
+    // 칸 0과 20은 머리글과 바닥글 뒤에 숨는다. 양 끝 칸은 스크롤 중에 움직이지 않기 때문이다.
+    bar-list center=10 scroll="spring" scroll-duration-ms=280 scroll-bounce=0.12 {
+        body "song" { src image="bar-song" }
+        body "folder" { src image="bar-folder" }
+        repeat n in="0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20" index=i {
+            slot "$n" {
+                off ease="out-quint" {
+                    key at-ms=0 x=1960 y="34 + $i * 50" w=700 h=52
+                    key at-ms="100 + $i * 22" x=1960
+                    key at-ms="800 + $i * 22" x=1184
+                }
+            }
+        }
+        slot 10 {
+            on ease="out-quint" {
+                key at-ms=0 x=1960 y=534 w=700 h=52
+                key at-ms=320 x=1960
+                key at-ms=1020 x=1164
+            }
+        }
+        title "song" font="sys" align="left" { key at-ms=0 x=100 y=11 w=450 h=28 color="#ffffff" }
+        title "folder" font="sys" align="left" { key at-ms=0 x=32 y=9 w=370 h=26 color="#ffffff" }
+        use "bar-level" name="none" color="#ffffff"
+        use "bar-level" name="beginner" color="#64f08c"
+        use "bar-level" name="normal" color="#78b8ff"
+        use "bar-level" name="hyper" color="#ffc850"
+        use "bar-level" name="another" color="#ff6478"
+        use "bar-level" name="insane" color="#d07cff"
+        use "bar-lamp" name="failed" cells="0..3" cycle-ms=500
+        use "bar-lamp" name="clear" cells="4..7" cycle-ms=400
+        use "bar-lamp" name="full-combo" cells="8..11" cycle-ms=240
+        use "bar-tag" name="cn" cell=0 x=642
+        use "bar-tag" name="mine" cell=1 x=598
+        use "bar-tag" name="random" cell=2 x=554
+        graph kind="lamp" { src atlas="lamp-graph"; key at-ms=0 x=32 y=38 w=370 h=4 }
+    }
+
+    // 고른 곡을 두르는 네온. 곡을 옮기면 왼쪽으로 튕겼다 돌아온다.
+    group x=1140 y=518 w=760 h=84 {
+        use "fade-in" delay-ms=900
+        spring "move-x" target=0 duration-ms=300 bounce=0.4 { kick on="songbar-change" velocity=-320 }
+        sprite x=-20 y=-20 w=800 h=124 blend="add" {
+            src image="bar-cursor"
+            track "alpha" after-end="loop" ease="in-out-sine" { key at-ms=0 value=1; key at-ms=700 value=0.6; key at-ms=1400 value=1 }
+        }
+    }
+
+    group x=1880 y=114 w=40 h=900 {
+        use "arrive" property="move-x" from=60 delay-ms=200
+        sprite x=0 y=0 w=40 h=900 { src image="rail" }
+        sprite x=0 y=12 w=40 h=76 {
+            src image="rail-knob"
+            follow "move-y" target="rate.select-position * 792" half-life-ms=50
+        }
+    }
+}

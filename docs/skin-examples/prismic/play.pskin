@@ -13,6 +13,7 @@ option "배경 움직임" default="켬" { choice "켬"; choice "끔" }
 offset "판정 문자 위치" axes="x y"
 
 include "parts/theme.kdl"
+include "parts/play-theme.kdl"
 include "parts/field.kdl"
 include "parts/center.kdl"
 include "parts/graph.kdl"

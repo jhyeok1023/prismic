@@ -18,3 +18,4 @@ paths:
 - Discord Rich Presence(`[discord] rich_presence`, 기본 켬)는 런처 "기타" 탭에서 바꾸고 게임은 시작할 때 읽는다. `prismic-discord`의 워커 스레드가 로컬 IPC로 보내고, 게임은 화면이 바뀔 때만 상태를 넘긴다(docs/adr/0032-discord-rich-presence.md).
 - 로그는 `prismic-log`가 실행 파일 옆 `Logs/`에 남긴다(게임 `prismic_rCURRENT.log`, 런처 `prismic-launcher_rCURRENT.log`). 기본 레벨은 `info`이고 `RUST_LOG`로 바꾼다. 진단 출력에 `println!`을 쓰지 않고 `log`로 남긴다(docs/adr/0029-logging.md).
 - 시험 기능은 `[experimental]`에 둔다. `skin_pipeline`(`legacy`·`native`, 기본 `legacy`)은 런처 "기타" 탭에서 바꾸고, `native`에서만 `.pskin` 스킨을 읽는다(docs/adr/0040-native-skin-format.md).
+- 곡 목록 스크롤 방식은 `[select] bar_scroll`(`classic`·`spring`)이고 런처 "기타" 탭에서 바꾼다. 없으면 스킨 값을 따른다. `.pskin` 곡 선택 스킨에만 적용한다(docs/adr/0041-native-skin-groups-shapes-and-events.md).

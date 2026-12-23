@@ -10,7 +10,7 @@ use crate::spring::Spring;
 use crate::tween::Tween;
 
 /// 컴파일된 스킨 형식 버전. 모델이나 이름표(`names`)를 바꾸면 올린다.
-pub const FORMAT_VERSION: u32 = 4;
+pub const FORMAT_VERSION: u32 = 5;
 
 /// 겹친 `clip`의 최대 깊이. `prismic-gpu`의 `sprite.frag`가 이만큼만 거슬러 올라간다.
 pub const MAX_CLIP_DEPTH: usize = 4;
@@ -589,6 +589,7 @@ pub struct GaugeChartPart {
     pub motion: Motion,
     pub delay_ms: i32,
     pub line_width: f32,
+    pub background: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -643,6 +644,19 @@ pub const BAR_RANK_KIND_COUNT: usize = 28;
 pub enum BarScroll {
     Classic,
     Spring(Spring),
+}
+
+impl BarScroll {
+    pub const DEFAULT_SPRING_DURATION_MS: f32 = 300.0;
+    pub const DEFAULT_SPRING_BOUNCE: f32 = 0.0;
+
+    /// 값을 적지 않은 `scroll="spring"`.
+    pub fn default_spring() -> Self {
+        Self::Spring(Spring::new(
+            Self::DEFAULT_SPRING_DURATION_MS / 1000.0,
+            Self::DEFAULT_SPRING_BOUNCE,
+        ))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
