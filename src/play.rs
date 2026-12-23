@@ -296,26 +296,6 @@ mod native {
                 bga_refs,
             };
             let atlas_image = pending_images.len();
-            if let (Some(renderer), Some(text)) = (&renderer, text) {
-                let score = ScoreBoard::default();
-                let distribution = NoteDistribution::default();
-                let view = PlayView {
-                    info: &info,
-                    score: &score,
-                    scroll: &scroll,
-                    green_number,
-                    lane_cover,
-                    distribution: &distribution,
-                    now_ns: 0,
-                };
-                renderer.prewarm_text(
-                    &view,
-                    &mut AtlasFont {
-                        text,
-                        image: atlas_image,
-                    },
-                );
-            }
             let coordinate_size_px = match (&skin, &native_skin) {
                 (Some(skin), _) => [
                     skin.header.resolution.width_px,
@@ -412,7 +392,7 @@ mod native {
             }
             skin_state.set_lane_cover(false, lane_cover);
             let log = PlayLog::new(&chart);
-            let scene = PlayScene {
+            let mut scene = PlayScene {
                 control,
                 progress: vec![NoteProgress::Pending; chart.notes.len()],
                 distribution: NoteDistribution::new(&chart, &log, last_note_end_ns),
@@ -443,6 +423,11 @@ mod native {
                 display_offset_ns: i64::from(options.display_offset_ms) * NANOS_PER_MILLI,
                 autoplay: options.autoplay,
             };
+            if let Some(text) = text {
+                // 아직 한 프레임도 그리지 않아 배율을 모르면, 맞는 크기의 글리프는 첫 `draw`가 만든다.
+                let screen_scale = gpu.screen_scale(coordinate_size_px).unwrap_or(1.0);
+                scene.prewarm_text(text, screen_scale);
+            }
             Ok(Self {
                 set,
                 upload,
@@ -684,8 +669,9 @@ mod native {
             sprites: &mut SpriteList,
             uploader: &mut TextureUploader<'_>,
             text: Option<&mut TextRenderer>,
+            screen_scale: f32,
         ) {
-            self.scene.draw(sprites, uploader, text);
+            self.scene.draw(sprites, uploader, text, screen_scale);
         }
 
         /// 시작하지 않고 버린다. 플레이 세트를 지운다. 스레드와 오디오는 drop이 멈춘다.
@@ -1609,11 +1595,46 @@ mod native {
             Some(chart_ns_from_frame(heard_frame, chart_zero_frame) + self.display_offset_ns)
         }
 
+        /// 스킨 글자의 글리프를 미리 만든다.
+        fn prewarm_text(&mut self, text: &mut TextRenderer, screen_scale: f32) {
+            let now_ns = 0;
+            let view = PlayView {
+                info: &self.info,
+                score: &self.score,
+                scroll: &self.scroll,
+                green_number: self.green_number,
+                lane_cover: self.lane_cover,
+                distribution: &self.distribution,
+                now_ns,
+            };
+            let mut system = AtlasFont {
+                text,
+                image: self.atlas_image,
+            };
+            if let Some(skin) = &self.skin {
+                skin.prewarm_text(&view, &mut system);
+            }
+            if let Some(native) = &mut self.native {
+                let source = LegacyPlaySource {
+                    state: &self.skin_state,
+                    values: &view,
+                    system_ops: &native.system_ops,
+                    custom_offsets: &native.custom_offsets,
+                    timing_windows_ms: timing_windows_ms(),
+                    now_ns,
+                };
+                native
+                    .renderer
+                    .prewarm_text(&source, &mut system, screen_scale);
+            }
+        }
+
         fn draw(
             &mut self,
             sprites: &mut SpriteList,
             uploader: &mut TextureUploader<'_>,
             text: Option<&mut TextRenderer>,
+            screen_scale: f32,
         ) {
             let Some(now_ns) = self.display_now_ns() else {
                 return;
@@ -1669,7 +1690,7 @@ mod native {
                 };
                 native
                     .renderer
-                    .draw(now_ns, &source, Some(&frame), system, sprites);
+                    .draw(now_ns, &source, Some(&frame), system, sprites, screen_scale);
                 return;
             }
             let Some(skin) = self.skin.as_mut() else {
@@ -1925,6 +1946,7 @@ mod unsupported {
             _sprites: &mut SpriteList,
             _uploader: &mut TextureUploader<'_>,
             _text: Option<&mut TextRenderer>,
+            _screen_scale: f32,
         ) {
             match *self {}
         }

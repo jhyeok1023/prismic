@@ -176,3 +176,28 @@ fn empty_box_is_not_drawn_and_extra_boxes_are_dropped() {
     assert_eq!(out.boxes().len(), SpriteList::MAX_BOXES);
     assert_eq!(out.dropped_count(), 1);
 }
+
+#[test]
+fn group_snaps_to_screen_px_only_when_drawn_at_screen_size() {
+    const SCREEN_SCALE: f32 = 1.5;
+    let origin_after_snap = |linear: Affine| {
+        let mut sprites = SpriteList::with_capacity(1);
+        let to_parent = linear.then(&Affine::translation([10.3, 20.1]));
+        let outer = sprites.enter_group(&to_parent, WHITE);
+        sprites.snap_group_to_screen(SCREEN_SCALE);
+        sprites.push(
+            0,
+            SpriteBlend::Alpha,
+            SpriteQuad::plain([0.0, 0.0, 1.0, 1.0], WHOLE_TEXTURE),
+        );
+        sprites.leave_group(outer);
+        sprites.instances()[0].origin_px
+    };
+    let screen_sized = Affine::scale(1.0 / SCREEN_SCALE, 1.0 / SCREEN_SCALE);
+    assert_eq!(origin_after_snap(screen_sized), [10.0, 20.0]);
+    assert_eq!(origin_after_snap(Affine::IDENTITY), [10.3, 20.1]);
+    assert_eq!(
+        origin_after_snap(screen_sized.then(&Affine::rotation_deg(5.0))),
+        [10.3, 20.1]
+    );
+}

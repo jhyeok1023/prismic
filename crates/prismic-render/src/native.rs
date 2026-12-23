@@ -10,6 +10,7 @@ mod legacy;
 mod parts;
 mod place;
 mod play;
+mod text;
 mod timeline;
 
 use prismic_bms::Note;
@@ -140,6 +141,8 @@ pub struct NativeRenderer {
     bar_scroll: SpringScroll,
     /// 스킨의 `bar-list`가 `scroll="spring"`일 때만 있다.
     bar_spring: Option<Spring>,
+    /// 글리프를 미리 만들어 둔 화면 배율.
+    prewarmed_screen_scale: Option<f32>,
 }
 
 impl NativeRenderer {
@@ -165,6 +168,7 @@ impl NativeRenderer {
             play: PlayState::new(),
             bar_scroll: SpringScroll::default(),
             bar_spring,
+            prewarmed_screen_scale: None,
         }
     }
 
@@ -179,8 +183,29 @@ impl NativeRenderer {
         self.bar_scroll.reset();
     }
 
+    /// `text` 부품의 글리프를 미리 만들어 플레이 중 처음 래스터화하며 할당하지 않게 한다.
+    /// 글자 값은 장면 동안 바뀌지 않아야 한다. `screen_scale`은 `draw`에 줄 값과 같아야 한다.
+    /// 곡 바 제목은 목록이 바뀌므로 만들지 않는다.
+    pub fn prewarm_text(
+        &mut self,
+        source: &dyn NativeSource,
+        system: &mut dyn SystemFont,
+        screen_scale: f32,
+    ) {
+        self.prewarmed_screen_scale = Some(screen_scale);
+        Ctx::new(
+            &self.skin,
+            &self.sizes,
+            &self.timeline,
+            source,
+            screen_scale,
+        )
+        .prewarm_text(system);
+    }
+
     /// `now_ns`는 장면 시각(단조 증가)이다. 사용자 타이머와 물리를 이 시각까지 진행한 뒤 부품을 문서 순서로 그린다.
-    /// `play`가 없으면 노트·마디선은 그리지 않는다.
+    /// `play`가 없으면 노트·마디선은 그리지 않는다. `screen_scale`은 스킨 1px이 차지하는 화면 px 수(양수)이고,
+    /// 바뀐 프레임에는 `prewarm_text`를 다시 하느라 할당한다.
     pub fn draw(
         &mut self,
         now_ns: i64,
@@ -188,14 +213,24 @@ impl NativeRenderer {
         play: Option<&NativePlayFrame<'_>>,
         system: &mut dyn SystemFont,
         out: &mut SpriteList,
+        screen_scale: f32,
     ) {
+        if self.prewarmed_screen_scale != Some(screen_scale) {
+            self.prewarm_text(source, system, screen_scale);
+        }
         self.timeline.advance(&self.skin, now_ns, source);
         // 숨은 그룹 안에 있어도 스크롤은 계속 진행한다.
         if let (Some(spring), Some(list)) = (self.bar_spring, source.bar_list()) {
             self.bar_scroll.advance(spring, list, self.timeline.dt_sec);
         }
         PartDrawer {
-            ctx: Ctx::new(&self.skin, &self.sizes, &self.timeline, source),
+            ctx: Ctx::new(
+                &self.skin,
+                &self.sizes,
+                &self.timeline,
+                source,
+                screen_scale,
+            ),
             play,
             state: &mut self.play,
             bar_scroll: &self.bar_scroll,

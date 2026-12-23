@@ -15,6 +15,9 @@ const NO_SHAPE: u32 = u32::MAX;
 /// 둥근 모서리의 가장자리를 다듬을 여백. 스킨이 화면의 두 배 크기일 때까지 화면 반 px을 덮는다.
 const SMOOTH_EDGE_PADDING_PX: f32 = 1.0;
 
+/// `f32` 곱셈의 반올림 오차만 봐주는 허용치. 화면 폭(4096px)을 지나도 반 픽셀을 넘지 않는다.
+const SCREEN_SIZED_TOLERANCE: f32 = 1e-4;
+
 /// 어떤 점도 안에 들지 않는 `clip` 크기.
 const CLIPS_EVERYTHING: [f32; 2] = [-1e6; 2];
 
@@ -242,6 +245,21 @@ impl SpriteList {
             padding: [0.0; 2],
         });
         self.group.clip = index;
+    }
+
+    /// 지금 그룹의 원점을 가장 가까운 화면 픽셀로 옮긴다. 그룹 1px이 화면 1px이 아니면(돌리거나 늘린 그룹)
+    /// 맞출 격자가 없으므로 그대로 둔다. `screen_scale`은 스킨 1px이 차지하는 화면 px 수다.
+    pub fn snap_group_to_screen(&mut self, screen_scale: f32) {
+        let transform = &mut self.group.transform;
+        let is_screen_sized = axes(transform)
+            .into_iter()
+            .zip(axes(&Affine::IDENTITY))
+            .all(|(axis, unit)| (axis * screen_scale - unit).abs() < SCREEN_SIZED_TOLERANCE);
+        if is_screen_sized {
+            transform.origin = transform
+                .origin
+                .map(|origin_px| (origin_px * screen_scale).round() / screen_scale);
+        }
     }
 
     /// `outer`는 이 그룹에 들어올 때 `enter_group`이 돌려준 값이다.

@@ -317,7 +317,15 @@ impl Ctx<'_> {
         if let Some(title) = bars.titles[kind].or(bars.titles[TITLE_NORMAL])
             && let Some(placed) = self.place_on_bar(&title.motion, bar)
         {
-            self.draw_placed_text(bar.info.title, title.align, &placed, system, out);
+            let tallest_px = self.tallest_px(&title.motion);
+            self.draw_placed_text(
+                bar.info.title,
+                title.align,
+                &placed,
+                tallest_px,
+                system,
+                out,
+            );
         }
     }
 

@@ -265,6 +265,7 @@ pub struct SpriteRenderer<'w> {
     box_buffer: FrameBuffer,
     instance_capacity: usize,
     missing_frame_buffers_logged: bool,
+    last_swapchain_size_px: Option<[f32; 2]>,
     present_mode: PresentMode,
     _window: PhantomData<&'w Window>,
 }
@@ -299,6 +300,7 @@ impl<'w> SpriteRenderer<'w> {
             box_buffer: FrameBuffer::NULL,
             instance_capacity,
             missing_frame_buffers_logged: false,
+            last_swapchain_size_px: None,
             present_mode,
             _window: PhantomData,
         };
@@ -508,6 +510,13 @@ impl<'w> SpriteRenderer<'w> {
         self.present_mode
     }
 
+    /// 좌표계 크기가 `skin_size_px`인 세트를 그릴 때 좌표 1px이 차지하는 화면 px 수. 마지막으로 그린 프레임의
+    /// 화면 크기로 계산하고, 아직 그린 적이 없으면 `None`이다.
+    pub fn screen_scale(&self, skin_size_px: [u32; 2]) -> Option<f32> {
+        let skin_size_px = skin_size_px.map(|size_px| size_px as f32);
+        Some(letterbox_scale(skin_size_px, self.last_swapchain_size_px?))
+    }
+
     /// 이 렌더러가 한 프레임에 그릴 수 있는 만큼의 용량을 가진 빈 목록.
     pub fn new_sprite_list(&self) -> SpriteList {
         SpriteList::with_capacity(self.instance_capacity)
@@ -515,13 +524,14 @@ impl<'w> SpriteRenderer<'w> {
 
     /// swapchain 텍스처를 받은 **뒤에** `prepare`로 `sprites`를 채우고 세트 `set`의 스트리밍 텍스처를 갱신한 뒤,
     /// `set`의 텍스처와 좌표계로 그린다. 없는 세트면 화면을 지우기만 한다.
+    /// `prepare`의 마지막 인자는 화면 배율(`screen_scale`과 같은 값)이다.
     /// vsync면 swapchain을 받을 때 블록되므로, 화면에 쓸 시각은 `prepare` 안에서 잰다.
     /// 매 프레임 힙 할당을 하지 않는다.
     pub fn render_frame(
         &mut self,
         set: TextureSetId,
         sprites: &mut SpriteList,
-        prepare: impl FnOnce(&mut SpriteList, &mut TextureUploader<'_>),
+        prepare: impl FnOnce(&mut SpriteList, &mut TextureUploader<'_>, f32),
     ) -> Result<FrameStatus, GpuError> {
         // SAFETY: device는 Drop 전까지 유효하다.
         let command_buffer = unsafe { SDL_AcquireGPUCommandBuffer(self.device) };
@@ -554,6 +564,8 @@ impl<'w> SpriteRenderer<'w> {
             }
             return Ok(FrameStatus::Skipped);
         }
+        let swapchain_size_px = [swapchain_width_px as f32, swapchain_height_px as f32];
+        self.last_swapchain_size_px = Some(swapchain_size_px);
 
         // 생성과 재할당이 버퍼를 다 만든 뒤에만 바꾸므로 null이면 안 되지만, null을 바인드하면 SDL이 확인하지 않고
         // 죽으므로 스프라이트만 빼고 그린다. swapchain을 받은 command buffer는 취소할 수 없어 끝까지 제출한다.
@@ -581,7 +593,11 @@ impl<'w> SpriteRenderer<'w> {
             streaming,
             copy_pass: ptr::null_mut(),
         };
-        prepare(sprites, &mut uploader);
+        prepare(
+            sprites,
+            &mut uploader,
+            letterbox_scale(skin_size_px, swapchain_size_px),
+        );
         uploader.finish();
         let instance_count = if frame_buffers_ready {
             sprites.instances().len().min(self.instance_capacity)
@@ -608,7 +624,7 @@ impl<'w> SpriteRenderer<'w> {
             unsafe { SDL_SubmitGPUCommandBuffer(command_buffer) };
             return Err(error);
         }
-        let viewport = letterbox_viewport(skin_size_px, swapchain_width_px, swapchain_height_px);
+        let viewport = letterbox_viewport(skin_size_px, swapchain_size_px);
         let projection = Projection {
             skin_size_px,
             padding: [0.0; 2],
@@ -1168,20 +1184,21 @@ impl<'w> SpriteRenderer<'w> {
     }
 }
 
-/// 스킨 비율을 유지하면서 swapchain 가운데에 가장 크게 맞춘다. 남는 곳은 클리어 색으로 둔다.
-fn letterbox_viewport(
-    skin_size_px: [f32; 2],
-    swapchain_width_px: u32,
-    swapchain_height_px: u32,
-) -> SDL_GPUViewport {
-    let width_px = swapchain_width_px as f32;
-    let height_px = swapchain_height_px as f32;
-    let scale = (width_px / skin_size_px[0]).min(height_px / skin_size_px[1]);
+/// 스킨 비율을 유지하면서 swapchain에 가장 크게 맞출 때의 배율.
+fn letterbox_scale(skin_size_px: [f32; 2], swapchain_size_px: [f32; 2]) -> f32 {
+    (swapchain_size_px[0] / skin_size_px[0]).min(swapchain_size_px[1] / skin_size_px[1])
+}
+
+/// 스킨을 swapchain 가운데에 가장 크게 맞춘다. 남는 곳은 클리어 색으로 둔다.
+fn letterbox_viewport(skin_size_px: [f32; 2], swapchain_size_px: [f32; 2]) -> SDL_GPUViewport {
+    let [width_px, height_px] = swapchain_size_px;
+    let scale = letterbox_scale(skin_size_px, swapchain_size_px);
     let viewport_width_px = skin_size_px[0] * scale;
     let viewport_height_px = skin_size_px[1] * scale;
     SDL_GPUViewport {
-        x: (width_px - viewport_width_px) / 2.0,
-        y: (height_px - viewport_height_px) / 2.0,
+        // 정수가 아니면 화면 픽셀에 맞춰 놓은 글자가 반 픽셀 어긋나 흐려진다.
+        x: ((width_px - viewport_width_px) / 2.0).round(),
+        y: ((height_px - viewport_height_px) / 2.0).round(),
         w: viewport_width_px,
         h: viewport_height_px,
         min_depth: 0.0,
@@ -1266,6 +1283,13 @@ mod tests {
     use super::*;
 
     const INSTANCE_SIZE_BYTES: usize = size_of::<SpriteInstance>();
+
+    #[test]
+    fn letterbox_keeps_the_aspect_ratio_and_starts_on_a_whole_pixel() {
+        let viewport = letterbox_viewport([1920.0, 1080.0], [2560.0, 1601.0]);
+        assert_eq!([viewport.w, viewport.h], [2560.0, 1440.0]);
+        assert_eq!([viewport.x, viewport.y], [0.0, 81.0]);
+    }
 
     #[test]
     fn buffer_size_is_capacity_times_item_size() {

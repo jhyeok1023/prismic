@@ -1133,11 +1133,16 @@ impl window::App for App {
         }
     }
 
-    fn draw(&mut self, sprites: &mut SpriteList, uploader: &mut TextureUploader<'_>) {
+    fn draw(
+        &mut self,
+        sprites: &mut SpriteList,
+        uploader: &mut TextureUploader<'_>,
+        screen_scale: f32,
+    ) {
         let settings = self.select_settings();
         match &mut self.phase {
             Phase::Playing(play) => {
-                play.draw(sprites, uploader, self.text.as_mut());
+                play.draw(sprites, uploader, self.text.as_mut(), screen_scale);
                 if let Some(text) = &mut self.text {
                     upload_atlas(text, uploader);
                 }

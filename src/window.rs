@@ -52,7 +52,13 @@ pub(crate) trait App {
 
     /// swapchain 텍스처를 받은 직후에 부른다. vsync 대기가 끝난 뒤이므로 화면에 쓸 시각은 여기서 잰다.
     /// `texture_set()` 세트의 스트리밍 텍스처는 `uploader`로 갱신한다.
-    fn draw(&mut self, sprites: &mut SpriteList, uploader: &mut TextureUploader<'_>);
+    /// `screen_scale`은 그 세트의 좌표 1px이 차지하는 화면 px 수다.
+    fn draw(
+        &mut self,
+        sprites: &mut SpriteList,
+        uploader: &mut TextureUploader<'_>,
+        screen_scale: f32,
+    );
 
     /// 창이 받은 키 누름. 키 반복도 들어온다. 플레이 입력은 이 경로가 아니라 입력 스레드로 받는다.
     fn on_key_down(&mut self, key: Keycode);
@@ -120,6 +126,11 @@ impl Gpu<'_> {
 
     pub(crate) fn destroy_texture_set(&mut self, set: TextureSetId) {
         self.renderer.destroy_texture_set(set);
+    }
+
+    /// 좌표계 크기가 `coordinate_size_px`인 장면의 화면 배율. 아직 한 프레임도 그리지 않았으면 `None`이다.
+    pub(crate) fn screen_scale(&self, coordinate_size_px: [u32; 2]) -> Option<f32> {
+        self.renderer.screen_scale(coordinate_size_px)
     }
 
     /// 한 프레임에 그릴 수 있는 스프라이트 수를 `capacity` 이상으로 늘린다. 장면을 바꿀 때만 부른다.
@@ -217,8 +228,8 @@ pub(crate) fn run(
         let Gpu {
             renderer, sprites, ..
         } = &mut gpu;
-        match renderer.render_frame(set, sprites, |sprites, uploader| {
-            app.draw(sprites, uploader)
+        match renderer.render_frame(set, sprites, |sprites, uploader, screen_scale| {
+            app.draw(sprites, uploader, screen_scale)
         }) {
             Ok(FrameStatus::Presented) => {}
             Ok(FrameStatus::Skipped) => std::thread::sleep(SKIPPED_FRAME_SLEEP),
